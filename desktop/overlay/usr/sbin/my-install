@@ -465,9 +465,11 @@ if [ "$MODE" = beside ]; then
 		printf ', %s\n' "$new_size" | sfdisk --no-reread -N "$SHRINK_N" "$DISK" >>"$LOG" 2>&1 ||
 			die "the filesystem on $sdev is smaller now, but its partition could not be changed"
 		partx -u "$DISK" >>"$LOG" 2>&1 || blockdev --rereadpt "$DISK" >>"$LOG" 2>&1
-		# (a check that it opens again, for the log)
+		# (a check that it opens again, for the log; ntfsresize marked the
+		# volume for Windows' disk check at its next start, which --info
+		# refuses without --force)
 		case "$SHRINK_FS" in
-		ntfs) ntfsresize --info --no-progress-bar "$sdev" >>"$LOG" 2>&1 ;;
+		ntfs) ntfsresize --info --force --no-progress-bar "$sdev" >>"$LOG" 2>&1 ;;
 		*) e2fsck -f -n "$sdev" >>"$LOG" 2>&1 ;;
 		esac
 		DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
@@ -922,6 +924,7 @@ umount "$T" || die "could not unmount $T"
 echo
 echo "Done. my-distro is installed on $DISK."
 [ "$MODE" = beside ] && echo "At every start a menu lets you choose my-distro or the other system."
+[ "${SHRINK_FS:-}" = ntfs ] && echo "Windows checks its disk once at its next start (its partition got smaller); let it finish."
 [ "$ENCRYPT" = 1 ] && echo "It is encrypted: at every start it asks for your passphrase."
 echo "Power off, remove the ISO from the (virtual) CD drive and start again:"
 echo "it boots from the disk, and your files stay after a reboot."

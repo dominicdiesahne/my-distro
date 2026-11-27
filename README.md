@@ -437,8 +437,9 @@ Too little free space (1.5.0): it lists the NTFS and ext4 partitions that
 can give 8 GB or more (their files, 10% and at least 2 GB of room stay),
 asks how much, and makes that one smaller first: `ntfsresize` (which
 refuses a hibernated Windows or one with Fast Startup, and one that wants
-`chkdsk`) or `e2fsck` + `resize2fs`, then the partition's end. Back up
-first: if the power fails in the middle, files can be lost.
+`chkdsk`) or `e2fsck` + `resize2fs`, then the partition's end. Windows
+then checks its disk once at its next start. Back up first: if the power
+fails in the middle, files can be lost.
 
 **Encrypt the disk** (the installer asks): the system partition becomes a
 LUKS2 volume (AES-XTS, the passphrase stretched with Argon2id) with the ext4

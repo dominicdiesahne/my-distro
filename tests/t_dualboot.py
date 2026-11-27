@@ -195,8 +195,13 @@ results.append(('... the other system\'s files are the same (%s)' % FILES, sums2
 print('before', sums, 'after', sums2, flush=True)
 
 if SCEN == 'bios-ntfs':
-    check('... and NTFS opens cleanly (ntfsresize --info)', 'ntfsresize --info --no-progress-bar /dev/vda1 2>&1 | tail -4',
-          'You might resize')
+    # (ntfsresize marks the volume for Windows' chkdsk at its next start,
+    # which --info refuses without --force)
+    check('... and NTFS opens cleanly (ntfsresize --info --force)',
+          'ntfsresize --info --force --no-progress-bar /dev/vda1 2>&1 | tail -4', 'You might resize')
+    check('... marked for Windows\' disk check at its next start', 'ntfsresize --info --no-progress-bar /dev/vda1 2>&1 | tail -4',
+          'scheduled for check')
+    results.append(('the installer said so', 'Windows checks its disk once' in out))
     check('the old first MiB is kept on the new system', 'mkdir -p /mnt/r; mount /dev/vda2 /mnt/r; '
           'ls -l /mnt/r/var/lib/my-install/; umount /mnt/r', 'first-mib-before.bin')
     check('GRUB is in the disk\'s first sector now', 'dd if=/dev/vda bs=512 count=1 2>/dev/null | strings | head -5', 'GRUB')
