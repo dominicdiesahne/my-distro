@@ -68,9 +68,11 @@ fw += ['-m', '3072', '-smp', '2', '-vga', 'std', '-nic', 'user,model=e1000',
 vm = VM('dualboot', fw + ['-cdrom', ISO, '-boot', 'd'])
 time.sleep(240)                                  # the boot menu, the kernel, the desktop's login screen
 vm.shot(SHOTS + '/01-live.png')
-vm.keys('ctrl-alt-f1'); time.sleep(5)
 up = False
 for i in range(5):
+    # (each time: with SeaBIOS the desktop can still be starting at 240 s,
+    # and X takes the screen back from the text console)
+    vm.keys('ctrl-alt-f1'); time.sleep(5)
     for _ in range(2):
         vm.keys('ctrl-u'); time.sleep(0.5)
         vm.keys('ctrl-d'); time.sleep(5)
