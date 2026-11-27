@@ -140,8 +140,8 @@ else:
 
 before = check('the other system\'s disk', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
                '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT, FILES), 'SUMS', 1200)
-sums = before.split('SUMS')[-1].split()
-parts = re.findall(r'^(/dev/vda\d) : start=\s*(\d+), size=\s*(\d+)', before, re.M)
+sums = re.findall(r'\b[0-9a-f]{16}\b', before.split('SUMS')[-1])
+parts = re.findall(r'(/dev/vda\d+) : start=\s*(\d+), size=\s*(\d+)', before, re.M)
 print('partitions before', parts, 'sums', sums, flush=True)
 
 # --- 3. my-install, next to it ------------------------------------------------------
@@ -173,8 +173,8 @@ vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 after = check('the partitions after', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
               '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT, FILES), 'SUMS', 1200)
-sums2 = after.split('SUMS')[-1].split()
-parts2 = re.findall(r'^(/dev/vda\d) : start=\s*(\d+), size=\s*(\d+)', after, re.M)
+sums2 = re.findall(r'\b[0-9a-f]{16}\b', after.split('SUMS')[-1])
+parts2 = re.findall(r'(/dev/vda\d+) : start=\s*(\d+), size=\s*(\d+)', after, re.M)
 print('partitions after', parts2, 'sums', sums2, flush=True)
 before_d = {p: (int(s), int(z)) for p, s, z in parts}
 after_d = {p: (int(s), int(z)) for p, s, z in parts2}
