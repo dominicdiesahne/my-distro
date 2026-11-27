@@ -126,7 +126,7 @@ def wsd():
 
 
 def networks():
-    """(address, network) of each IPv4 interface but the loopback, from ip"""
+    """The IPv4 interfaces (address/prefix) but the loopback, from ip"""
     try:
         out = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True,
                              text=True, timeout=3).stdout
@@ -141,7 +141,7 @@ def networks():
         except ValueError:
             continue
         if not iface.ip.is_loopback:
-            nets.append(iface.network)
+            nets.append(iface)
     return nets
 
 
@@ -193,22 +193,37 @@ def netbios():
         s.bind(('', 3704))                   # (the firewall lets the answers in there)
     except OSError:
         pass
-    s.settimeout(0.3)
-    targets = []
-    for net in networks():
-        targets.append((str(net.broadcast_address), nbstat_request(True)))
+    try:                                     # (questions to addresses nobody has wait
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)   # for ARP)
+    except OSError:
+        pass
+    ifaces = networks()
+    nets = list(dict.fromkeys(i.network for i in ifaces))
+    own = [str(i.ip) for i in ifaces]
+    targets = [(str(n.broadcast_address), nbstat_request(True)) for n in nets]
+    targets += [(a, nbstat_request(False)) for a in own]
+    for net in nets:
         if net.prefixlen >= 22:              # small enough to ask each address
-            targets += [(str(h), nbstat_request(False)) for h in net.hosts()]
-    for t, msg in targets:
-        try:
-            s.sendto(msg, (t, 137))
-        except OSError:
-            pass
+            targets += [(str(h), nbstat_request(False)) for h in net.hosts() if str(h) not in own]
+    # a full send buffer (questions waiting for ARP answers that never come)
+    # blocks the next question until a few seconds have passed: wait, but
+    # answer what came meanwhile, and stop asking after WAIT
     end = time.time() + WAIT
+    pending = list(targets)
     while time.time() < end:
+        while pending:
+            s.settimeout(0)
+            try:
+                s.sendto(pending[0][1], (pending[0][0], 137))
+            except BlockingIOError:
+                break
+            except OSError:
+                pass
+            pending.pop(0)
+        s.settimeout(0.05 if pending else 0.3)
         try:
             data, (ip, port) = s.recvfrom(4096)
-        except socket.timeout:
+        except (socket.timeout, BlockingIOError):
             continue
         if port != 137 or ip.startswith('127.'):
             continue

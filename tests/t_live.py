@@ -31,6 +31,16 @@ def as_user(cmd):
             "export $(tr \"\\0\" \"\\n\" < /proc/$(pidof openbox | cut -d\" \" -f1)/environ | "
             "grep DBUS_SESSION_BUS_ADDRESS); " + cmd + "'")
 
+def procs(text):
+    """shell: P = the PIDs whose command line contains TEXT (the image's
+    BusyBox has no pgrep or pkill)"""
+    return ('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+            '*"%s"*) P="$P ${d#/proc/}";; esac; done; ' % text)
+
+def kill_f(text):
+    """shell: kill the processes whose command line contains TEXT (pkill -f)"""
+    return procs(text) + '[ -n "$P" ] && kill $P; true'
+
 # A sound card (Intel HD Audio, no sound out of QEMU) for PipeWire
 vm = VM('live', ['-m', '3072', '-smp', '4', '-kernel', O + '/bzImage', '-initrd', O + '/rootfs.cpio.gz',
                  '-append', 'rdinit=/sbin/my-init initramfs_options=size=90% console=tty1 console=ttyS0,115200',
@@ -247,7 +257,7 @@ check('vpn: no default route through the tap VPN', 'echo DEF=$(ip route show def
 vm.run('/usr/lib/my-distro/vpn down', 60)
 check('vpn down: udhcpc stopped, DNS back',
       'echo UD=$(ps | grep -v grep | grep -c "udhcpc -i ovpn0") NS=$(grep -c 10.9.0.53 /etc/resolv.conf)', 'UD=0 NS=0')
-vm.run("kill $(cat /tmp/vt/srv.pid); pkill -f dhcpd.py; su dominic -c 'my-vpnctl remove tp'; true", 30)
+vm.run("kill $(cat /tmp/vt/srv.pid); " + kill_f('dhcpd.py') + "; su dominic -c 'my-vpnctl remove tp'; true", 30)
 # Wi-Fi with certificates (EAP-TLS): the files go to a root-only place
 check('my-wificert saves a key root-only', "echo KEYDATA | su dominic -c 'my-wificert save 6162 key'; "
       "ls -l /etc/my-distro/wifi-certs/", '-rw-------')
@@ -426,8 +436,10 @@ for _ in range(25):
 time.sleep(4); m = mark(); vm.keys('ctrl-shift-down'); time.sleep(4)
 check('an empty line is said as "blank"', said_since(m), 'blank')
 # ... and full-screen programs: what a key changes (nano)
-vm.run(as_user("printf 'first line\\nsecond row here\\nthird line\\n' > /tmp/nanotest"), 30)
-vm.type('nano /tmp/nanotest\n'); time.sleep(8)
+# (in the home folder: "/" comes out as "-" with the German layout)
+vm.run(as_user("printf 'first line\\nsecond row here\\nthird line\\n' > ~/nanotest"), 30)
+vm.type('cd\n'); time.sleep(3)
+vm.type('nano nanotest\n'); time.sleep(8)
 m = mark(); vm.keys('down'); time.sleep(4)
 check('nano: Down reads the line the cursor goes to', said_since(m), 'second row here')
 m = mark(); vm.type('q'); time.sleep(4)
@@ -437,12 +449,13 @@ check('nano: Ctrl+Shift+Home reads its screen', said_since(m), 'third line')
 vm.shot(SHOTS + '/05e-terminal-nano.png')
 vm.keys('ctrl-x'); time.sleep(3); vm.type('n'); time.sleep(3)
 vm.type('exit\n'); time.sleep(5)
+vm.run(kill_f('/usr/libexec/xterm -geometry 80x20') + '; rm -f /home/dominic/nanotest', 30)
 vm.run(as_user('my-reader --stop'), 30)
 time.sleep(3)
 vm.run(as_user('xterm -geometry 80x20+300+200 >/dev/null 2>&1 &'), 30)
 time.sleep(10)
 check('... and without the reader xterm starts as it is', 'echo N=$(ps | grep -v grep | grep -c my-term)', 'N=0')
-vm.run('pkill -f "^/usr/libexec/xterm -geometry 80x20"; true', 30)
+vm.run(kill_f('/usr/libexec/xterm -geometry 80x20'), 30)
 # 7. permissions: mpv may not use the camera nor see the home folder
 vm.run('modprobe vivid; sleep 3; ls /dev/video*', 60)
 vm.run("su dominic -c 'mkdir -p ~/.config/my-distro; echo \"ls camera=no microphone=yes home=none\" "
@@ -472,17 +485,19 @@ check('mpv: a guard at its path, the program next to it',
 check('xcalc and the web browser are guarded too, xterm and my-* tools are not',
       'echo G=$(grep -l "my-run guard" /usr/bin/xcalc /usr/bin/netsurf-gtk3 /usr/bin/xterm /usr/bin/my-settings 2>/dev/null | wc -l)',
       'G=2')
-MPV_NS = ('p=$(pgrep -f "^/usr/bin/mpv --idle" | head -1); echo P=$p; tr "\\0" " " < /proc/$p/cmdline; echo; '
-          'if [ "$(readlink /proc/$p/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]; then echo OWN-MOUNTS; '
+MPV_NS = (procs('/usr/bin/mpv --idle') + 'p=${P# }; p=${p%% *}; echo P=$p; '
+          'tr "\\0" " " < /proc/$p/cmdline; echo; '
+          'if [ -z "$p" ]; then echo NO-PROCESS; '
+          'elif [ "$(readlink /proc/$p/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]; then echo OWN-MOUNTS; '
           'else echo SAME-MOUNTS; fi')
 vm.run(as_user('echo mpv camera=no microphone=yes home=none >> ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', MPV_NS, 'OWN-MOUNTS')
-vm.run('pkill -f "^/usr/bin/mpv --idle"; true', 30)
+vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('... without its line it runs as it is', MPV_NS, 'SAME-MOUNTS')
-vm.run('pkill -f "^/usr/bin/mpv --idle"; true', 30)
+vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 check('the Start menu still starts it (my-run --menu)', as_user('my-run --menu "mpv --version" | head -1'), 'mplayer2')
 # my-sandbox goes past the starter (in the hidden home folder) and the guard
 vm.run(as_user('echo mpv camera=no microphone=yes home=read >> ~/.config/my-distro/permissions; my-run --sync'), 30)
@@ -611,7 +626,7 @@ check('... and the NetBIOS-only server', as_user('/usr/lib/my-distro/find-server
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
 vm.shot(SHOTS + '/08d-share-servers.png')
-vm.run('killall my-share avahi-publish-service avahi-publish; pkill -f wsd_fake; pkill -f nbns_fake; cp /tmp/avahi.conf /etc/avahi/avahi-daemon.conf; '
+vm.run('killall my-share avahi-publish-service avahi-publish; ' + kill_f('wsd_fake') + '; ' + kill_f('nbns_fake') + '; cp /tmp/avahi.conf /etc/avahi/avahi-daemon.conf; '
        'ip addr del 10.0.2.200/24 dev eth0; ip addr del 10.0.2.201/24 dev eth0; avahi-daemon -k; sleep 2; avahi-daemon -D; true', 60)
 # 9. a French session's Settings window
 vm.run("su dominic -c 'sed -i \"s/^language = .*/language = fr_FR.UTF-8/\" ~/.config/my-distro/settings'; "
