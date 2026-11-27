@@ -2033,3 +2033,6 @@ msgstr "Recherche de serveurs…"
 
 msgid "No servers found. Type the address of the share below."
 msgstr "Aucun serveur trouvé. Saisissez l’adresse du partage ci-dessous."
+
+msgid "blank"
+msgstr "vide"

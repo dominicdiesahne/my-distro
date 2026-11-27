@@ -454,6 +454,10 @@ BR2_PACKAGE_MOKUTIL=y
 # entry of its own in the firmware's boot list
 BR2_PACKAGE_EFIBOOTMGR=y
 
+# 1.5.0: my-install makes room next to another Linux by shrinking its ext4
+# partition (resize2fs; NTFS: ntfsresize from ntfs-3g's ntfsprogs)
+BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
+
 # Screen reader (my-reader, panel/my-reader.c): speaks what has the focus
 # in GTK programs through AT-SPI (at-spi2-core, in the image already for
 # GTK) and eSpeak. Nothing new to build.

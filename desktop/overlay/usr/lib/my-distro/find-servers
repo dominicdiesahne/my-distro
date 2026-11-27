@@ -9,10 +9,15 @@ four seconds:
     only): a Probe to 239.255.255.250:3702; the name comes from the PC's
     own description (a WS-Transfer Get to the address in its answer), or
     the address stays the name
+  - (1.5.0) servers that only speak NetBIOS (old Windows, Samba without
+    mDNS, many older NAS): a NetBIOS node status request ("your names?",
+    UDP 137) to the network's broadcast address and to each address of a
+    small network (up to /22); a computer whose names include a file
+    server (suffix 0x20) is listed under that name
 
 usage: find-servers [SECONDS]
 """
-import re, socket, struct, subprocess, sys, threading, time, uuid
+import ipaddress, re, socket, struct, subprocess, sys, threading, time, uuid
 import urllib.request
 
 WAIT = float(sys.argv[1]) if len(sys.argv) > 1 else 3.0
@@ -120,7 +125,99 @@ def wsd():
         t.join(2.5)
 
 
-jobs = [threading.Thread(target=f, daemon=True) for f in (mdns, wsd)]
+def networks():
+    """(address, network) of each IPv4 interface but the loopback, from ip"""
+    try:
+        out = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True,
+                             text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    nets = []
+    for m in re.finditer(r'^\d+:\s+(\S+)\s+inet\s+([\d.]+/\d+)', out, re.M):
+        if m.group(1) == 'lo':
+            continue
+        try:
+            iface = ipaddress.IPv4Interface(m.group(2))
+        except ValueError:
+            continue
+        if not iface.ip.is_loopback:
+            nets.append(iface.network)
+    return nets
+
+
+def nbstat_request(broadcast):
+    """A NetBIOS node status request for the name "*" (RFC 1002 4.2.17)"""
+    name = b'*' + b'\0' * 15
+    enc = bytes(c for b in name for c in (0x41 + (b >> 4), 0x41 + (b & 15)))
+    return (struct.pack('>HHHHHH', int(time.time()) & 0xffff, 0x0010 if broadcast else 0, 1, 0, 0, 0) +
+            b'\x20' + enc + b'\0' + struct.pack('>HH', 0x21, 1))
+
+
+def nbstat_server(data):
+    """The file server name from a node status answer, or None"""
+    try:
+        if len(data) < 12 or not (data[2] & 0x80):
+            return None                          # not an answer
+        i = 12
+        if data[i] & 0xc0 == 0xc0:               # the name: a pointer ...
+            i += 2
+        else:                                    # ... or the labels
+            while data[i]:
+                i += 1 + data[i]
+            i += 1
+        rtype, = struct.unpack('>H', data[i:i + 2])
+        if rtype != 0x21:
+            return None
+        i += 10                                  # type, class, ttl, length
+        count = data[i]
+        i += 1
+        for k in range(count):
+            e = data[i + 18 * k:i + 18 * (k + 1)]
+            if len(e) < 18:
+                break
+            flags, = struct.unpack('>H', e[16:18])
+            if e[15] == 0x20 and not flags & 0x8000:     # a file server, not a group
+                n = e[:15].decode('ascii', 'replace').strip()
+                if n and n.isprintable():
+                    return n
+    except (IndexError, struct.error):
+        pass
+    return None
+
+
+def netbios():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    try:
+        s.bind(('', 3704))                   # (the firewall lets the answers in there)
+    except OSError:
+        pass
+    s.settimeout(0.3)
+    targets = []
+    for net in networks():
+        targets.append((str(net.broadcast_address), nbstat_request(True)))
+        if net.prefixlen >= 22:              # small enough to ask each address
+            targets += [(str(h), nbstat_request(False)) for h in net.hosts()]
+    for t, msg in targets:
+        try:
+            s.sendto(msg, (t, 137))
+        except OSError:
+            pass
+    end = time.time() + WAIT
+    while time.time() < end:
+        try:
+            data, (ip, port) = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        if port != 137 or ip.startswith('127.'):
+            continue
+        name = nbstat_server(data)
+        if name:
+            add(name, ip)
+
+
+jobs = [threading.Thread(target=f, daemon=True) for f in (mdns, wsd, netbios)]
 for j in jobs:
     j.start()
 for j in jobs:

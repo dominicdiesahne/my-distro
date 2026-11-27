@@ -18,3 +18,9 @@ CONFIG_TIMEOUT=y
 # "cpio -o" packs the small start-up system (initramfs) that asks for the
 # disk's passphrase on encrypted installations (my-mkinitramfs)
 CONFIG_FEATURE_CPIO_O=y
+
+# 1.5.0: login runs $LOGIN_PRE_SUID_SCRIPT as root just before it becomes
+# the user (init sets it: /usr/lib/my-distro/login-session). It puts the
+# console login into the user's control group, so podman's limits work
+# there as in the desktop session.
+CONFIG_LOGIN_SCRIPTS=y

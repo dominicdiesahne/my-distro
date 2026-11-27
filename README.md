@@ -116,7 +116,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   disk with Windows or another Linux it can install **next to it** (1.4.0):
   into the free space of a GPT disk, with its start files in
   `EFI/my-distro` on the shared EFI partition, an entry in the firmware's
-  boot list (`efibootmgr`) and the other systems in its boot menu.
+  boot list (`efibootmgr`) and the other systems in its boot menu. 1.5.0:
+  on BIOS PCs too (MBR or GPT disks; GRUB in the disk's first sector starts
+  Windows from its partition and another Linux through its own menu), and
+  when there isn't enough free space it **makes an NTFS or ext4 partition
+  smaller** for it (`ntfsresize`, `resize2fs`; only its end moves).
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -264,7 +268,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   `my-share`): opens a shared folder of a PC or NAS (SMB) in the file
   manager; `smb://SERVER/SHARE` typed into the file manager's address bar
   or clicked as a link opens there too. Its window lists the servers of the
-  network (1.4.0: Samba servers and NAS by mDNS, Windows PCs by WS-Discovery,
+  network (1.4.0: Samba servers and NAS by mDNS, Windows PCs by WS-Discovery;
+  1.5.0: old servers that only speak NetBIOS,
   `/usr/lib/my-distro/find-servers`); a click puts one into the address. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
@@ -418,6 +423,22 @@ It now boots from the disk, and changes stay. The disk gets three
 partitions: 1 MB for GRUB on BIOS PCs, 256 MB EFI system partition for UEFI,
 the rest is the system (ext4). It boots with BIOS and UEFI alike. A swap
 file `/swapfile` (half the RAM, 1-8 GB) is for hibernating.
+
+**Next to Windows or another Linux** (1.4.0, 1.5.0): on a disk that has
+partitions, the installer offers to install into its free space instead
+(8 GB or more in one piece). Started with UEFI it needs a GPT disk with an
+EFI partition: my-distro's start files go to `EFI/my-distro` there, the
+firmware gets a *my-distro* entry. Started with BIOS (1.5.0): an MBR disk
+needs a free one of its four partition slots (no extended partition), a
+GPT disk gets a 1 MB BIOS boot partition; GRUB goes into the disk's first
+sector (the old first MiB is kept in `/var/lib/my-install` on the new
+system). Either way my-distro's boot menu also starts the other system.
+Too little free space (1.5.0): it lists the NTFS and ext4 partitions that
+can give 8 GB or more (their files, 10% and at least 2 GB of room stay),
+asks how much, and makes that one smaller first: `ntfsresize` (which
+refuses a hibernated Windows or one with Fast Startup, and one that wants
+`chkdsk`) or `e2fsck` + `resize2fs`, then the partition's end. Back up
+first: if the power fails in the middle, files can be lost.
 
 **Encrypt the disk** (the installer asks): the system partition becomes a
 LUKS2 volume (AES-XTS, the passphrase stretched with Argon2id) with the ext4
@@ -634,7 +655,20 @@ in the session's language:
   through unchanged and sends the output, without escape sequences, to the
   reader (`my-reader.say` in `XDG_RUNTIME_DIR`). Typed letters come back as
   the terminal's echo; a password prompt doesn't echo. Full-screen programs
-  (nano, htop, less: the terminal's alternate screen) are not read.
+  (nano, htop, less: the terminal's alternate screen) are not read as they
+  draw; (1.5.0) after a key, once their screen is quiet, `my-term` says what
+  the key changed: the line the cursor went to, the letters typed or
+  deleted, or else the line that got highlighted (reverse video or a
+  background colour: htop's or a menu's selected row). `my-term` keeps a
+  copy of the screen (a small VT100 emulator) for that and for the review
+  keys (1.5.0), which it keeps from the program:
+
+  | Keys | Says |
+  |---|---|
+  | Ctrl+Shift+Up / Down | the line above / below (the review line; blank lines: "blank") |
+  | Ctrl+Shift+End | the cursor's line (the review line goes there) |
+  | Ctrl+Shift+Home | the whole screen |
+  | Ctrl+Shift+Page Up | the last output again |
 
 Windows that run as root (Users and system, Disks, the Software app's
 installer) are read too (1.3.0): while the reader runs, `my-admin` lets
@@ -652,7 +686,7 @@ out. No sound server runs before login, so it plays straight on the sound
 card (ALSA's `sysdefault`).
 
 It is not Orca (which needs Python bindings Buildroot doesn't have): it
-doesn't read terminals or web page contents in NetSurf, and it has no
+doesn't read web page contents in NetSurf, and outside terminals it has no
 commands to read a whole window or move a review cursor. Tab and the
 arrow keys move the focus; what gets it is spoken. `MY_READER_LOG=FILE`
 also writes everything it says into FILE.
@@ -699,8 +733,16 @@ after each change and at every login) puts a starter for each program of
 the file into `~/.local/share/my-run/bin`, which comes first in `PATH`
 (`session-env`, `/etc/profile.d/my-run.sh`). So the run dialog, *Open
 with*, desktop icons, `xdg-open` and a terminal start it through `my-run`
-too. Started by its full path (`/usr/bin/mpv`) it still runs without the
-sandbox.
+too. By its full path too (1.5.0): `my-guard` (when the image is built, and
+after every Software app install, update or removal) renames each program
+of the Start menus (the list Settings shows) to `.NAME.real` in its folder
+and puts a guard in its place, `/usr/bin/mpv` = `exec my-run /usr/bin/mpv`.
+`my-run` starts the program next to the guard with `/usr/bin/mpv` as its
+name (argv[0]; `exec -a`, bwrap's `--argv0`), sandboxed if your
+permissions say so. It stays in its folder, so files it looks for next to
+itself or in `../share` are still found. Programs with set-user-ID are
+left alone; `my-sandbox` goes past the starter and the guard to the
+program.
 
 Sound without the microphone (1.3.0): PipeWire listens on a third socket,
 `pipewire-0-play` (`/usr/share/pipewire/pipewire.conf.d/50-my-play.conf`),
@@ -901,7 +943,10 @@ owned by the user (cgroup v2's delegation), the login screen puts the
 desktop session into `session`, and a podman patch
 (`desktop/patches/podman`) makes `containers` the default cgroup parent when
 podman runs inside the user's group (cgroup v2 moves a process only within
-a group its user owns, so not from a text console login).
+a group its user owns). The text console login (BusyBox `login`) goes there
+too (1.5.0): init gives it `LOGIN_PRE_SUID_SCRIPT=/usr/lib/my-distro/login-session`,
+which BusyBox runs as root just before it becomes the user, and which moves
+the login into `my-users/UID/session`.
 
 **Intel video driver (iHD):** with it, Intel graphics since Broadwell (2014)
 decode videos in the graphics chip, also the chips since ~2020 that the
@@ -1006,7 +1051,9 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `panel/my-reader.c` | Screen reader |
 | `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
-| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery) for Network share |
+| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
+| `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
+| `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
@@ -1098,7 +1145,9 @@ screenshots of the desktop:
 python3 tests/t_live.py /tmp/shots          # the live system: 0.9.6 and 0.9.7 features
 python3 tests/t_install.py plain            # install, boot (BIOS and UEFI), hibernate, resume
 python3 tests/t_install.py crypt            # the same, encrypted
-python3 tests/t_dualboot.py out/my-distro.iso   # install next to a (pretend) Windows, UEFI
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-free   # next to a (pretend) Windows, UEFI
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-ntfs   # BIOS, MBR: makes Windows' NTFS smaller
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-ext4   # UEFI: makes another Linux's ext4 smaller
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
 python3 tests/t_twodisk.py plain out/my-distro.iso # installed disk + ISO: each GRUB starts its own system
@@ -1120,10 +1169,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 
 ## Limitations
 
-- Next to another system the installer needs a GPT disk, a PC started with
-  UEFI and 8 GB of free space: it doesn't shrink partitions itself (Windows
-  does that: Disk Management, Shrink Volume). Dual boot was tested in a VM
-  with a pretend Windows disk, not with a real Windows.
+- Next to another system: not on an MBR disk with an extended partition
+  or four partitions, not encrypted on a BIOS PC, and partitions other than
+  NTFS and ext2/3/4 (BitLocker, btrfs, XFS) aren't made smaller. Dual boot
+  and shrinking were tested in VMs with pretend Windows and Linux disks,
+  not with a real Windows: whether its boot manager starts from my-distro's
+  menu is untested.
 - NetSurf has limited JavaScript; big web apps (YouTube, Google Docs) don't work.
 - Only x86-64. Tested in VirtualBox and QEMU; the drivers for real PCs are
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
@@ -1133,11 +1184,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
 - The screen reader is small (see [Screen reader](#screen-reader)): no web
-  page contents; in a terminal it says new output, but has no review keys
-  and doesn't read full-screen programs (nano, htop); the login and lock
-  screens only say their fields and messages.
-- App permissions don't apply to a program started by its full path
-  (`/usr/bin/mpv`).
+  page contents; in full-screen terminal programs it says what a key
+  changed, which fits editors, lists and menus better than busy screens;
+  the login and lock screens only say their fields and messages.
+- App permissions apply to the Start menu's programs however they are
+  started, but `/usr/bin/.mpv.real` (the program behind the guard) started
+  directly runs without them.
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.
@@ -1146,13 +1198,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - Firmware updates were only tried in a VM (which has no updatable
   firmware): listing devices and asking the LVFS work there; installing a
   UEFI capsule is untried.
-- Docker: for administrators (sudo). Rootless containers: with podman;
-  their limits (`--memory`, `--cpus`) work in the desktop session (its
-  terminals), not from a text console login.
+- Docker: for administrators (sudo). Rootless containers: with podman.
 - Shares are mounted with `mount.cifs` (Network share): `smb://` in the
   file manager mounts the whole share in `/media` instead of browsing it
-  the gvfs way (too big). Its server list shows what announces itself
-  (mDNS, WS-Discovery), not old NetBIOS-only servers.
+  the gvfs way (too big). Its server list asks each address only on
+  networks up to /22 (1024 addresses); on bigger ones it finds NetBIOS-only
+  servers that answer the broadcast.
 
 ## License
 

@@ -171,6 +171,14 @@ static pid_t spawn_shell(void)
 	 * user name and password first. login starts that user's shell. */
 	if (access("/etc/shadow", F_OK) == 0 && access("/bin/login", X_OK) == 0) {
 		char *largv[] = { "login", NULL };
+		/* 1.5.0: login runs this as root just before it becomes the user:
+		 * the user's control group (podman's limits); login clears its
+		 * environment after it */
+		char *lenvp[] = { "HOME=/root", "PATH=/sbin:/bin:/usr/sbin:/usr/bin", "TERM=vt100",
+				  "LOGIN_PRE_SUID_SCRIPT=/usr/lib/my-distro/login-session", NULL };
+
+		if (access("/usr/lib/my-distro/login-session", X_OK) == 0)
+			execve("/bin/login", largv, lenvp);
 		execve("/bin/login", largv, envp);
 		perror("init: exec /bin/login");
 	}

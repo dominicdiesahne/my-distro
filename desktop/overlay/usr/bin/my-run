@@ -9,7 +9,10 @@
 # so the permissions apply wherever the program is started by its name: the
 # run dialog, "Open with", desktop icons, xdg-open, a terminal. Started by
 # its full path (/usr/bin/PROGRAM), it still runs without them. Settings
-# runs it after each change, the session at every login.
+# runs it after each change, the session at every login. 1.5.0: the full
+# path too: my-guard put a guard there ("exec my-run /usr/bin/PROGRAM") and
+# the program next to it as .PROGRAM.real; my-run starts that one, with
+# /usr/bin/PROGRAM as its name.
 #
 # ~/.config/my-distro/permissions has one line per program:
 #     PROGRAM camera=yes|no microphone=yes|no home=full|read|downloads|none
@@ -56,22 +59,56 @@ if [ "$1" = --sync ]; then
 	exit 0
 fi
 
+# unguard PATH (1.5.0): the program behind my-guard's guard at PATH (prints
+# it; the guard itself stays argv[0]), else PATH
+unguard() {
+	if [ -f "$1" ] && [ ! -L "$1" ] && grep -qs '^# my-run guard' "$1"; then
+		_g="${1%/*}/.${1##*/}.real"
+		if [ ! -e "$_g" ]; then
+			echo "my-run: $_g is missing" >&2
+			exit 127                             # (else the guard would start itself)
+		fi
+		printf '%s\n' "$_g"
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+argv0=""
 if [ "$1" = --menu ]; then
 	cmd=$2
 	# the program: the command's first word ("netsurf-gtk3", "mpv ...")
 	first=${cmd%% *}
 	prog=$(basename "$first")
 	case $first in
-	*/*) ;;
-	*) r=$(real "$first") && case $r in /*) cmd="$r${cmd#"$first"}" ;; esac ;;
+	*/*) r=$first ;;
+	*) r=$(real "$first") || r="" ;;
+	esac
+	case $r in
+	/*)
+		g=$(unguard "$r") || exit 127
+		if [ "$g" != "$r" ]; then
+			cmd="exec -a $r $g${cmd#"$first"}"
+		else
+			cmd="$r${cmd#"$first"}"
+		fi
+		;;
 	esac
 	set -- sh -c "$cmd"
 else
 	[ $# -gt 0 ] || { echo "usage: my-run [--sync] | [--menu COMMAND] | PROGRAM [ARGS]" >&2; exit 2; }
 	prog=$(basename "$1")
 	case $1 in
-	*/*) ;;
-	*) r=$(real "$1") && case $r in /*) shift; set -- "$r" "$@" ;; esac ;;
+	*/*) r=$1 ;;
+	*) r=$(real "$1") || r="" ;;
+	esac
+	case $r in
+	/*)
+		shift
+		g=$(unguard "$r") || exit 127
+		[ "$g" != "$r" ] && argv0=$r
+		set -- "$g" "$@"
+		;;
 	esac
 fi
 
@@ -82,8 +119,13 @@ camera=$(get camera) mic=$(get microphone) home=$(get home)
 [ -n "$mic" ] || mic=yes
 [ -n "$home" ] || home=full
 if [ "$camera" = yes ] && [ "$mic" = yes ] && [ "$home" = full ] || ! command -v bwrap >/dev/null; then
+	if [ -n "$argv0" ]; then
+		exec -a "$argv0" "$@"
+	fi
 	exec "$@"
 fi
+a0=""
+[ -n "$argv0" ] && a0="--argv0 $argv0"
 
 box="$HOME/.local/share/my-sandbox/$prog"
 mkdir -p "$box" "$HOME/Downloads"
@@ -130,5 +172,5 @@ exec bwrap \
 	$home_args \
 	--unshare-user-try --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
 	--share-net --die-with-parent \
-	--setenv HOME "$HOME" --chdir "$HOME" \
+	--setenv HOME "$HOME" --chdir "$HOME" $a0 \
 	"$@"

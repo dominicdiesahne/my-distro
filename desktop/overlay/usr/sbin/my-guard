@@ -1,0 +1,89 @@
+#!/bin/sh
+# my-guard [ROOT] (1.5.0): permissions (Settings, Permissions) apply to a
+# program started by its full path too (/usr/bin/mpv), not only by its name.
+#
+# For each program of the Start menu (/etc/my-panel/menu, and the Software
+# app's /var/lib/my-pkg/menu; the same list Settings shows: not my-distro's
+# own tools, terminals, the file manager, the window manager) it renames the
+# program to .NAME.real in the same folder and puts a guard in its place:
+#     /usr/bin/mpv        "exec /usr/bin/my-run /usr/bin/mpv ..."
+#     /usr/bin/.mpv.real  the program
+# my-run finds the program next to the guard and starts it with
+# /usr/bin/mpv as its name (argv[0]), in a sandbox if your permissions say
+# so, else as it is. Same folder: a program that finds its files next to
+# itself or in ../share still finds them. Programs with set-user-ID are
+# left alone.
+#
+# It runs when the image is built (post-build.sh, with ROOT) and after the
+# Software app installs, updates or removes something (my-pkg); an update
+# puts the new program over its guard, my-guard guards it again. A program
+# gone from the menus gets its old place back; a guard whose program was
+# removed goes too.
+#
+# Not a wall against you: /usr/bin/.mpv.real can still be started directly.
+R=${1:-}
+MARK='# my-run guard'
+LIST=$R/var/lib/my-guard/folders              # (the folders it guarded in, for the cleanup)
+
+guarded() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qs "^$MARK" "$1"; }
+
+progs=$(awk -F'|' '$0 !~ /^#/ && NF >= 2 { split($2, w, " "); print w[1] }' \
+	"$R/etc/my-panel/menu" "$R/var/lib/my-pkg/menu" 2>/dev/null | sort -u)
+
+want=""
+for p in $progs; do
+	n=${p##*/}
+	case $n in my-* | xterm | openbox | pcmanfm | sh | env | "") continue ;; esac
+	case $p in
+	/*) path=$R$p ;;
+	*/*) continue ;;
+	*)
+		path=""
+		for d in usr/bin bin usr/sbin sbin; do
+			if [ -e "$R/$d/$n" ] || [ -L "$R/$d/$n" ]; then
+				path=$R/$d/$n
+				break
+			fi
+		done
+		;;
+	esac
+	[ -n "$path" ] || continue
+	# (the folder as it really is: /bin may be a link to usr/bin)
+	dir=$(cd "${path%/*}" 2>/dev/null && pwd -P) || continue
+	path=$dir/$n
+	want="$want $path"
+	guarded "$path" && continue                  # (done; without .real my-run says so)
+	[ -u "$path" ] || [ -g "$path" ] && continue
+	[ -f "$path" ] || continue                   # (also a link to a file)
+	mv -f "$path" "$dir/.$n.real" || continue    # (a link keeps its target: same folder)
+	printf '#!/bin/sh\n%s: %s starts with your permissions (Settings, Permissions), by its full path too\nexec /usr/bin/my-run %s "$@"\n' \
+		"$MARK" "$n" "${path#"$R"}" > "$path" && chmod 755 "$path" ||
+		mv -f "$dir/.$n.real" "$path"
+done
+
+# guards of programs no longer in a menu, and programs whose guard went
+folders=$(for p in $want; do echo "${p%/*}"; done
+	for d in usr/bin bin usr/sbin sbin; do echo "$R/$d"; done
+	sed "s#^#$R#" "$LIST" 2>/dev/null)
+for d in $(printf '%s\n' "$folders" | sort -u); do
+	dir=$(cd "$d" 2>/dev/null && pwd -P) || continue
+	for real in "$dir"/.*.real; do
+		[ -e "$real" ] || [ -L "$real" ] || continue
+		n=${real##*/.}
+		n=${n%.real}
+		g=$dir/$n
+		case " $want " in
+		*" $g "*) continue ;;
+		esac
+		if guarded "$g"; then
+			mv -f "$real" "$g"                   # back to its place
+		elif [ ! -e "$g" ] && [ ! -L "$g" ]; then
+			rm -f "$real"                        # removed (its guard went with the package)
+		else
+			rm -f "$real"                        # a new version is in its place, unguarded
+		fi
+	done
+done
+mkdir -p "${LIST%/*}" &&
+	for p in $want; do d=${p%/*}; echo "${d#"$R"}"; done | sort -u > "$LIST"
+exit 0

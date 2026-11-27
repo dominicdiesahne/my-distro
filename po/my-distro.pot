@@ -2182,3 +2182,6 @@ msgstr ""
 
 msgid "No servers found. Type the address of the share below."
 msgstr ""
+
+msgid "blank"
+msgstr ""

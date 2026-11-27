@@ -43,7 +43,7 @@ vm.send('root\n'); vm.expect('Password: ', 60); vm.send('root\n')
 vm.expect(r'# ', 120)
 vm.send('stty cols 200; export PS1="# "\n'); vm.expect(r'# ', 30)
 
-check('version 1.4.0', 'cat /etc/my-distro/version', '1.4.0')
+check('version 1.5.0', 'cat /etc/my-distro/version', '1.5.0')
 for _ in range(120):
     if 'my-setup' in vm.run('ps | grep -v grep | grep my-setup || true', 30): break
     time.sleep(10)
@@ -410,6 +410,32 @@ check('xterm runs the shell through my-term while the reader is on', 'ps | grep 
 vm.type('echo readable terminal\n'); time.sleep(10)
 vm.shot(SHOTS + '/05d-terminal-reader.png')
 check('reader spoke what the terminal wrote', 'cat /tmp/reader.log', 'readable terminal')
+# 1.5.0: review keys (my-term keeps them from the shell) ...
+vm.type('echo second line\n'); time.sleep(6)
+mark = lambda: vm.run('wc -l < /tmp/reader.log', 30).strip().split()[-1]
+def said_since(m):
+    return 'tail -n +%d /tmp/reader.log' % (int(m) + 1)
+m = mark(); vm.keys('ctrl-shift-up'); time.sleep(4)
+check('Ctrl+Shift+Up reads the line above the prompt', said_since(m), 'second line')
+m = mark(); vm.keys('ctrl-shift-up'); time.sleep(4)
+check('... and the one above that', said_since(m), 'echo second line')
+m = mark(); vm.keys('ctrl-shift-home'); time.sleep(4)
+check('Ctrl+Shift+Home reads the whole screen', said_since(m), 'readable terminal')
+for _ in range(25):
+    vm.keys('ctrl-shift-down')
+time.sleep(4); m = mark(); vm.keys('ctrl-shift-down'); time.sleep(4)
+check('an empty line is said as "blank"', said_since(m), 'blank')
+# ... and full-screen programs: what a key changes (nano)
+vm.run(as_user("printf 'first line\\nsecond row here\\nthird line\\n' > /tmp/nanotest"), 30)
+vm.type('nano /tmp/nanotest\n'); time.sleep(8)
+m = mark(); vm.keys('down'); time.sleep(4)
+check('nano: Down reads the line the cursor goes to', said_since(m), 'second row here')
+m = mark(); vm.type('q'); time.sleep(4)
+check('nano: a typed letter is said', said_since(m), 'q')
+m = mark(); vm.keys('ctrl-shift-home'); time.sleep(4)
+check('nano: Ctrl+Shift+Home reads its screen', said_since(m), 'third line')
+vm.shot(SHOTS + '/05e-terminal-nano.png')
+vm.keys('ctrl-x'); time.sleep(3); vm.type('n'); time.sleep(3)
 vm.type('exit\n'); time.sleep(5)
 vm.run(as_user('my-reader --stop'), 30)
 time.sleep(3)
@@ -438,6 +464,31 @@ print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], out[-300:], flu
 # (a program without a line in the permissions file: find, not ls)
 check('permissions: without a line it runs normally',
       as_user('my-run --menu "find /dev -maxdepth 1 -name video*"'), '/dev/video')
+# 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv (the
+# program is next to it as .mpv.real); the sandbox shows as a mount
+# namespace of its own, its name stays /usr/bin/mpv
+check('mpv: a guard at its path, the program next to it',
+      'head -3 /usr/bin/mpv; ls -l /usr/bin/.mpv.real', 'exec /usr/bin/my-run /usr/bin/mpv')
+check('xcalc and the web browser are guarded too, xterm and my-* tools are not',
+      'echo G=$(grep -l "my-run guard" /usr/bin/xcalc /usr/bin/netsurf-gtk3 /usr/bin/xterm /usr/bin/my-settings 2>/dev/null | wc -l)',
+      'G=2')
+MPV_NS = ('p=$(pgrep -f "^/usr/bin/mpv --idle" | head -1); echo P=$p; tr "\\0" " " < /proc/$p/cmdline; echo; '
+          'if [ "$(readlink /proc/$p/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]; then echo OWN-MOUNTS; '
+          'else echo SAME-MOUNTS; fi')
+vm.run(as_user('echo mpv camera=no microphone=yes home=none >> ~/.config/my-distro/permissions'), 30)
+vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
+check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', MPV_NS, 'OWN-MOUNTS')
+vm.run('pkill -f "^/usr/bin/mpv --idle"; true', 30)
+vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
+vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
+check('... without its line it runs as it is', MPV_NS, 'SAME-MOUNTS')
+vm.run('pkill -f "^/usr/bin/mpv --idle"; true', 30)
+check('the Start menu still starts it (my-run --menu)', as_user('my-run --menu "mpv --version" | head -1'), 'mplayer2')
+# my-sandbox goes past the starter (in the hidden home folder) and the guard
+vm.run(as_user('echo mpv camera=no microphone=yes home=read >> ~/.config/my-distro/permissions; my-run --sync'), 30)
+check('my-sandbox starts a program that has a starter and a guard',
+      as_user('PATH=$HOME/.local/share/my-run/bin:$PATH my-sandbox mpv --version 2>&1 | head -1'), 'mplayer2')
+vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions; my-run --sync'), 30)
 # 1.3.0: without the microphone a program still plays sound (PipeWire's
 # play-only socket), but can't record or see the microphone (it sees the speakers);
 # and the permissions apply when it is started by name from anywhere
@@ -532,11 +583,14 @@ vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)
-FAKE = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wsd_fake.py'), 'rb').read()).decode()
-vm.run('rm -f /tmp/wsd.b64', 30)
-for i in range(0, len(FAKE), 600):
-    vm.run('printf %s ' + FAKE[i:i + 600] + ' >> /tmp/wsd.b64', 30)
-vm.run('base64 -d /tmp/wsd.b64 > /tmp/wsd_fake.py', 30)
+# (1.5.0: and an old server that only speaks NetBIOS, tests/nbns_fake.py)
+for fake in ('wsd_fake', 'nbns_fake'):
+    FAKE = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), fake + '.py'),
+                                 'rb').read()).decode()
+    vm.run('rm -f /tmp/fake.b64', 30)
+    for i in range(0, len(FAKE), 600):
+        vm.run('printf %s ' + FAKE[i:i + 600] + ' >> /tmp/fake.b64', 30)
+    vm.run('base64 -d /tmp/fake.b64 > /tmp/%s.py' % fake, 30)
 vm.run('cp /etc/avahi/avahi-daemon.conf /tmp/avahi.conf; sed -i "s/^disable-publishing=yes/disable-publishing=no/; '
        's/^disable-user-service-publishing=yes/disable-user-service-publishing=no/; '
        's/^publish-addresses=no/publish-addresses=yes/" /etc/avahi/avahi-daemon.conf; '
@@ -547,15 +601,18 @@ vm.run('cp /etc/avahi/avahi-daemon.conf /tmp/avahi.conf; sed -i "s/^disable-publ
        # (the pretend PC is in this VM: its own firewall would drop the
        # question to it, which a real PC on the network gets)
        'nft insert rule inet my-firewall input udp dport 3702 accept; '
-       '(python3 /tmp/wsd_fake.py 10.0.2.200 WINPC 120 >/tmp/wsd.log 2>&1 &); sleep 5', 60)
+       '(python3 /tmp/wsd_fake.py 10.0.2.200 WINPC 120 >/tmp/wsd.log 2>&1 &); '
+       'ip addr add 10.0.2.201/24 dev eth0; nft insert rule inet my-firewall input udp dport 137 accept; '
+       '(python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 5', 60)
 check('find-servers finds the NAS (mDNS) and the Windows PC (WS-Discovery)',
       as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'WINPC=10.0.2.200')
 check('... both', as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'Test NAS=10.0.2.15')
+check('... and the NetBIOS-only server', as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
 vm.shot(SHOTS + '/08d-share-servers.png')
-vm.run('killall my-share avahi-publish-service avahi-publish; pkill -f wsd_fake; cp /tmp/avahi.conf /etc/avahi/avahi-daemon.conf; '
-       'ip addr del 10.0.2.200/24 dev eth0; avahi-daemon -k; sleep 2; avahi-daemon -D; true', 60)
+vm.run('killall my-share avahi-publish-service avahi-publish; pkill -f wsd_fake; pkill -f nbns_fake; cp /tmp/avahi.conf /etc/avahi/avahi-daemon.conf; '
+       'ip addr del 10.0.2.200/24 dev eth0; ip addr del 10.0.2.201/24 dev eth0; avahi-daemon -k; sleep 2; avahi-daemon -D; true', 60)
 # 9. a French session's Settings window
 vm.run("su dominic -c 'sed -i \"s/^language = .*/language = fr_FR.UTF-8/\" ~/.config/my-distro/settings'; "
        "grep language /home/dominic/.config/my-distro/settings", 30)

@@ -4,7 +4,8 @@
 #
 # What it does:
 #   1. you pick a disk; it is wiped completely, or (1.4.0) my-distro goes
-#      into its free space next to Windows or another Linux (step 1a)
+#      into its free space next to Windows or another Linux (step 1a; 1.5.0:
+#      on BIOS computers too, and it can make a partition smaller for it)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -132,59 +133,203 @@ case "$NAME" in *[0-9]) P=${DISK}p ;; *) P=$DISK ;; esac
 ESP_N=2
 ROOT_N=3
 
-# --- 1a. Next to the system on the disk (1.4.0) -----------------------------------
+# --- 1a. Next to the system on the disk (1.4.0, 1.5.0) ------------------------------
 # A disk with partitions: erase it, or install into its free space next to
-# Windows or another Linux, which stay as they are. That needs a GPT disk,
-# this computer started with UEFI (the other system starts that way too), an
-# EFI system partition (shared: my-distro's files go to EFI/my-distro) and
-# 8 GB of free space in one piece. my-install doesn't shrink partitions
-# itself: Windows does that safely (Disk Management, Shrink Volume).
+# Windows or another Linux, which stay as they are.
+#   - Started with UEFI (1.4.0): a GPT disk with an EFI system partition
+#     (shared: my-distro's files go to EFI/my-distro, the firmware gets an
+#     entry for it).
+#   - Started with BIOS (1.5.0): GRUB goes into the disk's first sector (the
+#     old one is kept in /var/lib/my-install on the new system) and starts
+#     Windows from its partition, another Linux through its own boot menu.
+#     An MBR disk needs a free one of its four partition slots (no extended
+#     partition); a GPT disk gets a 1 MB BIOS boot partition for GRUB if it
+#     has none.
+# 8 GB of free space in one piece are needed. (1.5.0) If there is less, it
+# offers to make an NTFS (Windows) or ext4 (Linux) partition smaller first:
+# only its end moves, its files stay (ntfsresize, resize2fs). Windows has to
+# be shut down completely for that, not hibernated (Fast Startup).
 MODE=whole
+BOOT=uefi
+[ -d /sys/firmware/efi ] || BOOT=bios
 BESIDE_MIN_MB=8192
+SHRINK_N=""                    # the partition to make smaller (its number), if any
+SHRINK_FS=""
+GIVE_MB=0                      # how much of it goes to my-distro
+BIOSBOOT=0                     # a GPT disk started with BIOS: make a BIOS boot partition
 SECTOR=$(cat "/sys/block/$NAME/queue/logical_block_size" 2>/dev/null)
 case "$SECTOR" in ''|*[!0-9]*) SECTOR=512 ;; esac
+ALIGN=$((1048576 / SECTOR))    # 1 MiB in sectors
 DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
-if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
-	echo
-	echo "$DISK already has partitions:"
-	lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK" 2>/dev/null | sed 's/^/  /'
-	why=""
-	if [ ! -d /sys/firmware/efi ]; then
-		why="this computer was started without UEFI (BIOS mode)"
-	elif ! printf '%s\n' "$DUMP" | grep -q '^label: gpt'; then
-		why="the disk has an MBR (DOS) partition table, not GPT"
-	else
-		# the EFI system partition: its number
-		ESP_N=$(printf '%s\n' "$DUMP" | grep -i 'type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B' |
-			head -n 1 | sed "s#^$P\([0-9]*\) :.*#\1#")
-		case "$ESP_N" in ''|*[!0-9]*) why="it has no EFI system partition" ;; esac
-	fi
-	# the largest free space: its first sector and size (sectors)
+LABEL=$(printf '%s\n' "$DUMP" | sed -n 's/^label: *//p' | head -n 1)
+
+# partfield N FIELD: start, size or type of partition N in the dump
+partfield() {
+	printf '%s\n' "$DUMP" | grep "^$P$1 : " | tr ',' '\n' | sed -n "s/.*[ :]$2= *//p" | head -n 1
+}
+
+# The largest free space: its first sector and size (sectors) -> FREE_START,
+# FREE_SECTORS, FREE_MB
+largest_free() {
 	FREE=$(sfdisk -F "$DISK" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $1, $3 }' |
 		sort -k2 -n | tail -n 1)
 	FREE_START=${FREE% *}
 	FREE_SECTORS=${FREE#* }
 	FREE_MB=0
-	[ -n "$FREE" ] && FREE_MB=$((FREE_SECTORS / (1048576 / SECTOR)))
+	[ -n "$FREE" ] && FREE_MB=$((FREE_SECTORS / ALIGN))
+}
+
+# Partitions that can be made smaller by 8 GB or more (1.5.0): NTFS and
+# ext2/3/4 whose files leave room. CANDS gets "N FS CAN_MB SIZE_MB" per
+# line; a partition that can't (Windows hibernated, a disk check pending) is
+# said why.
+CANDS=""
+find_shrinkable() {
+	for n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
+		dev=$P$n
+		fs=$(blkid -p -s TYPE -o value "$dev" 2>/dev/null)
+		size_mb=$(( $(partfield "$n" size) / ALIGN ))
+		min_mb=""
+		case "$fs" in
+		ntfs)
+			out=$(ntfsresize --info --no-progress-bar "$dev" 2>&1)
+			echo "+ ntfsresize --info $dev" >>"$LOG"
+			printf '%s\n' "$out" >>"$LOG"
+			b=$(printf '%s\n' "$out" | sed -n 's/.*You might resize at \([0-9]*\) bytes.*/\1/p' | head -n 1)
+			if [ -n "$b" ]; then
+				min_mb=$((b / 1048576 + 1))
+			elif printf '%s\n' "$out" | grep -q -i hibernat; then
+				echo "  ($dev, Windows: can't be made smaller now, Windows is hibernated or"
+				echo "   uses Fast Startup. Start Windows, turn off Fast Startup (Control"
+				echo "   Panel, Power Options), shut Windows down, then try again.)"
+			elif printf '%s\n' "$out" | grep -q -i "scheduled for check\|chkdsk"; then
+				echo "  ($dev, Windows: can't be made smaller now, Windows wants to check it"
+				echo "   first. Run \"chkdsk C: /f\" in Windows, then try again.)"
+			else
+				echo "  ($dev, NTFS: ntfsresize can't make it smaller; details in $LOG)"
+			fi
+			;;
+		ext2|ext3|ext4)
+			out=$(resize2fs -P "$dev" 2>&1)
+			echo "+ resize2fs -P $dev" >>"$LOG"
+			printf '%s\n' "$out" >>"$LOG"
+			blocks=$(printf '%s\n' "$out" | sed -n 's/.*minimum size of the filesystem: *\([0-9]*\).*/\1/p')
+			bs=$(dumpe2fs -h "$dev" 2>/dev/null | sed -n 's/^Block size: *\([0-9]*\).*/\1/p')
+			if [ -n "$blocks" ] && [ -n "$bs" ]; then
+				min_mb=$((blocks / (1048576 / bs) + 1))
+			fi
+			;;
+		esac
+		[ -n "$min_mb" ] || continue
+		# what stays: the files, 10% more and at least 2 GB of room on top
+		room=$((min_mb / 10))
+		[ "$room" -lt 2048 ] && room=2048
+		can_mb=$(( (size_mb - min_mb - room) / 1024 * 1024 ))
+		[ "$can_mb" -ge "$BESIDE_MIN_MB" ] &&
+			CANDS="$CANDS$n $fs $can_mb $size_mb
+"
+	done
+}
+
+if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
+	echo
+	echo "$DISK already has partitions:"
+	lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK" 2>/dev/null | sed 's/^/  /'
+	why=""
+	if [ "$BOOT" = uefi ]; then
+		if [ "$LABEL" != gpt ]; then
+			why="the disk has an MBR (DOS) partition table and this computer was started with UEFI (start the live system in BIOS or \"legacy\" mode to install next to it)"
+		else
+			# the EFI system partition: its number
+			ESP_N=$(printf '%s\n' "$DUMP" | grep -i 'type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B' |
+				head -n 1 | sed "s#^$P\([0-9]*\) :.*#\1#")
+			case "$ESP_N" in ''|*[!0-9]*) why="it has no EFI system partition" ;; esac
+		fi
+	elif [ "$LABEL" = dos ]; then
+		if printf '%s\n' "$DUMP" | grep -i -q "^$P[0-9]* : .*type= *\(5\|f\|85\)\(,\|$\)"; then
+			why="it has an extended partition (logical partitions are not supported)"
+		elif [ "$(printf '%s\n' "$DUMP" | grep -c "^$P[1-4] : ")" -ge 4 ]; then
+			why="its partition table (MBR) is full: it has four partitions"
+		else
+			first=$(printf '%s\n' "$DUMP" | grep "^$P[0-9]* : " | tr ',' '\n' |
+				sed -n 's/^.*start= *\([0-9]*\).*/\1/p' | sort -n | head -n 1)
+			[ "${first:-0}" -lt "$ALIGN" ] &&
+				why="its first partition starts too close to the beginning of the disk for the boot loader"
+		fi
+	elif [ "$LABEL" = gpt ]; then
+		printf '%s\n' "$DUMP" | grep -q -i 'type=21686148-6449-6E6F-744E-656564454649' || BIOSBOOT=1
+	else
+		why="its partition table is neither GPT nor MBR"
+	fi
+	largest_free
 	if [ -z "$why" ] && [ "$FREE_MB" -lt "$BESIDE_MIN_MB" ]; then
-		why="it has only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)"
+		echo
+		echo "There are only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)."
+		echo "Looking for a partition that can be made smaller..."
+		find_shrinkable
+		[ -n "$CANDS" ] ||
+			why="it has only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed), and no partition can be made smaller by 8 GB"
 	fi
 	echo
 	echo "  1) Erase the whole disk and install my-distro alone"
 	if [ -z "$why" ]; then
-		echo "  2) Install next to what is on it, in its free space ($((FREE_MB / 1024)) GB):"
-		echo "     everything on the disk stays, and a menu at the start lets you choose"
-		printf "Which? Number (1-2): "
+		k=1
+		if [ "$FREE_MB" -ge "$BESIDE_MIN_MB" ]; then
+			k=2
+			echo "  2) Install next to what is on it, in its free space ($((FREE_MB / 1024)) GB):"
+			echo "     everything on the disk stays, and a menu at the start lets you choose"
+		fi
+		OLDIFS=$IFS
+		IFS='
+'
+		for c in $CANDS; do
+			IFS=$OLDIFS
+			set -- $c
+			k=$((k + 1))
+			lbl=$(blkid -p -s LABEL -o value "$P$1" 2>/dev/null)
+			echo "  $k) Make $P$1 ($2${lbl:+ \"$lbl\"}, $(($4 / 1024)) GB) smaller and install next to it:"
+			echo "     up to $(($3 / 1024)) GB for my-distro; its files stay, a menu at the start lets you choose"
+			IFS='
+'
+		done
+		IFS=$OLDIFS
+		printf "Which? Number (1-%d): " "$k"
 		read -r how
 		case "$how" in
 		1) ;;
-		2) MODE=beside ;;
-		*) echo "Cancelled, nothing was changed."; quit ;;
+		*[!0-9]* | '') echo "Cancelled, nothing was changed."; quit ;;
+		*)
+			if [ "$how" = 2 ] && [ "$FREE_MB" -ge "$BESIDE_MIN_MB" ]; then
+				MODE=beside
+			else
+				first_c=2
+				[ "$FREE_MB" -ge "$BESIDE_MIN_MB" ] && first_c=3
+				c=$(printf '%s' "$CANDS" | sed -n "$((how - first_c + 1))p")
+				[ "$how" -ge "$first_c" ] && [ -n "$c" ] || { echo "Cancelled, nothing was changed."; quit; }
+				set -- $c
+				MODE=beside
+				SHRINK_N=$1
+				SHRINK_FS=$2
+				max_gb=$(($3 / 1024))
+				def_gb=$max_gb
+				[ "$def_gb" -gt 40 ] && def_gb=40
+				printf "How much room for my-distro, in GB (8-%d) [%d]: " "$max_gb" "$def_gb"
+				read -r gb
+				[ -n "$gb" ] || gb=$def_gb
+				case "$gb" in ''|*[!0-9]*) echo "Cancelled, nothing was changed."; quit ;; esac
+				if [ "$gb" -lt 8 ] || [ "$gb" -gt "$max_gb" ]; then
+					echo "That is not between 8 and $max_gb. Cancelled, nothing was changed."
+					quit
+				fi
+				GIVE_MB=$((gb * 1024))
+			fi
+			;;
 		esac
 	else
-		echo "  (Next to it is not possible: $why. To make room next to Windows:"
-		echo "   in Windows, Disk Management, right-click the C: partition, Shrink"
-		echo "   Volume, at least 8 GB; then start this installer again.)"
+		echo "  (Next to it is not possible: $why."
+		echo "   To make room next to Windows yourself: in Windows, Disk Management,"
+		echo "   right-click the C: partition, Shrink Volume, at least 8 GB; then"
+		echo "   start this installer again.)"
 		printf "Erase the whole disk? Type 1 to continue: "
 		read -r how
 		[ "$how" = 1 ] || { echo "Cancelled, nothing was changed."; quit; }
@@ -233,7 +378,14 @@ fi
 
 # Next to another system, encrypted: the kernel and the start-up system go
 # onto the shared EFI partition (often only 100 MB, Windows' own files are
-# on it too)
+# on it too). A BIOS computer has none: not possible there.
+if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ] && [ "$BOOT" = bios ]; then
+	echo
+	echo "Encrypted next to another system needs a computer started with UEFI"
+	echo "(GRUB can't open the encrypted partition, and a BIOS computer has no EFI"
+	echo "partition for the kernel). Install without encryption, or erase the whole disk."
+	quit
+fi
 if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ]; then
 	need_mb=$(( ($(wc -c </boot/bzImage) / 1048576) * 2 + 40 ))
 	mkdir -p /mnt/esp-check
@@ -253,10 +405,20 @@ if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ]; then
 fi
 
 echo
-if [ "$MODE" = beside ]; then
+if [ "$MODE" = beside ] && [ -n "$SHRINK_N" ]; then
+	echo "$P$SHRINK_N ($SHRINK_FS) is made $((GIVE_MB / 1024)) GB smaller; its files stay. my-distro goes"
+	echo "into the space after it. Making a partition smaller can't be undone, and"
+	echo "if the power fails in the middle, its files can be lost: BACK UP"
+	echo "IMPORTANT FILES FIRST. (Windows: shut it down completely first.)"
+elif [ "$MODE" = beside ]; then
 	echo "my-distro goes into the free space of $DISK. The partitions that are"
-	echo "there stay as they are; the EFI partition $ESP gets my-distro's start"
-	echo "files in EFI/my-distro. (A backup of important files never hurts.)"
+	echo "there stay as they are. (A backup of important files never hurts.)"
+fi
+if [ "$MODE" = beside ] && [ "$BOOT" = uefi ]; then
+	echo "The EFI partition $ESP gets my-distro's start files in EFI/my-distro."
+elif [ "$MODE" = beside ]; then
+	echo "The boot loader goes into the first sector of $DISK (the old one is kept"
+	echo "in /var/lib/my-install on the new system); its menu starts the other system too."
 else
 	echo "ALL DATA ON $DISK WILL BE DELETED."
 fi
@@ -269,19 +431,69 @@ read -r answer
 echo
 echo "[1/5] Partitioning $DISK"
 if [ "$MODE" = beside ]; then
-	# one new partition in the free space (from its first MiB on); the
-	# others keep their numbers, the new one gets the next free number
 	# (partitions of the disk that are open in the file manager: closed first,
 	# so the kernel can take the new partition table)
 	awk -v p="$P" 'index($1, p) == 1 { print $2 }' /proc/mounts | while read -r m; do
 		umount "$m" 2>>"$LOG"
 	done
-	align=$((1048576 / SECTOR))
-	start=$(( (FREE_START + align - 1) / align * align ))
-	size=$(( (FREE_SECTORS - (start - FREE_START)) / align * align ))
-	run sfdisk --append "$DISK" <<EOF
+	# 1.5.0: make room first. The filesystem first, then its partition (same
+	# start, the new size, a whole number of MiB): a filesystem smaller than
+	# its partition is fine, the other way round would lose files.
+	if [ -n "$SHRINK_N" ]; then
+		sdev=$P$SHRINK_N
+		psize=$(partfield "$SHRINK_N" size)
+		new_size=$(( (psize - GIVE_MB * ALIGN) / ALIGN * ALIGN ))
+		new_bytes=$((new_size * SECTOR))
+		echo "      Making $sdev $((GIVE_MB / 1024)) GB smaller ($SHRINK_FS; the larger and fuller, the longer)"
+		case "$SHRINK_FS" in
+		ntfs)
+			# a dry run first; then for real (it asks "Are you sure?" on its
+			# input). Without --force: a Windows that wants a disk check stops it
+			run ntfsresize --no-action --no-progress-bar --size "$new_bytes" "$sdev"
+			echo "+ ntfsresize --size $new_bytes $sdev" >>"$LOG"
+			printf 'y\n' | ntfsresize --no-progress-bar --size "$new_bytes" "$sdev" >>"$LOG" 2>&1 ||
+				die "ntfsresize could not make $sdev smaller"
+			;;
+		*)
+			echo "+ e2fsck -f -p $sdev" >>"$LOG"
+			e2fsck -f -p "$sdev" >>"$LOG" 2>&1
+			[ $? -le 1 ] || die "$sdev has errors that need a manual e2fsck; nothing was changed"
+			run resize2fs "$sdev" "$((new_bytes / 512))s"
+			;;
+		esac
+		echo "+ sfdisk -N $SHRINK_N $DISK (size $new_size)" >>"$LOG"
+		printf ', %s\n' "$new_size" | sfdisk --no-reread -N "$SHRINK_N" "$DISK" >>"$LOG" 2>&1 ||
+			die "the filesystem on $sdev is smaller now, but its partition could not be changed"
+		partx -u "$DISK" >>"$LOG" 2>&1 || blockdev --rereadpt "$DISK" >>"$LOG" 2>&1
+		# (a check that it opens again, for the log)
+		case "$SHRINK_FS" in
+		ntfs) ntfsresize --info --no-progress-bar "$sdev" >>"$LOG" 2>&1 ;;
+		*) e2fsck -f -n "$sdev" >>"$LOG" 2>&1 ;;
+		esac
+		DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
+		largest_free
+		[ "$FREE_MB" -ge "$BESIDE_MIN_MB" ] || die "after making $sdev smaller there are only $FREE_MB MB free"
+	fi
+	# the new partition in the free space (from its first MiB on); the
+	# others keep their numbers, the new one gets the next free number. A
+	# GPT disk started with BIOS: a 1 MiB BIOS boot partition for GRUB before it
+	start=$(( (FREE_START + ALIGN - 1) / ALIGN * ALIGN ))
+	size=$(( (FREE_SECTORS - (start - FREE_START)) / ALIGN * ALIGN ))
+	if [ "$LABEL" = dos ]; then
+		run sfdisk --append "$DISK" <<EOF
+start=$start, size=$size, type=83
+EOF
+	elif [ "$BIOSBOOT" = 1 ]; then
+		run sfdisk --append "$DISK" <<EOF
+start=$start, size=$ALIGN, type=21686148-6449-6E6F-744E-656564454649, name="bios-boot"
+start=$((start + ALIGN)), size=$((size - ALIGN)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="my-distro"
+EOF
+		start=$((start + ALIGN))
+	else
+		run sfdisk --append "$DISK" <<EOF
 start=$start, size=$size, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="my-distro"
 EOF
+	fi
 	ROOT_N=$(sfdisk -d "$DISK" | grep "start= *$start," | sed "s#^$P\([0-9]*\) :.*#\1#")
 	case "$ROOT_N" in ''|*[!0-9]*) die "the new partition did not appear" ;; esac
 	ROOT=$P$ROOT_N
@@ -377,8 +589,11 @@ fi
 # --- 4. Boot loader ---------------------------------------------------------------
 
 echo "[3/5] Installing the boot loader (BIOS and UEFI)"
+# (next to another system on a BIOS computer there is no EFI partition)
+HAVE_ESP=1
+[ "$MODE" = beside ] && [ "$BOOT" = bios ] && HAVE_ESP=0
 mkdir -p "$T/boot/efi"
-run mount -t vfat "$ESP" "$T/boot/efi"
+[ "$HAVE_ESP" = 1 ] && run mount -t vfat "$ESP" "$T/boot/efi"
 
 # GRUB's own files and its boot menu go where GRUB can read them: on the
 # system partition, or (encrypted: GRUB can't read that) on the EFI
@@ -389,10 +604,21 @@ else
 	GRUB_DIR="$T/boot"
 fi
 # BIOS: GRUB's first stage goes into the disk's first sector, the rest into
-# the BIOS boot partition. (Next to another system: UEFI only, the disk's
-# first sector stays as it is.)
-[ "$MODE" = beside ] ||
+# the BIOS boot partition. (Next to another system started with UEFI: UEFI
+# only, the disk's first sector stays as it is. Started with BIOS (1.5.0):
+# GRUB takes the first sector, after the GPT's BIOS boot partition or the
+# MBR's gap before the first partition; the old first MiB is kept.)
+if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
+	mkdir -p "$T/var/lib/my-install"
+	run dd if="$DISK" of="$T/var/lib/my-install/first-mib-before.bin" bs=1M count=1
+	printf '%s\n' "The first MiB of $DISK before my-install put GRUB there ($(date))." \
+		"Its first 446 bytes are the old boot code (Windows' or another Linux's):" \
+		"  dd if=first-mib-before.bin of=$DISK bs=446 count=1" \
+		"puts it back (then my-distro doesn't start any more)." >"$T/var/lib/my-install/README"
 	run grub-install --target=i386-pc --boot-directory="$GRUB_DIR" "$DISK"
+elif [ "$MODE" != beside ]; then
+	run grub-install --target=i386-pc --boot-directory="$GRUB_DIR" "$DISK"
+fi
 # Where the UEFI start files go: EFI/BOOT, the path every firmware starts by
 # itself; next to another system EFI/my-distro, with an entry in the
 # firmware's boot list (efibootmgr, below), and the other system's files stay
@@ -410,7 +636,9 @@ B="$T/boot/efi/$EFIDIR"
 # its modules built in; grub.cfg next to it says where the boot menu is.
 # Without those files: GRUB alone, as before.
 E=/usr/lib/my-distro/efi
-if [ -f "$E/BOOTX64.EFI" ] && [ -f "$E/grubx64.efi" ]; then
+if [ "$HAVE_ESP" = 0 ]; then
+	SHIM=0                       # (BIOS only)
+elif [ -f "$E/BOOTX64.EFI" ] && [ -f "$E/grubx64.efi" ]; then
 	SHIM=1
 	LOADER=BOOTX64.EFI
 	mkdir -p "$B"
@@ -428,7 +656,13 @@ fi
 
 # The kernel finds its root filesystem by the partition's unique ID, so it
 # doesn't matter whether the disk is called sda, vda or nvme0n1 at boot.
-PARTUUID=$(sfdisk --part-uuid "$DISK" "$ROOT_N")
+# (an MBR disk: sfdisk has none, blkid makes it like the kernel: DISKID-NN)
+part_uuid() {
+	_u=$(sfdisk --part-uuid "$DISK" "$1" 2>/dev/null)
+	[ -n "$_u" ] || _u=$(blkid -p -s PART_ENTRY_UUID -o value "$P$1" 2>/dev/null)
+	printf '%s' "$_u"
+}
+PARTUUID=$(part_uuid "$ROOT_N")
 [ -n "$PARTUUID" ] || die "could not read the partition ID of $ROOT"
 
 if [ "$ENCRYPT" = 1 ]; then
@@ -505,7 +739,7 @@ EOF
 # an entry each (Windows' boot manager; another Linux's shim or GRUB), so
 # this menu starts them too. GRUB hands over to them (chainloader); with
 # Secure Boot on, shim checks them (Windows' is signed by Microsoft).
-if [ "$MODE" = beside ]; then
+if [ "$MODE" = beside ] && [ "$BOOT" = uefi ]; then
 	ESP_FSUUID=$(blkid -s UUID -o value "$ESP" | tr A-F a-f)
 	other() {   # other TITLE PATH-ON-THE-ESP
 		cat >>"$CFG" <<EOF
@@ -529,6 +763,73 @@ EOF
 			[ -f "$d$f" ] && { other "$n" "/EFI/$n/$f"; break; }
 		done
 	done
+fi
+
+# Next to another system on a BIOS computer (1.5.0): GRUB took the disk's
+# first sector, so this menu starts the others. Windows: the partition with
+# its boot manager (bootmgr), from that partition's first sector
+# (chainloader +1). Another Linux: its own GRUB menu (configfile), whose
+# GRUB can't start from the first sector any more.
+if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
+	mkdir -p /mnt/other
+	pt=part_msdos
+	[ "$LABEL" = gpt ] && pt=part_gpt
+	win=""
+	active=""
+	for n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
+		[ "$n" = "$ROOT_N" ] && continue
+		dev=$P$n
+		fs=$(blkid -p -s TYPE -o value "$dev" 2>/dev/null)
+		uuid=$(blkid -p -s UUID -o value "$dev" 2>/dev/null)
+		[ -n "$uuid" ] || continue
+		case "$fs" in
+		ntfs)
+			printf '%s\n' "$DUMP" | grep "^$dev : " | grep -q bootable && active=${active:-$uuid}
+			if [ -z "$win" ] && mount -t ntfs3 -o ro "$dev" /mnt/other 2>>"$LOG"; then
+				[ -e /mnt/other/bootmgr ] || [ -e /mnt/other/BOOTMGR ] && win=$uuid
+				umount /mnt/other
+			fi
+			;;
+		ext2|ext3|ext4)
+			# (noload: no journal replay, nothing is written to it)
+			if mount -o ro,noload "$dev" /mnt/other 2>>"$LOG" || mount -o ro "$dev" /mnt/other 2>>"$LOG"; then
+				cfg=""
+				for c in /boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg; do
+					[ -f "/mnt/other$c" ] && { cfg=$c; break; }
+				done
+				title=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /mnt/other/etc/os-release 2>/dev/null)
+				umount /mnt/other
+				if [ -n "$cfg" ]; then
+					title="${title:-Linux} ($dev)"
+					cat >>"$CFG" <<EOF
+
+menuentry "$title" {
+	insmod $pt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root $uuid
+	configfile $cfg
+}
+EOF
+					echo "      Boot menu: $title ($cfg)"
+				fi
+			fi
+			;;
+		esac
+	done
+	win=${win:-$active}
+	if [ -n "$win" ]; then
+		cat >>"$CFG" <<EOF
+
+menuentry "Windows" {
+	insmod $pt
+	insmod ntfs
+	insmod chain
+	search --no-floppy --fs-uuid --set=root $win
+	chainloader +1
+}
+EOF
+		echo "      Boot menu: Windows (its partition, $win)"
+	fi
 fi
 
 # UEFI GRUB (shim's, see above): where the boot menu is. The ext4 system
@@ -570,14 +871,15 @@ EOF
 fi
 # The EFI partition's ID, for firmware updates and Secure Boot
 # (/usr/lib/my-distro/esp-mount; encrypted systems have it in crypt)
-printf '# The EFI system partition (my-install)\nesp_partuuid = %s\n' \
-	"$(sfdisk --part-uuid "$DISK" "$ESP_N")" >"$T/etc/my-distro/esp"
+[ "$HAVE_ESP" = 1 ] &&
+	printf '# The EFI system partition (my-install)\nesp_partuuid = %s\n' \
+		"$(part_uuid "$ESP_N")" >"$T/etc/my-distro/esp"
 
 # Next to another system: an entry in the firmware's boot list, first in
 # the order (the other system's own entry stays, second). Where the firmware
 # forgets it (some do), the boot menu of the firmware (F12 or similar at the
 # start) still lists the disk; and a free EFI/BOOT gets the files too.
-if [ "$MODE" = beside ]; then
+if [ "$MODE" = beside ] && [ "$BOOT" = uefi ]; then
 	grep -q " /sys/firmware/efi/efivars efivarfs" /proc/mounts ||
 		mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>>"$LOG"
 	loader=$(printf '\\%s\\%s' "$EFIDIR" "$LOADER" | tr / '\\')
@@ -613,7 +915,7 @@ fi
 
 echo "[5/5] Writing everything to the disk"
 sync
-umount "$T/boot/efi"
+[ "$HAVE_ESP" = 1 ] && umount "$T/boot/efi"
 umount "$T" || die "could not unmount $T"
 [ "$ENCRYPT" = 1 ] && cryptsetup close "$CRYPT_NAME"
 

@@ -2035,3 +2035,6 @@ msgstr "Szukanie serwerów…"
 
 msgid "No servers found. Type the address of the share below."
 msgstr "Nie znaleziono serwerów. Wpisz poniżej adres udziału."
+
+msgid "blank"
+msgstr "pusty"

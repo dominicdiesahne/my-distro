@@ -2035,3 +2035,6 @@ msgstr "Se caută servere…"
 
 msgid "No servers found. Type the address of the share below."
 msgstr "Nu s-a găsit niciun server. Scrie mai jos adresa partajării."
+
+msgid "blank"
+msgstr "gol"

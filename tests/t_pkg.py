@@ -117,6 +117,23 @@ try:
           "/sys/fs/cgroup/pids.max 2>&1'; echo $$ > /sys/fs/cgroup/cgroup.procs", '67108864', timeout=900)
     check('... and outside the session as before, without limits', "su dominic -c 'cd ~ && podman run --rm "
           "docker.io/library/alpine echo hi''there'", 'hithere', timeout=900)
+    # 1.5.0: a console login goes into the user's control group by itself
+    # (init gives login LOGIN_PRE_SUID_SCRIPT=login-session): log out of
+    # root on this serial console, in as dominic, limits there, back to root
+    vm.send('exit\n')
+    vm.expect(r'login: ', 120)
+    vm.send('dominic\n'); vm.expect('Password: ', 60); vm.send('dominic\n'); vm.expect(r'\$ ', 120)
+    vm.send('stty cols 200; export PS1="$ "\n'); vm.expect(r'\$ ', 30)
+    check('a console login is in the user\'s control group', 'id -u; cat /proc/self/cgroup', '0::/my-users/1000/session')
+    check('... where rootless containers get their limits',
+          'cd ~ && podman run --rm --memory 48m docker.io/library/alpine cat /sys/fs/cgroup/memory.max 2>&1',
+          '50331648', timeout=900)
+    vm.send('exit\n')
+    vm.expect(r'login: ', 120)
+    vm.send('root\n'); vm.expect('Password: ', 60); vm.send('root\n'); vm.expect(r'# ', 120)
+    vm.send('stty cols 200; export PS1="# "\n'); vm.expect(r'# ', 30)
+    check('root\'s console login stays where it was',
+          'case $(cat /proc/self/cgroup) in *my-users*) echo IN''USERS ;; *) echo NOT''IN''USERS ;; esac', 'NOTINUSERS')
     check('rootless container reaches the internet (slirp4netns)', "su dominic -c 'cd ~ && podman run --rm "
           "docker.io/library/alpine wget -q -O /dev/null -T 20 http://example.com && echo NET''OK'", 'NETOK', timeout=900)
     check('remove podman (Docker keeps iptables)', 'my-pkg remove podman 2>&1 | tail -3; command -v podman || echo GONE; '

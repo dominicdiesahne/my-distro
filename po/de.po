@@ -2034,3 +2034,6 @@ msgstr "Suche nach Servern …"
 
 msgid "No servers found. Type the address of the share below."
 msgstr "Keine Server gefunden. Gib unten die Adresse der Freigabe ein."
+
+msgid "blank"
+msgstr "leer"

@@ -1,0 +1,16 @@
+#!/bin/sh
+# login-session (1.5.0): BusyBox login runs this as root just before it
+# becomes the user (LOGIN_PRE_SUID_SCRIPT, set by init for the console
+# login). It puts login, and so the user's shell, into the user's control
+# group /sys/fs/cgroup/my-users/UID/session, as my-login does for the desktop
+# session: rootless podman can then give containers limits (--memory,
+# --cpus) from a text console too. Users only (UID 1000-59999); without
+# cgroup v2 it does nothing. Never stops the login.
+uid=${LOGIN_UID:-}
+case $uid in '' | *[!0-9]*) exit 0 ;; esac
+[ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] || exit 0
+cg=/sys/fs/cgroup/my-users/$uid/session
+# (a user added since the start: my-subids makes their groups)
+[ -d "$cg" ] || /usr/sbin/my-subids >/dev/null 2>&1
+[ -w "$cg/cgroup.procs" ] && echo "$PPID" > "$cg/cgroup.procs" 2>/dev/null
+exit 0

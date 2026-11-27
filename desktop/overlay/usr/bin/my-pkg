@@ -239,7 +239,17 @@ def base_files():
 
 def write_menu():
     """The Start menu's entries of all installed programs (my-panel reads the
-    file again when it changes)."""
+    file again when it changes). 1.5.0: then my-guard puts the guards at the
+    programs' paths, so their permissions apply by full path too (an update
+    put the new program over its guard; a removed one's guard is gone)."""
+    try:
+        write_menu_file()
+    finally:
+        if os.path.exists("/usr/sbin/my-guard"):
+            subprocess.run(["/usr/sbin/my-guard"], stdout=subprocess.DEVNULL)
+
+
+def write_menu_file():
     lines = []
     for info in installed().values():
         for label, cmd, icon in info.get("menu", []):

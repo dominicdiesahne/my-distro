@@ -15,8 +15,10 @@
  *   - the highlighted entry of the Start menu (my-panel puts it into the
  *     root window's _MY_READER_TEXT property; the taskbar is not GTK)
  *   - (1.4.0) what programs write in a terminal (xterm), while it is the
- *     active window: the xterm wrapper runs them through my-term
- * It doesn't read: web page contents in NetSurf, and it
+ *     active window: the xterm wrapper runs them through my-term. 1.5.0:
+ *     review keys there (Ctrl+Shift+Up/Down/End/Home/Page Up), and what a
+ *     key changes in full-screen programs (panel/my-term.c)
+ * It doesn't read: web page contents in NetSurf, and outside terminals it
  * has no "read the whole window" or review commands like Orca. Something
  * new interrupts what is being said. (1.3.0: windows that run as root are
  * read while it runs, my-admin then leaves them on the accessibility bus;
@@ -328,8 +330,9 @@ static gboolean on_term(GIOChannel *ch, GIOCondition c, gpointer d)
 		g_strchomp(line);
 		if (tab) {
 			*tab = '\0';
+			/* (1.5.0: an empty line comes from the review keys) */
 			if (in_active((Window)strtoul(line, NULL, 10)) && g_utf8_validate(tab + 1, -1, NULL))
-				say(tab + 1);
+				say(tab[1 + strspn(tab + 1, " ")] ? tab + 1 : _("blank"));
 		}
 		g_free(line);
 		line = NULL;
