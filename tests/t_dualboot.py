@@ -15,7 +15,7 @@ SCENARIO (default uefi-free):
   uefi-ext4  (1.5.0) UEFI, a 16 GB GPT disk with an EFI partition (another
              Linux's EFI/otherlinux/shimx64.efi) and an ext4 partition (its
              /boot/grub/grub.cfg) over the rest. my-install makes the ext4
-             one 9 GB smaller (resize2fs) and installs after it.
+             one up to 9 GB smaller (resize2fs) and installs after it.
 
 Each: runs my-install on the serial line, checks that the other system's
 partitions stay where they were (made smaller only where asked) and its
@@ -159,7 +159,12 @@ if not ok:
     vm.send('no\n'); summary(); vm.quit(); sys.exit(1)
 vm.send('2\n')
 if SCEN != 'uefi-free':
-    vm.expect(r'How much room for my-distro, in GB \(8-\d+\) \[\d+\]: ', 60); vm.send('9\n')
+    # (9 GB, or the most it offers: resize2fs' minimum of an ext4 is
+    # higher than ntfsresize's of the same files)
+    out = vm.expect(r'How much room for my-distro, in GB \(8-\d+\) \[\d+\]: ', 60)
+    GIVE = min(9, int(re.findall(r'\(8-(\d+)\)', out)[-1]))
+    vm.send('%d\n' % GIVE)
+    print('giving', GIVE, 'GB', flush=True)
 vm.expect(r'Type yes or no \[no\]: ', 60); vm.send('no\n')
 out = vm.expect('Type yes to continue: ', 60)
 print(out[-1200:], flush=True)
@@ -185,10 +190,10 @@ else:
     s0, z0 = before_d[OTHER]
     s1, z1 = after_d.get(OTHER, (0, 0))
     # (9 GB, rounded to whole MiB: up to 1 MiB more)
-    shrunk = s1 == s0 and 9 * 2097152 <= z0 - z1 < 9 * 2097152 + 2048
+    shrunk = s1 == s0 and GIVE * 2097152 <= z0 - z1 < GIVE * 2097152 + 2048
     others = all(after_d.get(p) == v for p, v in before_d.items() if p != OTHER)
     new = [p for p in after_d if p not in before_d]
-    results.append(('%s starts where it did and is 9 GB smaller' % OTHER, shrunk))
+    results.append(('%s starts where it did and is %d GB smaller' % (OTHER, GIVE), shrunk))
     results.append(('... the other partitions are as before, my-distro after it',
                     others and bool(new) and all(after_d[p][0] >= s1 + z1 for p in new)))
 results.append(('... the other system\'s files are the same (%s)' % FILES, sums2 == sums and len(sums) >= 1))
