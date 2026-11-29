@@ -5,3 +5,7 @@
 # Groups: netdev (choose Wi-Fi networks, VPN, Bluetooth), audio (sound),
 # video (webcam, 3D graphics), lpadmin (add printers), wheel (sudo)
 dominic 1000 dominic 1000 =dominic /home/dominic /bin/sh netdev,audio,video,lpadmin,wheel Dominic
+# 1.7.0: the group my-guard, without members ("-": no user), a system group
+# number chosen by Buildroot: only my-guard-exec (setgid) runs with it, to
+# open the guarded programs' folders (usr/sbin/my-guard)
+- -1 my-guard -1 - - - - -

@@ -137,4 +137,13 @@ fi\
 		sed -i 's|<command>my-power suspend</command>|<command>my-suspend</command>|' "$rc"
 	fi
 done
+
+# 1.7.0: the guarded programs (my-guard): systems from 1.5.0 and 1.6.0 kept
+# each one next to its guard as .NAME.real; now they go into the folder
+# .my-guard there, which only my-guard-exec may open. Also gives .my-guard
+# and my-guard-exec this system's number of the group my-guard (added above
+# from the new version's groups).
+if [ -f "$R/usr/sbin/my-guard" ]; then
+	sh "$R/usr/sbin/my-guard" "$R" || echo "installed-fixups: my-guard failed" >&2
+fi
 exit 0

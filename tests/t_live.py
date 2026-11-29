@@ -479,29 +479,64 @@ print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], out[-300:], flu
 # (a program without a line in the permissions file: find, not ls)
 check('permissions: without a line it runs normally',
       as_user('my-run --menu "find /dev -maxdepth 1 -name video*"'), '/dev/video')
-# 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv (the
-# program is next to it as .mpv.real); the sandbox shows as a mount
-# namespace of its own, its name stays /usr/bin/mpv
-check('mpv: a guard at its path, the program next to it',
-      'head -3 /usr/bin/mpv; ls -l /usr/bin/.mpv.real', 'exec /usr/bin/my-run /usr/bin/mpv')
+# 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv; the
+# sandbox shows as a mount namespace of its own, its name stays /usr/bin/mpv.
+# 1.7.0: the program is in /usr/bin/.my-guard (root, group my-guard, 0710),
+# 0711; only my-guard-exec (setgid my-guard) opens it
+out = vm.run('head -3 /usr/bin/mpv; ls -ld /usr/bin/.my-guard; ls -l /usr/bin/.my-guard/mpv '
+             '/usr/libexec/my-guard-exec; ls /usr/bin/.mpv.real 2>&1; grep ^my-guard: /etc/group', 30)
+body = VM.body(out)
+results.append(('mpv: a guard at its path, the program in .my-guard (root:my-guard 0710, the program 0711, '
+                'my-guard-exec setgid, no .mpv.real)',
+                'exec /usr/bin/my-run /usr/bin/mpv' in body and 'drwx--x---' in body and ' my-guard ' in body and
+                '-rwx--x--x' in body and '-rwxr-sr-x' in body and 'No such file' in body and
+                re.search(r'^my-guard:x:\d+:\s*$', body, re.M) is not None, body.strip()[-500:]))
+print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + '\n    ' + body.strip()[-500:], flush=True)
 check('xcalc and the web browser are guarded too, xterm and my-* tools are not',
       'echo G=$(grep -l "my-run guard" /usr/bin/xcalc /usr/bin/chromium /usr/bin/xterm /usr/bin/my-settings 2>/dev/null | wc -l)',
       'G=2')
-MPV_NS = (procs('/usr/bin/mpv --idle') + 'p=${P# }; p=${p%% *}; echo P=$p; '
-          'tr "\\0" " " < /proc/$p/cmdline; echo; '
+# a normal user can't start it past its guard, list the folder, read or copy it
+check('started directly by a user, the program behind the guard says Permission denied',
+      'su dominic -c "/usr/bin/.my-guard/mpv --version" 2>&1', 'Permission denied')
+check('... nor can the user look into .my-guard, read or copy the program',
+      'su dominic -c "ls /usr/bin/.my-guard; cat /usr/bin/.my-guard/mpv >/tmp/mpv-copy; '
+      'cp /usr/bin/.my-guard/mpv /tmp/mpv-copy2" 2>&1 | grep -c "Permission denied"', '3')
+check('my-guard-exec opens nothing but a guard\'s program',
+      'su dominic -c "/usr/libexec/my-guard-exec /usr/bin/ls; /usr/libexec/my-guard-exec /usr/bin/.my-guard/mpv; '
+      '/usr/libexec/my-guard-exec mpv" 2>&1 | grep -c "not a guard\\|no guarded program"', '3')
+# (the process whose command line starts with /usr/bin/mpv: in a sandbox,
+# bwrap's has it further on)
+MPV_P = ('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+         '"/usr/bin/mpv --idle"*) P="$P ${d#/proc/}";; esac; done; p=${P# }; p=${p%% *}; ')
+MPV_NS = (MPV_P + 'echo P=$p; tr "\\0" " " < /proc/$p/cmdline; echo; '
           'if [ -z "$p" ]; then echo NO-PROCESS; '
           'elif [ "$(readlink /proc/$p/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]; then echo OWN-MOUNTS; '
           'else echo SAME-MOUNTS; fi')
+# while it runs, /proc/PID/exe doesn't give it to the user either (the
+# kernel keeps a program nobody may read out of others' reach)
+MPV_EXE = MPV_P + 'su dominic -c "cat /proc/$p/exe >/tmp/mpv-copy3" 2>&1; ls -l /tmp/mpv-copy3 2>&1'
 vm.run(as_user('echo mpv camera=no microphone=yes home=none >> ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', MPV_NS, 'OWN-MOUNTS')
+check('... and it is the program at the guard\'s place there',
+      MPV_P + 'readlink /proc/$p/exe; ls -l /proc/$p/root/usr/bin/mpv', '-rwx--x--x')
+check('... the user can\'t copy it through /proc/PID/exe', MPV_EXE, 'Permission denied')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('... without its line it runs as it is', MPV_NS, 'SAME-MOUNTS')
+check('... named /usr/bin/mpv, the program from .my-guard',
+      MPV_P + 'tr "\\0" " " < /proc/$p/cmdline; echo; readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv')
+check('... nor then through /proc/PID/exe', MPV_EXE, 'Permission denied')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 check('the Start menu still starts it (my-run --menu)', as_user('my-run --menu "mpv --version" | head -1'), 'mplayer2')
+check('... by name and by full path, with and without a line',
+      as_user('mpv --version | head -1; /usr/bin/mpv --version | head -1; '
+              'echo mpv camera=no microphone=no home=read >> ~/.config/my-distro/permissions; '
+              'mpv --version | head -1; /usr/bin/mpv --version | head -1; '
+              'sed -i /^mpv/d ~/.config/my-distro/permissions') + ' | grep -c mplayer2', '4')
 # my-sandbox goes past the starter (in the hidden home folder) and the guard
+# (1.7.0: through my-guard-exec --sandbox and my-run --guarded)
 vm.run(as_user('echo mpv camera=no microphone=yes home=read >> ~/.config/my-distro/permissions; my-run --sync'), 30)
 check('my-sandbox starts a program that has a starter and a guard',
       as_user('PATH=$HOME/.local/share/my-run/bin:$PATH my-sandbox mpv --version 2>&1 | head -1'), 'mplayer2')
@@ -605,7 +640,7 @@ PAGE = base64.b64encode(b'<!doctype html><html><head><title>Test page</title></h
                         b'.textContent += "-JS";</script></body></html>').decode()
 vm.run('echo %s | base64 -d > /tmp/page.html; chmod 644 /tmp/page.html' % PAGE, 30)
 check('Chromium is the web browser, guarded like the other Start menu programs',
-      'head -3 /usr/bin/chromium; ls /usr/bin/.chromium.real; grep chromium /etc/my-panel/menu',
+      'head -3 /usr/bin/chromium; ls -l /usr/bin/.my-guard/chromium; grep chromium /etc/my-panel/menu',
       'exec /usr/bin/my-run /usr/bin/chromium')
 check('... NetSurf is gone', 'ls /usr/bin/netsurf-gtk3 2>&1; echo N=$(grep -c netsurf /etc/my-panel/menu)', 'N=0')
 check('chromium --version', as_user('chromium --version'), 'Chromium 156')

@@ -36,15 +36,20 @@ name=$(basename "$prog")
 # 1.5.0: past my-run's starter (in your home folder, which the sandbox
 # hides) and my-guard's guard to the program itself: the sandbox is the
 # limit here. Its name stays.
-argv0=""
 if grep -qs '^# my-run starter' "$prog"; then
 	prog=$(sed -n 's#^exec /usr/bin/my-run \([^ ]*\) .*#\1#p' "$prog")
 	[ -n "$prog" ] || { echo "my-sandbox: $name: a broken starter" >&2; exit 1; }
 fi
-if [ -f "$prog" ] && [ ! -L "$prog" ] && grep -qs '^# my-run guard' "$prog" &&
-   [ -e "${prog%/*}/.${prog##*/}.real" ]; then
-	argv0="--argv0 $prog"
-	prog="${prog%/*}/.${prog##*/}.real"
+# 1.7.0: the program behind a guard is in a folder only my-guard-exec may
+# open. It hands it to my-run with --sandbox: the same sandbox as here (no
+# camera, your Downloads unless --home, no network with --no-net), and what
+# your permissions take from the program stays taken (the microphone, more
+# of your home folder).
+if [ -f "$prog" ] && [ ! -L "$prog" ] && grep -qs '^# my-run guard' "$prog"; then
+	o=""
+	[ "$net" = --unshare-net ] && o=no-net
+	[ "$real_home" = 1 ] && o=${o:+$o,}home
+	exec /usr/libexec/my-guard-exec "--sandbox${o:+=$o}" "$prog" "$@"
 fi
 
 # The program's own home folder, and the Downloads folder it shares with you
@@ -81,5 +86,5 @@ exec bwrap \
 	$home_args \
 	--unshare-user-try --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
 	$net --die-with-parent \
-	--setenv HOME "$HOME" --chdir "$HOME" $argv0 \
+	--setenv HOME "$HOME" --chdir "$HOME" \
 	"$prog" "$@"

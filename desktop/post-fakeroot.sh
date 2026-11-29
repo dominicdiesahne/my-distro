@@ -5,6 +5,14 @@
 set -e
 T="$1"
 
+# 1.7.0: the guarded programs' folders (.my-guard) belong to root and the
+# group my-guard (users.table; only here it exists, and only here files can
+# be given to root), and my-guard-exec runs with that group (setgid). The
+# programs were moved there in post-build.sh; my-guard sets the owners.
+sh "$T/usr/sbin/my-guard" "$T"
+grep -q '^my-guard:' "$T/etc/group" || { echo "post-fakeroot: the group my-guard is missing"; exit 1; }
+[ -g "$T/usr/libexec/my-guard-exec" ] || { echo "post-fakeroot: my-guard-exec is not setgid"; exit 1; }
+
 # Factory reset (my-reset): the first state of everything that updates keep
 # (users and passwords, home folders, settings in /etc, /var, ...), copied
 # from this fresh image with owners and permissions. A reset puts these
