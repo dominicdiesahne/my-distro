@@ -12,7 +12,7 @@ MY_PANEL_VERSION = 1.0
 MY_PANEL_SITE = $(BR2_EXTERNAL_MY_DISTRO_PATH)/../panel
 MY_PANEL_SITE_METHOD = local
 MY_PANEL_DEPENDENCIES = xlib_libX11 xlib_libXft xlib_libXi xlib_libXfixes imlib2 cairo \
-	alsa-lib at-spi2-core libglib2 host-pkgconf
+	alsa-lib at-spi2-core dbus libglib2 host-pkgconf
 
 # settings.c and dial.c are shared with the Settings and Clock apps
 MY_PANEL_SHARED = $(BR2_EXTERNAL_MY_DISTRO_PATH)/../settings
@@ -37,7 +37,7 @@ define MY_PANEL_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra \
 		-I$(MY_PANEL_SHARED) -o $(@D)/my-reader $(@D)/my-reader.c \
 		$(MY_PANEL_SHARED)/settings.c \
-		$$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11 atspi-2 glib-2.0)
+		$$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11 xi atspi-2 dbus-1 glib-2.0 gobject-2.0)
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra \
 		-o $(@D)/my-term $(@D)/my-term.c -lutil
 endef

@@ -3,7 +3,10 @@
 # - no keyring here (GNOME Keyring, KWallet): passwords in its own store
 # - it isn't asked to be the default browser (it already is: mimeapps.list)
 # - with the screen reader on (my-reader), it tells AT-SPI what is on the
-#   page, so the reader can say the links and fields Tab goes to
+#   page, so the reader can say the links and fields Tab goes to and read
+#   the page's text. Chromium decides that only as it starts (156 doesn't
+#   follow org.a11y.Status later), so these options are needed; a reader
+#   switched on while Chromium runs starts it again through here (1.7.0)
 # - the proxy from Settings: Chromium reads http_proxy etc. (session-env)
 set -- --password-store=basic --no-default-browser-check "$@"
 p=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)

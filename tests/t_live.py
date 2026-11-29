@@ -601,9 +601,19 @@ vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
 # my-chromium) instead of NetSurf. A page with JavaScript and two links.
 PAGE = base64.b64encode(b'<!doctype html><html><head><title>Test page</title></head><body>'
                         b'<h1 id="h">CHROMIUM-RENDERED</h1><p><a href="#a">First link here</a> '
-                        b'<a href="#b">Second link here</a></p><script>document.getElementById("h")'
+                        b'<a href="#b">Second link here</a> <a href="read.html">Go to the reading test</a></p>'
+                        b'<script>document.getElementById("h")'
                         b'.textContent += "-JS";</script></body></html>').decode()
 vm.run('echo %s | base64 -d > /tmp/page.html; chmod 644 /tmp/page.html' % PAGE, 30)
+# 1.7.0: a page of text for the screen reader's reading keys (the third
+# link above goes there)
+READ = base64.b64encode(b'<!doctype html><html><head><title>Reading page</title></head><body>'
+                        b'<h1>Reading test</h1><p>Alpha paragraph one.</p>'
+                        b'<p>Bravo paragraph two, with <a href="#x">a link</a> in it.</p>'
+                        b'<ul><li>Charlie item</li></ul><p>Delta paragraph four.</p><p>Echo paragraph five.</p>'
+                        b'<p>Foxtrot paragraph six.</p><p>Golf paragraph seven.</p><p>Hotel paragraph eight.</p>'
+                        b'</body></html>').decode()
+vm.run('echo %s | base64 -d > /tmp/read.html; chmod 644 /tmp/read.html' % READ, 30)
 check('Chromium is the web browser, guarded like the other Start menu programs',
       'head -3 /usr/bin/chromium; ls /usr/bin/.chromium.real; grep chromium /etc/my-panel/menu',
       'exec /usr/bin/my-run /usr/bin/chromium')
@@ -639,6 +649,60 @@ m = mark(); vm.keys('tab'); time.sleep(6)
 check('the reader says the link Tab goes to', said_since(m), 'First link here')
 m = mark(); vm.keys('tab'); time.sleep(6)
 check('... and the next one', said_since(m), 'Second link here')
+# 1.7.0: while the reader runs, org.a11y.Status says so (IsEnabled: GTK 4,
+# Qt and a starting Chromium look at it); off again after it
+A11Y = ('dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus '
+        'org.freedesktop.DBus.Properties.Get string:org.a11y.Status string:IsEnabled')
+check('org.a11y.Status IsEnabled is on while the reader runs', as_user(A11Y), 'boolean true')
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
+time.sleep(5)
+check('... and off again after it', as_user(A11Y), 'boolean false')
+# 1.7.0: the reader switched on while Chromium is open: Chromium shows its
+# pages to AT-SPI only when it was started so, so the reader starts it again
+# (SIGTERM saves its tabs, --restore-last-session brings them back)
+BROWSER = (procs('/usr/lib/chromium/chromium --') +
+           'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep -v -- --type=')
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/page.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(60)
+check('Chromium started without the reader: no accessibility',
+      BROWSER + ' | grep -c force-renderer-accessibility | sed "s/^/N=/"', 'N=0')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(60)
+vm.shot(SHOTS + '/11b-chromium-restarted.png')
+check('the reader switched on later starts Chromium again, with accessibility',
+      BROWSER, '--force-renderer-accessibility')
+check('... with its tabs back (--restore-last-session)', BROWSER, '--restore-last-session')
+check('... and says so', 'cat /tmp/reader.log', 'Restarting the web browser')
+check('... the page is open again', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
+m = mark(); vm.keys('tab'); time.sleep(6)
+check('reader started after Chromium: Tab reads the link', said_since(m), 'First link here')
+# ... the title of a page that loads (the third link: the reading page)
+vm.keys('tab'); time.sleep(4); vm.keys('tab'); time.sleep(4)
+m = mark(); vm.keys('ret'); time.sleep(12)
+vm.shot(SHOTS + '/11c-chromium-reading-page.png')
+check('the title of a page that has loaded is said', said_since(m), 'Reading page')
+# ... the reading keys (the same as the terminal's review keys): a new page
+# is read from its top
+m = mark(); vm.keys('ctrl-shift-end'); time.sleep(5)
+check('Ctrl+Shift+End in Chromium reads the reading line (the top: the heading)', said_since(m), 'Reading test')
+m = mark(); vm.keys('ctrl-shift-down'); time.sleep(5)
+check('Ctrl+Shift+Down reads the next paragraph', said_since(m), 'Alpha paragraph one.')
+m = mark(); vm.keys('ctrl-shift-down'); time.sleep(5)
+check('... and the next, with its link in its place', said_since(m), 'Bravo paragraph two, with a link')
+m = mark(); vm.keys('ctrl-shift-up'); time.sleep(5)
+check('Ctrl+Shift+Up reads the paragraph before', said_since(m), 'Alpha paragraph one.')
+m = mark(); vm.keys('ctrl-shift-home'); time.sleep(40)
+check('Ctrl+Shift+Home reads all from there: several paragraphs', said_since(m), 'Delta paragraph four.')
+check('... to the end of the page', said_since(m), 'Hotel paragraph eight.')
+# ... and any key stops it (this needs speech that takes its time: eSpeak
+# playing through aplay; it is the line the reading stopped at then)
+for _ in range(8):
+    vm.keys('ctrl-shift-up'); time.sleep(2)
+time.sleep(4)
+m = mark(); vm.keys('ctrl-shift-home'); time.sleep(3); vm.keys('esc'); time.sleep(20)
+check('... a key stops reading all', 'echo N=$(' + said_since(m) + ' | grep -c "Hotel paragraph")', 'N=0')
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
