@@ -12,6 +12,8 @@
 #   make packages      build the extra programs of the Software app (my-pkg):
 #                      out/packages/, one .tar.xz each and the package list
 #   make release-packages  sign that package list for the same release
+#   make chromium-update   a newer Chromium (Debian's security build) for a
+#                      release, as a Software app package, without a new ISO
 #   make run-desktop   boot the desktop in a QEMU window
 #   make run-iso       boot the ISO in a QEMU window
 #   make run-install   boot the ISO with an empty disk, to test the installer
@@ -63,7 +65,7 @@ BR_MAKE := env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 KVM := $(shell [ -w /dev/kvm ] && echo -enable-kvm)
 
 .PHONY: all run desktop release-files packages release-packages run-desktop run-iso \
-	run-install run-disk clean distclean secureboot-key desktop-secureboot
+	run-install run-disk clean distclean secureboot-key desktop-secureboot chromium-update
 
 UPDATE      := out/my-distro-update.tar.xz
 # The files Buildroot put on its ISO (kernel, initrd, GRUB, boot menu)
@@ -231,6 +233,15 @@ desktop: $(BR_DIR)/Makefile
 >   if ! cmp -s $(BR_OUT)/.patches-$$n.now $(BR_OUT)/.patches-$$n; then \
 >     $(BR_MAKE) $$n-dirclean; fi; \
 > done
+> # Nor changes to how Chromium is put into the image (1.7.0: install-tree,
+> # the starter chromium-launcher in front of it, my-version; the starter
+> # /usr/bin/chromium): install it again (its install starts afresh)
+> cat desktop/package/my-chromium/my-chromium.mk desktop/package/my-chromium/install-tree \
+>   desktop/package/my-chromium/chromium-launcher desktop/package/my-chromium/chromium \
+>   > $(BR_OUT)/.my-chromium.now
+> if ls -d $(BR_OUT)/build/my-chromium-* >/dev/null 2>&1 && \
+>    ! cmp -s $(BR_OUT)/.my-chromium.now $(BR_OUT)/.my-chromium; then \
+>   $(BR_MAKE) my-chromium-reinstall; fi
 > # Nor changes to a package's own options (EAP for wpa_supplicant in 0.9.4,
 > # screen capture for FFmpeg; 0.9.5: Mesa's drivers, the parts of libdrm
 > # they need, Bluetooth firmware, fsck.fat, JPEG for imlib2): build these
@@ -266,6 +277,7 @@ desktop: $(BR_DIR)/Makefile
 > cp desktop/linux-gui.fragment $(BR_OUT)/.linux-gui.fragment
 > cp desktop/busybox.fragment $(BR_OUT)/.busybox.fragment
 > for f in $(BR_OUT)/.patches-*.now; do [ -f "$$f" ] && mv "$$f" "$${f%.now}"; done; true
+> mv $(BR_OUT)/.my-chromium.now $(BR_OUT)/.my-chromium
 > cp $(BR_OUT)/.config $(BR_OUT)/.config.last
 > mkdir -p out
 > # Buildroot's ISO only boots from a CD. Make it again from the same files
@@ -412,6 +424,68 @@ release-packages:
 > openssl pkeyutl -verify -pubin -inkey desktop/overlay/etc/my-distro/update-key.pem \
 >   -rawin -in $(PKG_INDEX) -sigfile $(PKG_INDEX).sig
 > @echo "Upload everything in $(PKG_OUT)/ to the same release as the update package."
+
+# --- The Chromium update (1.7.0) ----------------------------------------------
+#
+# Chromium is in the image (a browser without internet too). When Debian
+# fixes it, this makes the newer build into a Software app package for an
+# existing release, so it needs no new ISO:
+#   make chromium-update                 for the release just built (out/)
+#   make chromium-update CHROMIUM_FOR=1.7.0   for release v1.7.0 on GitHub:
+#                      downloads its update package and package list (both
+#                      checked against their signatures) into out/chromium-1.7.0/
+# update-debs.py finds the newest Chromium of Debian 13 (trixie and
+# trixie-security, on snapshot.debian.org at CHROMIUM_SNAPSHOT, default
+# today) and the libraries it needs that that image lacks; make-packages.py
+# makes pkg-chromium-VERSION.tar.xz from them and puts it into the release's
+# package list. Then sign the list (make release-packages, with the same
+# PKG_OUT) and upload the package, the list and its signature to the same
+# release (e.g. gh release upload v1.7.0 FILES --clobber). It stops when
+# Debian has nothing newer than the image's Chromium. Doesn't touch the
+# Buildroot tree (only its patchelf, if it has one).
+CHROMIUM_FOR      ?=
+CHROMIUM_SNAPSHOT ?=
+CHR_PATCHELF      ?= $(firstword $(wildcard $(BR_OUT)/host/bin/patchelf) patchelf)
+CHR_RELEASES      := https://github.com/dominicdiesahne/my-distro/releases/download
+ifneq ($(CHROMIUM_FOR),)
+CHR_BASE   := out/chromium-$(CHROMIUM_FOR)
+CHR_IMAGE  := $(CHR_BASE)/my-distro-update.tar.xz
+CHR_DEST   := $(CHR_BASE)/packages
+else
+CHR_BASE   := out
+CHR_IMAGE  := $(UPDATE)
+CHR_DEST   := $(PKG_OUT)
+endif
+CHR_WORK   := $(CHR_BASE)/chromium-work
+
+chromium-update:
+> command -v dpkg-deb >/dev/null && command -v readelf >/dev/null || \
+>   { echo "update-debs.py needs dpkg-deb, dpkg and readelf"; exit 1; }
+> command -v $(CHR_PATCHELF) >/dev/null || { echo "No patchelf ($(CHR_PATCHELF))"; exit 1; }
+> if [ -n "$(CHROMIUM_FOR)" ]; then \
+>   mkdir -p $(CHR_DEST) && \
+>   for f in my-distro-update.tar.xz my-distro-update.tar.xz.sha256 my-distro-update.tar.xz.sha256.sig; do \
+>     [ -s $(CHR_BASE)/$$f ] || curl -fL -o $(CHR_BASE)/$$f $(CHR_RELEASES)/v$(CHROMIUM_FOR)/$$f || exit 1; \
+>   done && \
+>   openssl pkeyutl -verify -pubin -inkey desktop/overlay/etc/my-distro/update-key.pem -rawin \
+>     -in $(CHR_IMAGE).sha256 -sigfile $(CHR_IMAGE).sha256.sig && \
+>   (cd $(CHR_BASE) && sha256sum -c my-distro-update.tar.xz.sha256) && \
+>   for f in my-pkg-index.json my-pkg-index.json.sig; do \
+>     curl -fL -o $(CHR_DEST)/$$f $(CHR_RELEASES)/v$(CHROMIUM_FOR)/$$f || exit 1; \
+>   done && \
+>   openssl pkeyutl -verify -pubin -inkey desktop/overlay/etc/my-distro/update-key.pem -rawin \
+>     -in $(CHR_DEST)/my-pkg-index.json -sigfile $(CHR_DEST)/my-pkg-index.json.sig || exit 1; \
+> fi
+> [ -f $(CHR_IMAGE) ] || { echo "No $(CHR_IMAGE): make desktop, or CHROMIUM_FOR=VERSION"; exit 1; }
+> [ -f $(CHR_DEST)/my-pkg-index.json ] || { echo "No $(CHR_DEST)/my-pkg-index.json: make packages first"; exit 1; }
+> rm -rf $(CHR_WORK)/root $(CHR_WORK)/tree
+> mkdir -p $(CHR_WORK)
+> python3 desktop/package/my-chromium/update-debs.py $(CHR_IMAGE) "$(CHROMIUM_SNAPSHOT)" $(CHR_WORK)
+> $(PKG_TOOL) chromium $(CHR_IMAGE) $(CHR_WORK) $(CHR_DEST) $(CHR_PATCHELF)
+> rm -rf $(CHR_WORK)/root $(CHR_WORK)/tree
+> @echo "Sign the list: make release-packages PKG_OUT=$(CHR_DEST)"
+> @echo "Then upload $(CHR_DEST)/pkg-chromium-*.tar.xz, then my-pkg-index.json and .sig, to the release."
+> @echo "For the next ISO too: cp $(CHR_WORK)/debs.mk $(CHR_WORK)/my-chromium.hash desktop/package/my-chromium/"
 
 # Boot the ISO like a VM would (BIOS, 2 GB RAM).
 run-iso:

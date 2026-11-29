@@ -30,6 +30,19 @@ script then cuts them apart again:
       image packages whose files an extra package had overwritten (the
       Makefile installs those again). UPDATE (the image) helps to tell which
       files are the image's when a package list misses them.
+
+  chromium UPDATE WORK DEST [PATCHELF]
+      (1.7.0, make chromium-update) The Chromium update: a newer Debian build
+      of the image's Chromium, without Buildroot. WORK has debs.mk and
+      my-chromium.hash (update-debs.py wrote them for the image UPDATE, the
+      release's my-distro-update.tar.xz) and the .deb files in debs/ (missing
+      ones are downloaded and checked). They are unpacked and made into
+      Chromium's folder as for the image (package/my-chromium/install-tree),
+      but at usr/lib/chromium-update/VERSION, packed as
+      pkg-chromium-VERSION.tar.xz and put into DEST's package list (the one of
+      that release) as the package "chromium" (kind "chromium"), in place of
+      an older one. The list must then be signed again (make
+      release-packages). my-pkg installs it next to the image's Chromium.
 """
 import configparser
 import glob
@@ -43,6 +56,13 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Debian's version comparison, shared with my-pkg (the image's mydistro.py)
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(HERE, "overlay", "usr", "lib", "my-distro"))
+from mydistro import deb_compare  # noqa: E402
 
 ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS"}   # only shows packages in the menu
 LIBRARIES = "Libraries"
@@ -480,6 +500,232 @@ def clean(out, update=None):
     print(" ".join(sorted(reinstall)))
 
 
+# --- chromium (1.7.0) ----------------------------------------------------------------------
+
+CHROMIUM = "chromium"
+CHROMIUM_TOP = "usr/lib/chromium-update"
+CHROMIUM_DIR = os.path.join(HERE, "package", "my-chromium")
+CHROMIUM_DESCRIPTION = (
+    "A newer build of the web browser that came with the system, with Debian's "
+    "security fixes. It is used instead of the system's Chromium until a system "
+    "update brings one as new; removing it goes back to the system's Chromium.")
+
+
+def read_debs_mk(path):
+    """(Chromium's Debian version, the download links) from a debs.mk"""
+    with open(path) as f:
+        text = f.read()
+    m = re.search(r"^MY_CHROMIUM_DEB_VERSION\s*=\s*(\S+)\s*$", text, re.M)
+    urls = re.findall(r"^\s*(https?://\S+\.deb)\b", text, re.M)
+    if not m or not urls:
+        die("%s has no MY_CHROMIUM_DEB_VERSION or no .deb links (written by an old "
+            "update-debs.py?)" % path)
+    return m.group(1), urls
+
+
+def read_hashes(path):
+    """file name -> SHA-256, from a my-chromium.hash"""
+    sums = {}
+    with open(path) as f:
+        for line in f:
+            w = line.split()
+            if len(w) == 3 and w[0] == "sha256":
+                sums[w[2]] = w[1].lower()
+    return sums
+
+
+def read_locales(mk):
+    """The languages the image's Chromium has (MY_CHROMIUM_LOCALES)"""
+    with open(mk) as f:
+        m = re.search(r"^MY_CHROMIUM_LOCALES\s*=\s*(.+)$", f.read(), re.M)
+    if not m:
+        die("no MY_CHROMIUM_LOCALES in " + mk)
+    return m.group(1).split()
+
+
+def deb_data(path):
+    """(name, bytes) of the data.tar.* in a .deb (an ar archive)"""
+    with open(path, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            die("%s is not a .deb" % path)
+        while True:
+            head = f.read(60)
+            if len(head) < 60:
+                break
+            name = head[:16].decode("ascii", "replace").strip().rstrip("/")
+            size = int(head[48:58])
+            data = f.read(size)
+            if size % 2:
+                f.read(1)                        # members start on even offsets
+            if name.startswith("data.tar"):
+                return name, data
+    die("%s has no data.tar" % path)
+
+
+def unpack_deb(path, dest):
+    name, data = deb_data(path)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as t:
+        try:
+            t.extractall(dest, filter="tar")     # (no paths out of dest)
+        except TypeError:                        # a Python without filters
+            t.extractall(dest)
+
+
+def image_info(update):
+    """(system version, the image's Chromium version or "") from the image's
+    root filesystem (a release's my-distro-update.tar.xz)"""
+    want = {"etc/my-distro/version": "", "usr/lib/chromium/my-version": ""}
+    with tarfile.open(update) as t:
+        for m in t:
+            n = os.path.normpath(m.name).lstrip("/")
+            if n in want and m.isfile():
+                want[n] = t.extractfile(m).read().decode().strip()
+                if all(want.values()):
+                    break
+    return want["etc/my-distro/version"], want["usr/lib/chromium/my-version"]
+
+
+def fetch_deb(url, path):
+    req = urllib.request.Request(url, headers={"User-Agent": "my-distro-build"})
+    with urllib.request.urlopen(req, timeout=300) as r, open(path + ".part", "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    os.replace(path + ".part", path)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def pack_tree(tree, top, path):
+    """TOP (relative to TREE) and everything in it into the .tar.xz PATH,
+    owned by root. Returns the size of its files."""
+    size = 0
+    with tarfile.open(path, "w:xz") as tar:
+        def add(rel):
+            nonlocal size
+            full = os.path.join(tree, rel)
+            st = os.lstat(full)
+            if os.path.islink(full):
+                tar.addfile(tarinfo(rel, st, tarfile.SYMTYPE, os.readlink(full)))
+            elif os.path.isdir(full):
+                ti = tarinfo(rel, st, tarfile.DIRTYPE)
+                ti.mode &= 0o755
+                tar.addfile(ti)
+            elif os.path.isfile(full):
+                ti = tarinfo(rel, st, tarfile.REGTYPE)
+                ti.mode &= 0o755                 # no setuid, no group/other writing
+                ti.size = st.st_size
+                size += st.st_size
+                with open(full, "rb") as f:
+                    tar.addfile(ti, f)
+            else:
+                die("%s is not a file, folder or link" % full)
+        add(top)
+        for d, dirs, files in os.walk(os.path.join(tree, top)):
+            dirs.sort()
+            for n in sorted(dirs) + sorted(files):
+                add(os.path.relpath(os.path.join(d, n), tree))
+    return size
+
+
+def chromium(update, work, dest, patchelf="patchelf"):
+    system, base = image_info(update)
+    if not system:
+        die("%s has no etc/my-distro/version: not an image" % update)
+    if not base:
+        die("the image %s (my-distro %s) has no usr/lib/chromium/my-version: only images "
+            "from 1.7.0 on can take a Chromium update" % (update, system))
+    version, urls = read_debs_mk(os.path.join(work, "debs.mk"))
+    if deb_compare(version, base) <= 0:
+        die("Chromium %s is not newer than the image's (%s): nothing to publish. (Debian "
+            "has no newer build yet, or SNAPSHOT is too old.)" % (version, base))
+    index_path = os.path.join(dest, "my-pkg-index.json")
+    if not os.path.exists(index_path):
+        die("%s is missing: the package list of the release my-distro %s (make packages, or "
+            "download it from the release)" % (index_path, system))
+    with open(index_path) as f:
+        index = json.load(f)
+    if index.get("system") != system:
+        die("%s is for my-distro %s, the image is %s" % (index_path, index.get("system"), system))
+
+    # The .deb files, checked against Debian's sums
+    sums = read_hashes(os.path.join(work, "my-chromium.hash"))
+    root = os.path.join(work, "root")
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(os.path.join(work, "debs"), exist_ok=True)
+    for url in urls:
+        fn = os.path.basename(url)
+        path = os.path.join(work, "debs", fn)
+        if fn not in sums:
+            die("%s is not in my-chromium.hash" % fn)
+        if not os.path.exists(path) or sha256_file(path) != sums[fn]:
+            print("  downloading %s" % fn, flush=True)
+            fetch_deb(url, path)
+        if sha256_file(path) != sums[fn]:
+            die("%s: wrong SHA-256 sum (not the file Debian lists)" % fn)
+        unpack_deb(path, root)
+
+    # Chromium's folder, as in the image
+    sub = os.path.join(CHROMIUM_TOP, safe(version))
+    tree = os.path.join(work, "tree")
+    shutil.rmtree(tree, ignore_errors=True)
+    folder = os.path.join(tree, sub)
+    os.makedirs(os.path.dirname(folder))
+    subprocess.run(["sh", os.path.join(CHROMIUM_DIR, "install-tree"), root, folder, patchelf]
+                   + read_locales(os.path.join(CHROMIUM_DIR, "my-chromium.mk")), check=True)
+    if not os.path.isfile(os.path.join(folder, "chromium.bin")):
+        die("install-tree made no chromium.bin")
+    with open(os.path.join(folder, "my-version"), "w") as f:
+        f.write(version + "\n")
+    os.chmod(os.path.join(folder, "my-version"), 0o644)
+
+    os.makedirs(dest, exist_ok=True)
+    fname = "pkg-%s-%s.tar.xz" % (CHROMIUM, safe(version))
+    path = os.path.join(dest, fname)
+    print("Packing %s..." % fname, flush=True)
+    size = pack_tree(tree, sub, path)
+    entry = {
+        "name": CHROMIUM,
+        "version": version,
+        "kind": CHROMIUM,
+        "title": "Chromium update",
+        "category": "Internet",
+        "description": CHROMIUM_DESCRIPTION,
+        "size": os.path.getsize(path),
+        "installed_size": size,
+        "dependencies": [],
+        "file": fname,
+        "sha256": sha256_file(path),
+        "menu": [],
+    }
+    merge_chromium(index, entry, dest)
+    with open(index_path, "w") as f:
+        json.dump(index, f, indent=1)
+        f.write("\n")
+    if os.path.exists(index_path + ".sig"):
+        os.remove(index_path + ".sig")           # signed again by make release-packages
+    print("Chromium %s for my-distro %s (image: %s): %s, %.1f MB" % (
+        version, system, base, fname, os.path.getsize(path) / 1e6))
+
+
+def merge_chromium(index, entry, dest):
+    """The Chromium update into the package list, in place of an older one
+    (whose file goes too)."""
+    for p in index.get("packages", []):
+        if p["name"] == entry["name"]:
+            if p.get("kind") != entry["kind"]:
+                die("the package list has another package called %s" % entry["name"])
+            if p.get("file") != entry["file"] and os.path.exists(os.path.join(dest, p["file"])):
+                os.remove(os.path.join(dest, p["file"]))
+    index["packages"] = [p for p in index.get("packages", []) if p["name"] != entry["name"]]
+    index["packages"].append(entry)
+    index["made"] = time.strftime("%Y-%m-%d %H:%M")
+
+
 def main():
     a = sys.argv[1:]
     if a[:1] == ["check-config"] and len(a) == 4:
@@ -488,9 +734,11 @@ def main():
         cut(*a[1:])
     elif a[:1] == ["clean"] and len(a) in (2, 3):
         clean(*a[1:])
+    elif a[:1] == ["chromium"] and len(a) in (4, 5):
+        chromium(*a[1:])
     else:
         die("usage: check-config OUT WORK FRAGMENT | cut OUT WORK BUILDROOT UPDATE "
-            "CATALOG DEST | clean OUT [UPDATE]")
+            "CATALOG DEST | clean OUT [UPDATE] | chromium UPDATE WORK DEST [PATCHELF]")
 
 
 if __name__ == "__main__":

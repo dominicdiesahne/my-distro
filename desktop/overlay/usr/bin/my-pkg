@@ -15,7 +15,10 @@ the list is genuine and the download matches it.
     my-pkg install PKG...       install, with what they need (root)
     my-pkg remove PKG...        remove; --with-dependents also removes the
                                 programs that need them (root)
-    my-pkg upgrade              newer versions of everything installed (root)
+    my-pkg upgrade              newer versions of everything installed, and
+                                the Chromium update if there is one (root)
+    my-pkg chromium             which Chromium runs, and if there is a newer
+                                one (exit code 10)
 
 Installing unpacks a package into / and writes down every file it brought in
 /var/lib/my-pkg/NAME.list; removing deletes exactly those files. A package
@@ -32,12 +35,24 @@ their versions for the new system (at the next start when that fails:
 On the live system programs are installed into RAM, like everything else
 there: they are gone after a restart.
 
+Chromium (1.7.0) is in the image, so there is a browser without internet
+too. When Debian fixes it, the list can bring a newer build: the package
+"chromium" (kind "chromium"). It goes into its own folder,
+/usr/lib/chromium-update/VERSION, next to the image's Chromium, and the
+link /usr/lib/chromium-update/current is switched to it in one step, only
+when it is complete and "chromium.bin --version" works. The image's starter
+(/usr/lib/chromium/chromium) runs it when it was installed for this version
+of the system. "my-pkg remove chromium" goes back to the image's Chromium.
+After a system update it is installed again for the new version, or removed
+when the new image's Chromium is as new.
+
 Settings: /etc/my-distro/pkg.conf
 """
 import fcntl
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +64,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                 "..", "lib", "my-distro"))
 from mydistro import (say, read_conf, installed_version, is_live,  # noqa: E402
-                      need_root, download, sha256_of, signature_ok)
+                      need_root, download, sha256_of, signature_ok, deb_compare)
 
 CONF_FILE = "/etc/my-distro/pkg.conf"
 DEFAULTS = {
@@ -62,6 +77,20 @@ MENU = os.path.join(DB, "menu")     # the Start menu's entries (my-panel reads i
 BASE_FILES = "/usr/share/my-distro/base-files.gz"   # the system's own files
 LIBRARIES = "Libraries"             # category of packages that are no programs
 USE_INSTEAD = "the Software app"
+
+# 1.7.0: the Chromium update. The image has Chromium (/usr/lib/chromium,
+# its version in my-version); the package "chromium" (kind "chromium" in the
+# list, made by make chromium-update) brings a newer Debian build of it into
+# CHROMIUM_UPDATES/VERSION. "current" there is a link to the one to use,
+# switched in one step once the new one is complete and starts;
+# /usr/lib/chromium/chromium (the image's starter) runs it when its my-system
+# names this version of my-distro, else the image's Chromium.
+CHROMIUM = "chromium"
+CHROMIUM_KIND = "chromium"
+CHROMIUM_BASE = "/usr/lib/chromium/my-version"
+CHROMIUM_UPDATES = "/usr/lib/chromium-update"
+CHROMIUM_STAMP = "my-system"        # in a version's folder: the system it is for
+CHROMIUM_PROGRAM = "chromium.bin"   # the browser itself, in each Chromium folder
 
 # Tools that update a cache after files arrive in a folder (if they exist)
 CACHES = [
@@ -386,6 +415,231 @@ def install_one(pkg, tarpath, auto, base, done, total):
     return new_files
 
 
+# --- The Chromium update (1.7.0) ---------------------------------------------------------
+
+def is_chromium(pkg):
+    return pkg.get("kind") == CHROMIUM_KIND
+
+
+def safe(v):
+    """A version as a file or folder name (the same as make-packages.py)"""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", v)[:40]
+
+
+def read_line(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def chromium_base():
+    """The version of the image's Chromium ("" = an image without it)"""
+    return read_line(CHROMIUM_BASE)
+
+
+def chromium_current():
+    """The folder of the Chromium update the starter runs, or None (then it
+    runs the image's): "current" must lead to a folder in CHROMIUM_UPDATES
+    with the browser, made for this version of the system."""
+    link = os.path.join(CHROMIUM_UPDATES, "current")
+    if not os.path.islink(link):
+        return None
+    d = os.path.realpath(link)
+    if os.path.dirname(d) != os.path.realpath(CHROMIUM_UPDATES) or \
+            not os.access(os.path.join(d, CHROMIUM_PROGRAM), os.X_OK) or \
+            read_line(os.path.join(d, CHROMIUM_STAMP)) != installed_version():
+        return None
+    return d
+
+
+def chromium_running():
+    """The version of the Chromium that starts now"""
+    d = chromium_current()
+    if d:
+        return read_line(os.path.join(d, "my-version")) or "?"
+    return chromium_base()
+
+
+def chromium_offer(idx):
+    """The Chromium update of the list if it is for this system and newer than
+    the Chromium that starts now, else None."""
+    if not idx or idx.get("system") != installed_version() or not chromium_base():
+        return None
+    pkg = idx["by_name"].get(CHROMIUM)
+    if not pkg or not is_chromium(pkg):
+        return None
+    if deb_compare(pkg["version"], chromium_running()) <= 0:
+        return None
+    return pkg
+
+
+def chromium_files():
+    """Everything in CHROMIUM_UPDATES: (files and links, folders)"""
+    files, dirs = [], [CHROMIUM_UPDATES]
+    for top, ds, fs in os.walk(CHROMIUM_UPDATES):
+        for d in ds:
+            path = os.path.join(top, d)
+            (files if os.path.islink(path) else dirs).append(path)
+        files += [os.path.join(top, f) for f in fs]
+    return files, dirs
+
+
+def forget_list(name, files, dirs):
+    """Puts the list of NAME back as it was (no list if there was none)."""
+    if files or dirs:
+        write_list(name, files, dirs)
+    else:
+        try:
+            os.remove(os.path.join(DB, name + ".list"))
+        except OSError:
+            pass
+
+
+def check_chromium_members(members, top):
+    """What is wrong with the members of a Chromium update: everything must
+    be in its own folder TOP (usr/lib/chromium-update/VERSION), links too."""
+    problems, has_program = [], False
+    for m in members:
+        p = os.path.normpath(m.name)
+        if p != top and not p.startswith(top + "/"):
+            problems.append("%s is not in %s" % (m.name, top))
+        elif not (m.isfile() or m.isdir() or m.issym()):
+            problems.append("%s is not a file, folder or link" % m.name)
+        elif m.issym() and (os.path.isabs(m.linkname) or not os.path.normpath(
+                os.path.join(os.path.dirname(p), m.linkname)).startswith(top + "/")):
+            problems.append("%s leads out of its folder" % m.name)
+        elif m.isfile() and p == top + "/" + CHROMIUM_PROGRAM:
+            has_program = True
+    if not has_program and not problems:
+        problems.append("%s/%s is missing" % (top, CHROMIUM_PROGRAM))
+    return problems
+
+
+def chromium_starts(program, version):
+    """Does the new Chromium start here? "chromium.bin --version" (no window,
+    nothing written) must say "Chromium" and its version, e.g. "Chromium
+    157.0.7999.1 built on Debian GNU/Linux 13". (ok, what it said)"""
+    upstream = version.split(":")[-1].rsplit("-", 1)[0]
+    try:
+        r = subprocess.run([program, "--version"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                           text=True, errors="replace", timeout=120)
+        out = " ".join(r.stdout.split())
+        return r.returncode == 0 and out.startswith("Chromium") and upstream in out, out
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+
+
+def install_chromium(pkg, tarpath, base, done, total):
+    """Installs a Chromium update next to the image's Chromium and switches to
+    it in one step, when it is complete and starts. Until then (a damaged
+    package, a crash, the power going off) the Chromium before it stays:
+    it is unpacked into CHROMIUM_UPDATES/.new and moved into place with one
+    rename, then the link "current" is switched with another."""
+    name, version = pkg["name"], pkg["version"]
+    top = "usr/lib/chromium-update/" + safe(version)
+    final = os.path.join(CHROMIUM_UPDATES, safe(version))
+    stage = os.path.join(CHROMIUM_UPDATES, ".new")
+    link = os.path.join(CHROMIUM_UPDATES, "current")
+    if any(p.startswith("usr/lib/chromium-update/") for p in base):
+        raise Failed("The system has files in %s: the Chromium update was not installed."
+                     % CHROMIUM_UPDATES)
+    old_files, old_dirs = read_list(name)
+    with tarfile.open(tarpath, "r:xz") as tar:
+        members = tar.getmembers()
+        problems = check_chromium_members(members, top)
+        if problems:
+            raise Failed("The Chromium update was not installed: it has files it may not have:\n  %s"
+                         % "\n  ".join(problems[:10]))
+        say("[%d/%d] Installing %s %s..." % (done, total, name, version))
+        os.makedirs(CHROMIUM_UPDATES, mode=0o755, exist_ok=True)
+        os.chmod(CHROMIUM_UPDATES, 0o755)
+        shutil.rmtree(stage, ignore_errors=True)        # left by a broken try
+        # Written down first, so a remove after a crash still finds everything
+        write_list(name, set(old_files) | {os.path.join("/", os.path.normpath(m.name))
+                                           for m in members if not m.isdir()},
+                   set(old_dirs) | {CHROMIUM_UPDATES, final})
+        try:
+            tar.extractall(stage, members=members, numeric_owner=True, filter="tar")
+        except Exception:
+            shutil.rmtree(stage, ignore_errors=True)
+            forget_list(name, old_files, old_dirs)
+            raise
+    new = os.path.join(stage, top)
+
+    ok, said = chromium_starts(os.path.join(new, CHROMIUM_PROGRAM), version)
+    if not ok:
+        shutil.rmtree(stage, ignore_errors=True)
+        forget_list(name, old_files, old_dirs)
+        raise Failed("Chromium %s does not start on this system (%s): not installed, the "
+                     "Chromium you have stays." % (version, said[-300:] or "no answer"))
+    with open(os.path.join(new, CHROMIUM_STAMP), "w") as f:
+        f.write(installed_version() + "\n")
+    os.chmod(os.path.join(new, CHROMIUM_STAMP), 0o644)
+
+    # Into place. The same version installed again: the old folder goes aside
+    # first (meanwhile the starter takes the image's Chromium).
+    before = os.path.realpath(link) if os.path.islink(link) else None
+    if os.path.lexists(final):
+        aside = os.path.join(CHROMIUM_UPDATES, ".old")
+        shutil.rmtree(aside, ignore_errors=True)
+        os.rename(final, aside)
+    os.rename(new, final)
+    tmp = link + ".new"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    os.symlink(safe(version), tmp)
+    os.replace(tmp, link)                    # the switch: one rename, old or new
+    shutil.rmtree(stage, ignore_errors=True)
+
+    # The Chromium before stays until the next update (it may still be running
+    # until it is closed); older ones go.
+    keep = {"current", safe(version)}
+    if before and os.path.dirname(before) == os.path.realpath(CHROMIUM_UPDATES):
+        keep.add(os.path.basename(before))
+    for d in os.listdir(CHROMIUM_UPDATES):
+        path = os.path.join(CHROMIUM_UPDATES, d)
+        if d in keep:
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.remove(path)
+    files, dirs = chromium_files()
+    write_list(name, files, dirs)
+    write_info({
+        "name": name, "version": version, "system": installed_version(),
+        "title": pkg.get("title", name), "category": pkg.get("category", ""),
+        "kind": CHROMIUM_KIND, "dependencies": [], "menu": [],
+        "installed_size": pkg.get("installed_size", 0), "auto": False,
+        "installed": time.strftime("%Y-%m-%d %H:%M"),
+    })
+    say("Chromium %s is ready: close Chromium and start it again to use it." % version)
+    return set(files)
+
+
+def remove_chromium(name, quiet=False):
+    """Back to the image's Chromium: first the link (one step), then the rest."""
+    files, dirs = read_list(name)
+    if not quiet:
+        say("Removing the Chromium update...")
+    link = os.path.join(CHROMIUM_UPDATES, "current")
+    if os.path.lexists(link):
+        os.remove(link)
+    shutil.rmtree(CHROMIUM_UPDATES, ignore_errors=True)
+    for ext in (".list", ".info"):
+        try:
+            os.remove(os.path.join(DB, name + ext))
+        except OSError:
+            pass
+    if chromium_base():
+        say("  Chromium is the system's own again (%s): close Chromium and start it "
+            "again." % chromium_base())
+    return files
+
+
 def plan(names, idx, inst, asked=True):
     """The packages to install for NAMES, what they need first, as (package,
     auto) pairs; auto = only there because another package needs it. asked:
@@ -413,9 +667,15 @@ def plan(names, idx, inst, asked=True):
         order = [(p, a and p["name"] not in names) for p, a in order]
     todo = []
     for pkg, auto in order:
+        if is_chromium(pkg) and idx.get("system") == installed_version() and \
+                chromium_offer(idx) is None:
+            if asked and pkg["name"] in names:
+                say("Chromium %s is the newest there is for this system." % chromium_running())
+            continue
         have = inst.get(pkg["name"])
         if have and have["version"] == pkg["version"] and \
-                have.get("system") == installed_version():
+                have.get("system") == installed_version() and \
+                not (is_chromium(pkg) and not chromium_current()):   # (else: repair it)
             if asked and pkg["name"] in names:
                 say("%s %s is installed already." % (pkg["name"], pkg["version"]))
                 if have.get("auto"):
@@ -460,7 +720,10 @@ def install(todo, idx):
         for pkg, auto in todo:
             step += 1
             path = os.path.join(cache, os.path.basename(pkg["file"]))
-            changed |= install_one(pkg, path, auto, base, step, total)
+            if is_chromium(pkg):
+                changed |= install_chromium(pkg, path, base, step, total)
+            else:
+                changed |= install_one(pkg, path, auto, base, step, total)
     finally:
         shutil.rmtree(cache, ignore_errors=True)
         write_menu()
@@ -473,6 +736,8 @@ def install(todo, idx):
 # --- Removing ----------------------------------------------------------------------------
 
 def remove_one(name, base, quiet=False):
+    if installed().get(name, {}).get("kind") == CHROMIUM_KIND:
+        return remove_chromium(name, quiet)
     files, dirs = read_list(name)
     others = owners(skip=name)
     if not quiet:
@@ -523,6 +788,10 @@ def cmd_refresh(args):
     say("%d packages for my-distro %s." % (len(idx["packages"]), idx.get("system")))
     if idx.get("system") != installed_version():
         say("(This is my-distro %s: they can't be installed here.)" % installed_version())
+    offer = chromium_offer(idx)
+    if offer:
+        say("Chromium update available: %s (now %s). Install it with: my-pkg install chromium"
+            % (offer["version"], chromium_running()))
     return 0
 
 
@@ -628,6 +897,10 @@ def list_porcelain(idx, inst):
     say("@index_system=%s" % (idx.get("system", "") if idx else ""))
     say("@live=%d" % is_live())
     say("@root=%d" % (os.geteuid() == 0))
+    offer = chromium_offer(idx)                  # 1.7.0
+    say("@chromium=%s" % chromium_base())
+    say("@chromium_running=%s" % chromium_running())
+    say("@chromium_update=%s" % (offer["version"] if offer else ""))
     seen = set()
     for pkg in (idx["packages"] if idx else []):
         have = inst.get(pkg["name"])
@@ -664,13 +937,17 @@ def cmd_upgrade(args):
     with lock():
         idx = refresh()
         inst = installed()
-        todo = plan([n for n in inst if n in idx["by_name"]], idx, inst, asked=False)
+        names = [n for n in inst if n in idx["by_name"]]
+        if chromium_offer(idx) and CHROMIUM not in names:
+            names.append(CHROMIUM)               # newer than the image's Chromium
+        todo = plan(names, idx, inst, asked=False)
         if not todo:
             say("Everything is up to date.")
             return 0
         for p, a in todo:
-            old = inst.get(p["name"])
-            say("  %s: %s -> %s" % (p["name"], old["version"] if old else "new", p["version"]))
+            old = chromium_running() if is_chromium(p) else \
+                inst[p["name"]]["version"] if p["name"] in inst else "new"
+            say("  %s: %s -> %s" % (p["name"], old, p["version"]))
         return install(todo, idx)
 
 
@@ -744,6 +1021,14 @@ def cmd_after_update(args):
         if idx.get("system") != mine:
             raise Failed("The packages for my-distro %s are not out yet: your programs "
                          "stay as they are and are installed again at the next start." % mine)
+        if CHROMIUM in stale and inst[CHROMIUM].get("kind") == CHROMIUM_KIND and \
+                not chromium_offer(idx):
+            # The starter runs the new image's Chromium already (the update
+            # was made for the old system), and the list has no newer one.
+            say("  The system's Chromium (%s) is as new as the Chromium update: the "
+                "update is removed." % chromium_base())
+            stale.remove(CHROMIUM)
+            remove_one(CHROMIUM, set(), quiet=True)
         for n in stale:
             if n not in idx["by_name"]:
                 say("  %s is not available for my-distro %s: kept as it is (remove it "
@@ -754,14 +1039,36 @@ def cmd_after_update(args):
         return install(plan(avail, idx, inst, asked=False), idx)
 
 
+def cmd_chromium(args):
+    """Which Chromium starts, and whether the package list (the last one
+    downloaded; --refresh: download it first) has a newer one: exit code 10."""
+    idx = refresh(quiet=True) if "--refresh" in args else load_index()
+    base, running, cur = chromium_base(), chromium_running(), chromium_current()
+    if not base:
+        say("This system has no Chromium of its own.")
+        return 1
+    say("Chromium %s (%s)" % (running, "the Chromium update in %s" % cur if cur
+                              else "the system's own"))
+    if cur:
+        say("  The system's own: %s (my-pkg remove chromium goes back to it)" % base)
+    offer = chromium_offer(idx)
+    if offer:
+        say("Chromium update available: %s (my-pkg install chromium)" % offer["version"])
+        return 10
+    say("No newer Chromium in the package list%s." % ("" if idx else
+                                                     " (there is none yet: my-pkg refresh)"))
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     cmds = {"refresh": cmd_refresh, "search": cmd_search, "info": cmd_info,
             "list": cmd_list, "install": cmd_install, "remove": cmd_remove,
-            "upgrade": cmd_upgrade, "after-update": cmd_after_update}
+            "upgrade": cmd_upgrade, "after-update": cmd_after_update,
+            "chromium": cmd_chromium}
     if not args or args[0] not in cmds:
         say("usage: my-pkg refresh | search WORDS | info PKG | list [--installed] |\n"
-            "              install PKG... | remove PKG... | upgrade")
+            "              install PKG... | remove PKG... | upgrade | chromium")
         return 1
     try:
         return cmds[args[0]](args[1:])

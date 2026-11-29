@@ -1,5 +1,6 @@
 # Written by update-debs.py (snapshot 20261128T000000Z): Chromium and the libraries it needs
 # that the image doesn't have, from Debian 13. Don't edit by hand.
+MY_CHROMIUM_DEB_VERSION = 156.0.8078.114-1~deb13u1
 MY_CHROMIUM_DEB_URLS = \
 	https://snapshot.debian.org/archive/debian-security/20261128T000000Z/pool/updates/main/c/chromium/chromium_156.0.8078.114-1~deb13u1_amd64.deb \
 	https://snapshot.debian.org/archive/debian-security/20261128T000000Z/pool/updates/main/c/chromium/chromium-common_156.0.8078.114-1~deb13u1_amd64.deb \

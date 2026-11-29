@@ -17,6 +17,13 @@
  *
  * Packages of the category "Libraries" are not shown: they come and go with
  * the programs that need them.
+ *
+ * Chromium (1.7.0) is in the system; the package "chromium" is a newer build
+ * of it (my-pkg's Chromium update). It is not offered like a program: when
+ * the list has one newer than the Chromium that runs, a bar above the list
+ * says so, with an "Update Chromium" button ("my-pkg install chromium"; also
+ * part of "Update all"). Once installed it is a row of the list, whose
+ * Remove goes back to the system's Chromium.
  */
 #include <gtk/gtk.h>
 
@@ -30,6 +37,7 @@
 #define MY_PKG    "/usr/bin/my-pkg"
 #define MY_ADMIN  "/usr/bin/my-admin"
 #define LIBRARIES "Libraries"
+#define CHROMIUM  "chromium"          /* the Chromium update (my-pkg) */
 
 struct pkg {
 	char *name, *version, *have, *category, *title, *desc;  /* have: NULL = not installed */
@@ -42,6 +50,8 @@ static const char *cat_order[] = { "Office", "Graphics", "Internet", "Programmin
 
 static GPtrArray *pkgs;               /* struct pkg *, from my-pkg list --porcelain */
 static GtkWidget *win, *cats, *list, *search, *status, *bar, *notice, *upgrade_btn;
+static GtkWidget *chromium_bar, *chromium_label;
+static char chromium_base[64], chromium_now[64], chromium_new[64];  /* @chromium... */
 static char shown_cat[64] = "";       /* "" = all, "*" = installed, else a category */
 static char *password;                /* the root password, once it was right */
 static int busy, is_root, live;
@@ -86,6 +96,7 @@ static void load_list(void)
 	const char *argv[] = { MY_PKG, "list", "--porcelain", NULL };
 	char *out = NULL, **lines, sys[32] = "", idx[32] = "";
 
+	chromium_base[0] = chromium_now[0] = chromium_new[0] = '\0';
 	if (pkgs)
 		g_ptr_array_free(pkgs, TRUE);
 	pkgs = g_ptr_array_new_with_free_func(free_pkg);
@@ -103,6 +114,12 @@ static void load_list(void)
 				g_strlcpy(idx, lines[i] + 14, sizeof idx);
 			else if (g_str_has_prefix(lines[i], "@live="))
 				live = lines[i][6] == '1';
+			else if (g_str_has_prefix(lines[i], "@chromium="))
+				g_strlcpy(chromium_base, lines[i] + 10, sizeof chromium_base);
+			else if (g_str_has_prefix(lines[i], "@chromium_running="))
+				g_strlcpy(chromium_now, lines[i] + 18, sizeof chromium_now);
+			else if (g_str_has_prefix(lines[i], "@chromium_update="))
+				g_strlcpy(chromium_new, lines[i] + 17, sizeof chromium_new);
 			continue;
 		}
 		f = g_strsplit(lines[i], "\t", 9);
@@ -142,6 +159,18 @@ static void load_list(void)
 	} else {
 		gtk_widget_hide(notice);
 	}
+
+	/* A newer Chromium than the one that runs */
+	if (chromium_new[0]) {
+		char *t = g_strdup_printf(_("Chromium update available: %s (now %s). It brings "
+			"Debian's security fixes for the web browser."), chromium_new, chromium_now);
+
+		gtk_label_set_text(GTK_LABEL(chromium_label), t);
+		gtk_widget_show(chromium_bar);
+		g_free(t);
+	} else {
+		gtk_widget_hide(chromium_bar);
+	}
 }
 
 /* --- What is shown ---------------------------------------------------------------------- */
@@ -153,6 +182,8 @@ static int matches(struct pkg *k)
 	int ok = 1;
 
 	if (strcmp(k->category, LIBRARIES) == 0)
+		return 0;
+	if (strcmp(k->name, CHROMIUM) == 0 && !k->have)   /* offered by the bar above */
 		return 0;
 	if (strcmp(shown_cat, "*") == 0 ? !k->have : shown_cat[0] && strcmp(shown_cat, k->category))
 		return 0;
@@ -255,6 +286,8 @@ static void fill_list(void)
 
 		if (k->have && strcmp(k->have, k->version) != 0)
 			newer++;
+		else if (strcmp(k->name, CHROMIUM) == 0 && chromium_new[0])
+			newer++;                                  /* my-pkg upgrade brings it */
 		if (matches(k)) {
 			gtk_list_box_insert(GTK_LIST_BOX(list), row_for(k), -1);
 			n++;
@@ -428,6 +461,16 @@ static void on_remove(GtkButton *b, gpointer name)
 	char *with[] = { "remove", "--with-dependents", (char *)name, NULL };
 
 	(void)b;
+	if (strcmp(name, CHROMIUM) == 0) {
+		detail = g_strdup_printf(_("Chromium goes back to the version that came with the "
+			"system (%s). Close Chromium and start it again afterwards."), chromium_base);
+		if (ask(_("Remove the Chromium update?"), detail, _("Remove"), 1))
+			run_action(plain);
+		g_free(detail);
+		g_string_free(who, TRUE);
+		g_ptr_array_free(users, TRUE);
+		return;
+	}
 	dependents(name, users);
 	for (guint i = 0; i < users->len; i++)
 		g_string_append_printf(who, "%s%s", i ? ", " : "",
@@ -450,6 +493,24 @@ static void on_upgrade(GtkButton *b, gpointer d)
 	if (ask("Install the newer versions?", "Programs that have a newer version are "
 	        "downloaded and replaced.", "Update all", 0))
 		run_action(args);
+}
+
+static void on_chromium(GtkButton *b, gpointer d)
+{
+	struct pkg *k = find(CHROMIUM);
+	char *args[] = { "install", CHROMIUM, NULL };
+	char *s, *detail;
+
+	(void)b; (void)d;
+	if (!k || !chromium_new[0])
+		return;
+	s = human(k->size);
+	detail = g_strdup_printf(_("Chromium %s is downloaded (%s) and used from its next "
+		"start. The version that came with the system stays: removing the update goes "
+		"back to it."), chromium_new, s);
+	if (ask(_("Update Chromium?"), detail, _("Update Chromium"), 0))
+		run_action(args);
+	g_free(s); g_free(detail);
 }
 
 /* Asks for the root password (modal). NULL = cancelled. */
@@ -489,6 +550,7 @@ static void set_busy(int on)
 	busy = on;
 	gtk_widget_set_sensitive(list, !on);
 	gtk_widget_set_sensitive(upgrade_btn, !on);
+	gtk_widget_set_sensitive(chromium_bar, !on);
 	gtk_widget_set_visible(bar, on);
 	if (on)
 		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 0);
@@ -553,7 +615,12 @@ static void on_done(GPid pid, gint st, gpointer d)
 		return;
 	}
 	reload();
-	if (g_spawn_check_wait_status(st, NULL)) {
+	if (g_spawn_check_wait_status(st, NULL) && last_args &&
+	    g_strv_contains((const char *const *)last_args, CHROMIUM)) {
+		gtk_label_set_text(GTK_LABEL(status), _("Done. Close Chromium and start it again "
+		                   "to use this version."));
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 1);
+	} else if (g_spawn_check_wait_status(st, NULL)) {
 		gtk_label_set_text(GTK_LABEL(status), _("Done. Installed programs are in the "
 		                   "Start menu, or start them in a terminal."));
 		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), 1);
@@ -708,6 +775,20 @@ int main(int argc, char **argv)
 	gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
 	gtk_widget_set_no_show_all(notice, TRUE);
 	gtk_box_pack_start(GTK_BOX(right), notice, FALSE, FALSE, 0);
+
+	chromium_bar = gtk_info_bar_new();
+	gtk_info_bar_set_message_type(GTK_INFO_BAR(chromium_bar), GTK_MESSAGE_INFO);
+	chromium_label = gtk_label_new("");
+	gtk_label_set_xalign(GTK_LABEL(chromium_label), 0);
+	gtk_label_set_line_wrap(GTK_LABEL(chromium_label), TRUE);
+	gtk_container_add(GTK_CONTAINER(gtk_info_bar_get_content_area(GTK_INFO_BAR(chromium_bar))),
+	                  chromium_label);
+	g_signal_connect(gtk_info_bar_add_button(GTK_INFO_BAR(chromium_bar), _("Update Chromium"), 1),
+	                 "clicked", G_CALLBACK(on_chromium), NULL);
+	gtk_widget_show_all(chromium_bar);
+	gtk_widget_set_no_show_all(chromium_bar, TRUE);
+	gtk_widget_hide(chromium_bar);
+	gtk_box_pack_start(GTK_BOX(right), chromium_bar, FALSE, FALSE, 0);
 
 	list = gtk_list_box_new();
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);

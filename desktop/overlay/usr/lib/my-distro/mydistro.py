@@ -52,6 +52,58 @@ def version_tuple(v):
     return tuple(parts)
 
 
+def _deb_order(c):
+    """dpkg's weight of a character that is not a digit ("" = the end)"""
+    if c == "":
+        return 0
+    if c == "~":
+        return -1                        # before everything, even the end: 1.0~rc1 < 1.0
+    if c.isascii() and c.isalpha():
+        return ord(c)
+    return ord(c) + 256
+
+
+def _deb_part(a, b):
+    """Compares an upstream version or a Debian revision like dpkg does:
+    in turns, a run of non-digits (by _deb_order) and a number."""
+    digits = "0123456789"
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while (i < len(a) and a[i] not in digits) or (j < len(b) and b[j] not in digits):
+            ac = _deb_order(a[i] if i < len(a) and a[i] not in digits else "")
+            bc = _deb_order(b[j] if j < len(b) and b[j] not in digits else "")
+            if ac != bc:
+                return -1 if ac < bc else 1
+            i += 1
+            j += 1
+        n = i
+        while i < len(a) and a[i] in digits:
+            i += 1
+        m = j
+        while j < len(b) and b[j] in digits:
+            j += 1
+        x, y = int(a[n:i] or 0), int(b[m:j] or 0)
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+def deb_compare(a, b):
+    """Compares two Debian versions (EPOCH:UPSTREAM-REVISION, e.g.
+    156.0.8078.114-1~deb13u1): -1, 0 or 1, like dpkg --compare-versions.
+    The Chromium update (my-pkg) has Debian's version."""
+    def split(v):
+        v = v.strip()
+        epoch, _, rest = v.partition(":") if ":" in v else ("0", "", v)
+        up, _, rev = rest.rpartition("-") if "-" in rest else (rest, "", "")
+        return int(epoch or 0), up, rev
+    ea, ua, ra = split(a)
+    eb, ub, rb = split(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    return _deb_part(ua, ub) or _deb_part(ra, rb)
+
+
 def is_live():
     """The live system (ISO) runs from RAM: nothing survives a restart."""
     try:
