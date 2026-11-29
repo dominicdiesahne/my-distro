@@ -1,0 +1,21 @@
+#!/bin/sh
+# /usr/lib/chromium/chromium (1.7.0): starts the newest Chromium this system
+# has. /usr/bin/chromium (the starter with the screen reader's options) runs
+# this file; Chromium keeps its name (exec -a).
+#   /usr/lib/chromium/chromium.bin               the image's Chromium
+#   /usr/lib/chromium-update/current/chromium.bin  a Chromium update from the
+#                                                Software app (my-pkg)
+# The update is used only when it was installed for this version of
+# my-distro (its my-system), because it uses the system's libraries: after a
+# system update the image's Chromium starts until my-pkg has installed the
+# update for the new version (or removed it, when the image's is as new).
+# my-pkg switches "current" in one step, so this sees the old or the new one.
+u=/usr/lib/chromium-update/current
+if [ -x "$u/chromium.bin" ] && [ -f "$u/my-system" ] && [ -f /etc/my-distro/version ]; then
+	read -r s < "$u/my-system" || true
+	read -r v < /etc/my-distro/version || true
+	if [ -n "$s" ] && [ "$s" = "$v" ]; then
+		exec -a "$0" "$u/chromium.bin" "$@"
+	fi
+fi
+exec -a "$0" /usr/lib/chromium/chromium.bin "$@"

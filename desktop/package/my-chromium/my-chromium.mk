@@ -9,11 +9,17 @@
 # The list is debs.mk, written by update-debs.py, which also writes the
 # checksums (my-chromium.hash).
 #
+# 1.7.0: the browser is /usr/lib/chromium/chromium.bin; /usr/lib/chromium/
+# chromium is a small starter (chromium-launcher) that runs it, or a newer
+# Chromium from the Software app (make chromium-update, my-pkg) when one is
+# installed. my-version says which Debian version the image has.
+#
 ################################################################################
 
 include $(BR2_EXTERNAL_MY_DISTRO_PATH)/package/my-chromium/debs.mk
 
-MY_CHROMIUM_VERSION = 156.0.8078.114
+# (Debian's version without its revision: 156.0.8078.114)
+MY_CHROMIUM_VERSION = $(firstword $(subst -, ,$(MY_CHROMIUM_DEB_VERSION)))
 MY_CHROMIUM_SOURCE = $(notdir $(firstword $(MY_CHROMIUM_DEB_URLS)))
 MY_CHROMIUM_SITE = $(patsubst %/,%,$(dir $(firstword $(MY_CHROMIUM_DEB_URLS))))
 MY_CHROMIUM_EXTRA_DOWNLOADS = $(wordlist 2,999,$(MY_CHROMIUM_DEB_URLS))
@@ -33,27 +39,15 @@ define MY_CHROMIUM_EXTRACT_CMDS
 	rm -rf $(@D)/ar
 endef
 
-# Chromium's own folder: without the Vulkan validation layer and mock
-# driver (for developers), with only our languages. The libraries flat in
-# deps/ (libpulse's private one and NSS's modules too), each finding the
-# others next to it; Chromium finds them through its RUNPATH.
+# Chromium's own folder (install-tree, which make chromium-update uses
+# too), its version, and the starter in front of it
 define MY_CHROMIUM_INSTALL_TARGET_CMDS
 	rm -rf $(TARGET_DIR)/usr/lib/chromium
-	mkdir -p $(TARGET_DIR)/usr/lib/chromium/deps $(TARGET_DIR)/usr/lib/chromium/locales
-	cp -a $(@D)/usr/lib/chromium/. $(TARGET_DIR)/usr/lib/chromium/
-	rm -f $(TARGET_DIR)/usr/lib/chromium/libVkLayer_khronos_validation.* \
-		$(TARGET_DIR)/usr/lib/chromium/libVkICD_mock_icd.*
-	rm -f $(TARGET_DIR)/usr/lib/chromium/locales/*
-	for l in $(MY_CHROMIUM_LOCALES); do \
-		cp -a $(@D)/usr/lib/chromium/locales/$$l*.pak $(TARGET_DIR)/usr/lib/chromium/locales/ || exit 1; \
-	done
-	find $(@D)/usr/lib/x86_64-linux-gnu \( -type f -o -type l \) -name 'lib*.so*' \
-		-exec cp -a {} $(TARGET_DIR)/usr/lib/chromium/deps/ \;
-	for f in $(TARGET_DIR)/usr/lib/chromium/deps/*.so*; do \
-		[ -L $$f ] || $(HOST_DIR)/bin/patchelf --set-rpath '$$ORIGIN' $$f || exit 1; \
-	done
-	$(HOST_DIR)/bin/patchelf --set-rpath '$$ORIGIN:$$ORIGIN/deps' $(TARGET_DIR)/usr/lib/chromium/chromium
-	$(HOST_DIR)/bin/patchelf --set-rpath '$$ORIGIN:$$ORIGIN/deps' $(TARGET_DIR)/usr/lib/chromium/chrome_crashpad_handler
+	sh $(BR2_EXTERNAL_MY_DISTRO_PATH)/package/my-chromium/install-tree $(@D) \
+		$(TARGET_DIR)/usr/lib/chromium $(HOST_DIR)/bin/patchelf $(MY_CHROMIUM_LOCALES)
+	echo '$(MY_CHROMIUM_DEB_VERSION)' > $(TARGET_DIR)/usr/lib/chromium/my-version
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_MY_DISTRO_PATH)/package/my-chromium/chromium-launcher \
+		$(TARGET_DIR)/usr/lib/chromium/chromium
 	for s in 16 24 32 48 64 128 256; do \
 		$(INSTALL) -D -m 0644 $(@D)/usr/share/icons/hicolor/$${s}x$${s}/apps/chromium.png \
 			$(TARGET_DIR)/usr/share/icons/hicolor/$${s}x$${s}/apps/chromium.png || exit 1; \

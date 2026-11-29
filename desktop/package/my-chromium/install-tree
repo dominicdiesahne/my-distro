@@ -1,0 +1,35 @@
+#!/bin/sh
+# install-tree SRC DEST PATCHELF LOCALE...: makes Chromium's own folder DEST
+# from the unpacked Debian packages in SRC (SRC/usr/lib/chromium,
+# SRC/usr/lib/x86_64-linux-gnu). The same for the image (my-chromium.mk,
+# DEST = /usr/lib/chromium) and for the Chromium update of the Software app
+# (make chromium-update, make-packages.py: /usr/lib/chromium-update/VERSION),
+# so both look alike inside:
+#   chromium.bin            the browser (Debian's "chromium"; the image's
+#                           starter /usr/lib/chromium/chromium runs it)
+#   *.pak, locales/ ...     its files; only our languages (LOCALE...)
+#   deps/                   the libraries it needs that the image doesn't
+#                           have, flat, each finding the others next to it
+#                           (libpulse's private one and NSS's modules too);
+#                           Chromium finds them through its RUNPATH
+# Without the Vulkan validation layer and mock driver (for developers).
+set -e
+[ $# -ge 3 ] || { echo "usage: install-tree SRC DEST PATCHELF LOCALE..." >&2; exit 2; }
+src=$1 dest=$2 patchelf=$3
+shift 3
+rm -rf "$dest"
+mkdir -p "$dest/deps" "$dest/locales"
+cp -a "$src/usr/lib/chromium/." "$dest/"
+rm -f "$dest"/libVkLayer_khronos_validation.* "$dest"/libVkICD_mock_icd.*
+rm -f "$dest"/locales/*
+for l in "$@"; do
+	cp -a "$src/usr/lib/chromium/locales/$l"*.pak "$dest/locales/"
+done
+find "$src/usr/lib/x86_64-linux-gnu" \( -type f -o -type l \) -name 'lib*.so*' \
+	-exec cp -a {} "$dest/deps/" \;
+for f in "$dest"/deps/*.so*; do
+	[ -L "$f" ] || "$patchelf" --set-rpath '$ORIGIN' "$f"
+done
+mv "$dest/chromium" "$dest/chromium.bin"
+"$patchelf" --set-rpath '$ORIGIN:$ORIGIN/deps' "$dest/chromium.bin"
+"$patchelf" --set-rpath '$ORIGIN:$ORIGIN/deps' "$dest/chrome_crashpad_handler"

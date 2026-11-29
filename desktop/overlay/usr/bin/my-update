@@ -61,6 +61,7 @@ from mydistro import (say, read_conf as read_conf_file, installed_version,  # no
 CONF_FILE = "/etc/my-distro/update.conf"
 FIXUPS = "/usr/lib/my-distro/installed-fixups"
 MY_PKG = "/usr/bin/my-pkg"
+CHROMIUM_UPDATE_INFO = "/var/lib/my-pkg/chromium.info"   # a Chromium update is installed
 # Downloads and the unpacked new system. It must be on the same filesystem as
 # / (moving files into place is then a rename, never a copy); /var/cache
 # would not do, Buildroot links it to /tmp, which is in RAM.
@@ -404,6 +405,11 @@ def cmd_rollback(args):
     # remove the programs installed with it while my-pkg is still there.
     if MY_PKG in added and os.access(MY_PKG, os.X_OK):
         subprocess.run([MY_PKG, "remove", "--all"])
+    # 1.7.0: a Chromium update (my-pkg) needs the Chromium starter that came
+    # with 1.7.0: back before it, remove it while this my-pkg is still there
+    elif version_tuple(old) < (1, 7) and os.access(MY_PKG, os.X_OK) and \
+            os.path.exists(CHROMIUM_UPDATE_INFO):
+        subprocess.run([MY_PKG, "remove", "chromium"])
 
     # 1. the files the update replaced: move them back (renames on the same
     #    disk, so each file is the old or the new one, never half)
