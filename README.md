@@ -15,7 +15,7 @@ the taskbar, the login screen, the file history daemon and the search indexer.
 |---|---|
 | ![Login screen](docs/screenshots/login.png) | ![Search files](docs/screenshots/search.png) |
 | **File history (undo)** | **Web browser** |
-| ![File history](docs/screenshots/history.png) | ![NetSurf browser](docs/screenshots/browser.png) |
+| ![File history](docs/screenshots/history.png) | ![Chromium](docs/screenshots/browser.png) |
 | **Settings** | **Clock and calendar** |
 | ![Settings app](docs/screenshots/settings.png) | ![Clock app](docs/screenshots/clock.png) |
 | **Another theme, taskbar on top, analog clock** | **Calendar (click the clock)** |
@@ -66,8 +66,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   llama.cpp) indexes your files by meaning. *"customer agreement for training
   subscription"* finds a note about a client signing up for a gym membership,
   without a single shared word.
-- **Desktop:** Xorg, Openbox, PCManFM file manager with desktop icons, NetSurf
-  web browser (HTTPS), xterm, nano, htop, calculator, generated wallpapers.
+- **Desktop:** Xorg, Openbox, PCManFM file manager with desktop icons,
+  Chromium web browser (1.6.0; Debian 13's build, see below), xterm, nano,
+  htop, calculator, generated wallpapers.
   Right-click in a Files window, *Create New…* makes text, Markdown, shell, Python, C, HTML,
   CSS, JavaScript, JSON, CSV, Lua, Makefile and config files from templates
   (`~/Templates`).
@@ -270,7 +271,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   or clicked as a link opens there too. Its window lists the servers of the
   network (1.4.0: Samba servers and NAS by mDNS, Windows PCs by WS-Discovery;
   1.5.0: old servers that only speak NetBIOS,
-  `/usr/lib/my-distro/find-servers`); a click puts one into the address. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
+  `/usr/lib/my-distro/find-servers`); a click puts one into the address and
+  (1.6.0) lists its shared folders, as a guest or with the user name and
+  password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
+  signed messages, which Windows 11 wants); a click on a folder puts its
+  whole address in. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
   on); off by default, and the firewall opens only while it is on, only for
@@ -321,7 +326,7 @@ cd my-distro
 make desktop
 ```
 
-The result is **`out/my-distro.iso`** (~500 MB). Build files go to
+The result is **`out/my-distro.iso`** (~800 MB). Build files go to
 `~/my-distro-build` (change with `make desktop BUILD=/some/path`), not into
 the repository. Kali on WSL: `setup-kali.sh` fixes the usual Kali/WSL update
 problems and installs the tools.
@@ -334,13 +339,14 @@ make run-iso      # QEMU
 
 **VirtualBox:** New VM, type *Linux*, version **Other Linux (64-bit)** (it must
 be a 64-bit type, otherwise the kernel can't start and the screen stays black),
-2048 MB RAM, 2 CPUs, no hard disk. Settings, Storage: put `my-distro.iso` in
+4096 MB RAM, 2 CPUs, no hard disk. Settings, Storage: put `my-distro.iso` in
 the optical drive. Display: graphics controller *VMSVGA*. Start.
-(The live system keeps its files in RAM, about 1 GB: 2 GB of RAM works,
-3 GB is more comfortable. An installed system needs much less.)
+(The live system keeps its files in RAM, about 1.6 GB since Chromium came
+in 1.6.0: it needs 3 GB of RAM, 4 GB is more comfortable. An installed
+system needs much less.)
 
-**VMware:** new VM from the ISO, *Other Linux 6.x kernel 64-bit*, 2 GB RAM.
-**Hyper-V:** Generation 2 VM, 2048 MB RAM, Secure Boot template *Microsoft
+**VMware:** new VM from the ISO, *Other Linux 6.x kernel 64-bit*, 4 GB RAM.
+**Hyper-V:** Generation 2 VM, 4096 MB RAM, Secure Boot template *Microsoft
 UEFI Certificate Authority* (or Secure Boot off), ISO in the DVD drive.
 
 In the boot menu, *safe graphics* helps if the screen stays black.
@@ -424,22 +430,33 @@ partitions: 1 MB for GRUB on BIOS PCs, 256 MB EFI system partition for UEFI,
 the rest is the system (ext4). It boots with BIOS and UEFI alike. A swap
 file `/swapfile` (half the RAM, 1-8 GB) is for hibernating.
 
-**Next to Windows or another Linux** (1.4.0, 1.5.0): on a disk that has
-partitions, the installer offers to install into its free space instead
+**Next to Windows or another Linux** (1.4.0, 1.5.0, 1.6.0): on a disk that
+has partitions, the installer offers to install into its free space instead
 (8 GB or more in one piece). Started with UEFI it needs a GPT disk with an
 EFI partition: my-distro's start files go to `EFI/my-distro` there, the
-firmware gets a *my-distro* entry. Started with BIOS (1.5.0): an MBR disk
-needs a free one of its four partition slots (no extended partition), a
-GPT disk gets a 1 MB BIOS boot partition; GRUB goes into the disk's first
-sector (the old first MiB is kept in `/var/lib/my-install` on the new
-system). Either way my-distro's boot menu also starts the other system.
-Too little free space (1.5.0): it lists the NTFS and ext4 partitions that
-can give 8 GB or more (their files, 10% and at least 2 GB of room stay),
-asks how much, and makes that one smaller first: `ntfsresize` (which
-refuses a hibernated Windows or one with Fast Startup, and one that wants
-`chkdsk`) or `e2fsck` + `resize2fs`, then the partition's end. Windows
-then checks its disk once at its next start. Back up first: if the power
-fails in the middle, files can be lost.
+firmware gets a *my-distro* entry. Started with BIOS (1.5.0): a GPT disk
+gets a 1 MB BIOS boot partition; GRUB goes into the disk's first sector
+(the old first MiB is kept in `/var/lib/my-install` on the new system). On
+an MBR disk (1.6.0) my-distro goes into a logical partition when the free
+space is inside the extended partition, else into a free one of the four
+partition slots; with all four taken, the extended partition grows over
+free space right after it, and with no extended partition and one slot
+left, a new extended partition is made there. Either way my-distro's boot
+menu also starts the other system (Windows from its partition, another
+Linux through its own GRUB menu, on ext4 or btrfs).
+Too little free space (1.5.0): it lists the NTFS, ext4 and (1.6.0) btrfs
+partitions that can give 8 GB or more (their files, 10% and at least 2 GB
+of room stay), asks how much, and makes that one smaller first:
+`ntfsresize` (which refuses a hibernated Windows or one with Fast Startup,
+and one that wants `chkdsk`), `e2fsck` + `resize2fs`, or `btrfs filesystem
+resize` (btrfs on one disk; it moves its data out of the end itself), then
+the partition's end. Windows then checks its disk once at its next start.
+Back up first: if the power fails in the middle, files can be lost.
+**Encrypted next to another system** works on BIOS PCs too (1.6.0): the
+kernel and the start-up system that asks for the passphrase get a 512 MB
+FAT boot partition of their own (MBR type `ea`, which Windows leaves alone;
+GPT: XBOOTLDR), next to the encrypted one. On UEFI they go onto the EFI
+partition as before.
 
 **Encrypt the disk** (the installer asks): the system partition becomes a
 LUKS2 volume (AES-XTS, the passphrase stretched with Argon2id) with the ext4
@@ -686,9 +703,12 @@ and off, and it comes on by itself after a user with the reader on logs
 out. No sound server runs before login, so it plays straight on the sound
 card (ALSA's `sysdefault`).
 
-It is not Orca (which needs Python bindings Buildroot doesn't have): it
-doesn't read web page contents in NetSurf, and outside terminals it has no
-commands to read a whole window or move a review cursor. Tab and the
+It is not Orca (which needs Python bindings Buildroot doesn't have). In
+Chromium (1.6.0) Tab moves through a page's links and fields and the reader
+says each one: when the reader is on as Chromium starts, Chromium tells
+AT-SPI what is on the page (`--force-renderer-accessibility`). It doesn't
+read a page's text by itself, and outside terminals it has no commands to
+read a whole window or move a review cursor. Tab and the
 arrow keys move the focus; what gets it is spoken. `MY_READER_LOG=FILE`
 also writes everything it says into FILE.
 
@@ -1053,6 +1073,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
+| `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2) |
+| `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
@@ -1149,6 +1171,8 @@ python3 tests/t_install.py crypt            # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-free   # next to a (pretend) Windows, UEFI
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-ntfs   # BIOS, MBR: makes Windows' NTFS smaller
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-ext4   # UEFI: makes another Linux's ext4 smaller
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-logical-crypt   # BIOS, MBR: logical partitions, encrypted
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-btrfs   # UEFI: makes another Linux's btrfs smaller
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
 python3 tests/t_twodisk.py plain out/my-distro.iso # installed disk + ISO: each GRUB starts its own system
@@ -1170,13 +1194,15 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 
 ## Limitations
 
-- Next to another system: not on an MBR disk with an extended partition
-  or four partitions, not encrypted on a BIOS PC, and partitions other than
-  NTFS and ext2/3/4 (BitLocker, btrfs, XFS) aren't made smaller. Dual boot
+- Next to another system: not on an MBR disk with four primary
+  partitions and no extended one; btrfs over several disks, XFS (it can't
+  shrink) and BitLocker partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
   menu is untested.
-- NetSurf has limited JavaScript; big web apps (YouTube, Google Docs) don't work.
+- Chromium (1.6.0) is Debian 13's build: it gets its security fixes with
+  my-distro's updates, not by itself, and it has no Widevine, so DRM video
+  (Netflix and the like) doesn't play.
 - Only x86-64. Tested in VirtualBox and QEMU; the drivers for real PCs are
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
 - OpenVPN: scripts and plugins are not supported, on purpose (they would
@@ -1184,8 +1210,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - The digital microphones of some new laptops (Intel SOF) don't work yet.
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
-- The screen reader is small (see [Screen reader](#screen-reader)): no web
-  page contents; in full-screen terminal programs it says what a key
+- The screen reader is small (see [Screen reader](#screen-reader)): in
+  Chromium only what Tab reaches (links, fields, buttons), not the page's
+  text, and only when the reader was on as Chromium started; in full-screen terminal programs it says what a key
   changed, which fits editors, lists and menus better than busy screens;
   the login and lock screens only say their fields and messages.
 - App permissions apply to the Start menu's programs however they are
@@ -1202,7 +1229,8 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - Docker: for administrators (sudo). Rootless containers: with podman.
 - Shares are mounted with `mount.cifs` (Network share): `smb://` in the
   file manager mounts the whole share in `/media` instead of browsing it
-  the gvfs way (too big). Its server list asks each address only on
+  the gvfs way (too big); Network share lists a server's shared folders
+  only over SMB 2/3 (not servers with only SMB 1). Its server list asks each address only on
   networks up to /22 (1024 addresses); on bigger ones it finds NetBIOS-only
   servers that answer the broadcast.
 
@@ -1211,7 +1239,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 The code in this repository is under the [MIT License](LICENSE).
 
 The built ISO contains many other projects under their own licenses (Linux
-and BusyBox under GPL-2.0, Xorg, GTK, Openbox, llama.cpp, ...). Buildroot can
+and BusyBox under GPL-2.0, Xorg, GTK, Openbox, llama.cpp, Chromium and the
+libraries it brings from Debian, ...; their copyright files are in the
+Debian packages `desktop/package/my-chromium/debs.mk` lists). Buildroot can
 list them and collect their sources: `make -C ~/my-distro-build/buildroot-*
 O=~/my-distro-build/desktop-out legal-info`. The search model all-MiniLM-L6-v2
 (by sentence-transformers) is Apache-2.0 and downloaded during the build.

@@ -18,7 +18,8 @@
  *     active window: the xterm wrapper runs them through my-term. 1.5.0:
  *     review keys there (Ctrl+Shift+Up/Down/End/Home/Page Up), and what a
  *     key changes in full-screen programs (panel/my-term.c)
- * It doesn't read: web page contents in NetSurf, and outside terminals it
+ * It doesn't read: a web page's text (in Chromium, 1.6.0, what Tab reaches:
+ * links, fields), and outside terminals it
  * has no "read the whole window" or review commands like Orca. Something
  * new interrupts what is being said. (1.3.0: windows that run as root are
  * read while it runs, my-admin then leaves them on the accessibility bus;
