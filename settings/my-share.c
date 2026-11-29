@@ -2,7 +2,7 @@
  * my-share: opens a shared folder of a Windows PC or a NAS (SMB/CIFS) in
  * the file manager (GTK 3). Start menu, "Network share", or:
  *
- *     my-share [smb://[USER@]SERVER/SHARE[/FOLDER] | \\SERVER\SHARE[\FOLDER]]
+ *     my-share [smb://[USER@]SERVER[/SHARE[/FOLDER]] | \\SERVER[\SHARE[\FOLDER]]]
  *
  * 1.3.0: smb:// addresses open here from anywhere: links (xdg-open, this is
  * the handler of x-scheme-handler/smb) and the file manager's address bar
@@ -17,6 +17,10 @@
  * 1.6.0: and lists the server's shared folders (/usr/lib/my-distro/
  * list-shares, as a guest or with the user name and password typed below);
  * a click on one puts its whole address in.
+ *
+ * 1.7.0: an address with a server but no share (smb://SERVER, smb://USER@SERVER,
+ * \\SERVER) lists that server's shared folders at once, the same way as a
+ * click on the server.
  *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
@@ -35,18 +39,13 @@
 
 static GtkWidget *win, *addr, *user, *pass, *status, *connect_btn;
 
-/* "smb://[user@]srv/share/dir/", "\\srv\share\dir" or "srv/share" ->
- * "//srv/share", with the folder inside the share ("dir", or "") in *rest
- * and the user name of the address (or NULL) in *user, if those are given
- * (g_free them). NULL if it doesn't name a server and a share. */
-static char *unc_of(const char *in, char **rest, char **user)
+/* The part of an address after "smb://[user@]" (the user name in *user, if
+ * given: g_free it), slashes trimmed at both ends and \ as /. S is changed
+ * and the result points into it. */
+static char *addr_start(char *s, char **user)
 {
-	char *s = g_strstrip(g_strdup(in)), *p = s, *out = NULL, *slash, *at, *dir = NULL;
+	char *p = s, *slash, *at;
 
-	if (rest)
-		*rest = NULL;
-	if (user)
-		*user = NULL;
 	g_strdelimit(s, "\\", '/');
 	if (g_ascii_strncasecmp(p, "smb://", 6) == 0) {
 		char *u;
@@ -70,6 +69,22 @@ static char *unc_of(const char *in, char **rest, char **user)
 		p++;
 	while (*p && p[strlen(p) - 1] == '/')
 		p[strlen(p) - 1] = '\0';
+	return p;
+}
+
+/* "smb://[user@]srv/share/dir/", "\\srv\share\dir" or "srv/share" ->
+ * "//srv/share", with the folder inside the share ("dir", or "") in *rest
+ * and the user name of the address (or NULL) in *user, if those are given
+ * (g_free them). NULL if it doesn't name a server and a share. */
+static char *unc_of(const char *in, char **rest, char **user)
+{
+	char *s = g_strstrip(g_strdup(in)), *p, *out = NULL, *slash, *dir = NULL;
+
+	if (rest)
+		*rest = NULL;
+	if (user)
+		*user = NULL;
+	p = addr_start(s, user);
 	if (*p && (slash = strchr(p, '/')) && slash[1]) {
 		char *deeper = strchr(slash + 1, '/');
 
@@ -83,6 +98,29 @@ static char *unc_of(const char *in, char **rest, char **user)
 		*rest = dir ? dir : g_strdup("");
 	else
 		g_free(dir);
+	if (!out && user) {
+		g_free(*user);
+		*user = NULL;
+	}
+	g_free(s);
+	return out;
+}
+
+/* 1.7.0: "smb://[user@]srv", "smb://srv/", "\\srv" or "srv" -> "srv", with
+ * the user name of the address (or NULL) in *user (g_free them). NULL if
+ * there is no server, or the address goes on to a share (then unc_of). */
+static char *server_of(const char *in, char **user)
+{
+	char *s = g_strstrip(g_strdup(in)), *p, *out = NULL;
+
+	if (user)
+		*user = NULL;
+	p = addr_start(s, user);
+	if (*p && !strchr(p, '/') && !strpbrk(p, " \t"))
+		out = g_strdup(p);
+	/* the usual port is no part of the name (list-shares only speaks 445) */
+	if (out && g_str_has_suffix(out, ":445") && strlen(out) > 4)
+		out[strlen(out) - 4] = '\0';
 	if (!out && user) {
 		g_free(*user);
 		*user = NULL;
@@ -143,6 +181,9 @@ static void say(const char *msg)
 	gtk_label_set_text(GTK_LABEL(status), msg);
 }
 
+static GtkWidget *shares, *shares_caption;
+static void list_shares(const char *server);
+
 static void on_connect(GtkButton *b, gpointer d)
 {
 	char *rest = NULL, *unc = unc_of(gtk_entry_get_text(GTK_ENTRY(addr)), &rest, NULL);
@@ -155,6 +196,21 @@ static void on_connect(GtkButton *b, gpointer d)
 
 	(void)b; (void)d;
 	if (!unc) {
+		/* 1.7.0: only a server: list its shared folders (Enter in the
+		 * password field tries again) */
+		char *u = NULL, *server = server_of(gtk_entry_get_text(GTK_ENTRY(addr)), &u);
+
+		if (server && shares) {
+			if (u && !name[0])
+				gtk_entry_set_text(GTK_ENTRY(user), u);
+			list_shares(server);
+			g_free(server);
+			g_free(u);
+			g_free(rest);
+			return;
+		}
+		g_free(server);
+		g_free(u);
 		say(_("Write the address as \\\\SERVER\\SHARE or smb://SERVER/SHARE."));
 		return;
 	}
@@ -212,7 +268,7 @@ static void on_connect(GtkButton *b, gpointer d)
  * address field, and the share's name is typed after it. 1.6.0: the click
  * also asks the server for its shared folders (list-shares), listed below
  * the servers; a click on one puts smb://ADDRESS/SHARE in. */
-static GtkWidget *servers, *servers_note, *shares, *shares_caption, *shares_scroll;
+static GtkWidget *servers, *servers_note, *shares_scroll;
 static char *shares_server;
 
 static void clear_list(GtkWidget *list)
@@ -270,6 +326,13 @@ static void on_listed(GObject *src, GAsyncResult *res, gpointer d)
 			n++;
 		}
 	g_strfreev(lines);
+	/* (the tests read what was listed from here) */
+	if (g_getenv("MY_SHARE_DUMP")) {
+		char *dump = g_strdup_printf("rc=%d\n%s", rc, rc == 0 && out ? out : "");
+
+		g_file_set_contents(g_getenv("MY_SHARE_DUMP"), dump, -1, NULL);
+		g_free(dump);
+	}
 	g_free(out);
 	gtk_widget_set_visible(shares_scroll, n > 0);
 	if (n) {
@@ -278,9 +341,11 @@ static void on_listed(GObject *src, GAsyncResult *res, gpointer d)
 		gtk_label_set_text(GTK_LABEL(shares_caption), c);
 		g_free(c);
 	} else if (rc == 2) {
-		gtk_label_set_text(GTK_LABEL(shares_caption),
+		gtk_label_set_text(GTK_LABEL(shares_caption), servers ?
 			_("This server wants a user name and password: type them below, then click "
-			  "the server again."));
+			  "the server again.") :
+			_("This server wants a user name and password: type them below, then press "
+			  "Enter or click Connect."));
 	} else {
 		gtk_label_set_text(GTK_LABEL(shares_caption),
 			_("No shared folders could be listed: type the share's name after the address."));
@@ -383,7 +448,7 @@ static GtkWidget *row(GtkWidget *grid, int y, const char *caption, GtkWidget *w)
 int main(int argc, char **argv)
 {
 	GtkWidget *box, *grid, *intro, *buttons, *cancel;
-	char *url_user = NULL;
+	char *url_user = NULL, *start_server = NULL;
 
 	i18n_init();
 	gtk_init(&argc, &argv);
@@ -391,6 +456,9 @@ int main(int argc, char **argv)
 	if (argc > 1) {
 		char *rest = NULL, *unc = unc_of(argv[1], &rest, &url_user);
 
+		/* 1.7.0: a server without a share: its shared folders are listed below */
+		if (!unc)
+			start_server = server_of(argv[1], &url_user);
 		if (unc) {
 			char *dir = mount_dir(unc);
 			int done = is_mounted(dir);
@@ -439,6 +507,10 @@ int main(int argc, char **argv)
 		gtk_label_set_xalign(GTK_LABEL(servers_note), 0);
 		gtk_label_set_line_wrap(GTK_LABEL(servers_note), TRUE);
 		gtk_box_pack_start(GTK_BOX(box), servers_note, FALSE, FALSE, 0);
+		find_servers();
+	}
+	/* the shared folders of a server (clicked, or named in the address) */
+	if (argc < 2 || start_server) {
 		shares_caption = gtk_label_new("");
 		gtk_label_set_xalign(GTK_LABEL(shares_caption), 0);
 		gtk_label_set_line_wrap(GTK_LABEL(shares_caption), TRUE);
@@ -452,7 +524,6 @@ int main(int argc, char **argv)
 		gtk_widget_set_size_request(shares_scroll, -1, 110);
 		gtk_container_add(GTK_CONTAINER(shares_scroll), shares);
 		gtk_box_pack_start(GTK_BOX(box), shares_scroll, FALSE, FALSE, 0);
-		find_servers();
 	}
 
 	grid = gtk_grid_new();
@@ -497,6 +568,10 @@ int main(int argc, char **argv)
 		gtk_widget_hide(shares_caption);
 	}
 	gtk_widget_grab_default(connect_btn);
+	if (start_server) {                /* smb://SERVER: its shared folders at once */
+		list_shares(start_server);
+		g_free(start_server);
+	}
 	gtk_main();
 	return 0;
 }
