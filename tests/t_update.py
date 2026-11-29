@@ -158,7 +158,7 @@ try:
            ".write(u.urlopen('http://10.0.2.2:8000/test-key.pem').read())\"", 120)
     vm.run("sed -i 's|^url *=.*|url = http://10.0.2.2:8000/latest.json|' /etc/my-distro/update.conf; "
            "grep '^url' /etc/my-distro/update.conf", 30)
-    check(vm, 'my-update sees 1.7.0', 'my-update check', '1.6.0', 300)
+    check(vm, 'my-update sees 1.7.0', 'my-update check', '1.7.0', 300)
     out = check(vm, 'my-update install', 'my-update install 2>&1 | tail -12', 'is installed', 5400)
     check(vm, 'version is 1.7.0 right after the update', 'cat /etc/my-distro/version', '1.7.0')
     poweroff(vm)
