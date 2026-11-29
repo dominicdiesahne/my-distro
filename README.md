@@ -275,7 +275,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
   signed messages, which Windows 11 wants); a click on a folder puts its
-  whole address in. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
+  whole address in. (1.7.0) An address with a server but no share
+  (`smb://SERVER`, `smb://USER@SERVER`, `\\SERVER`), from the file manager
+  or a link, lists that server's shared folders at once, as a guest first;
+  if the server wants a login, type the user name and password and press
+  Enter or Connect, then click a folder. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
   on); off by default, and the firewall opens only while it is on, only for
@@ -705,12 +709,30 @@ card (ALSA's `sysdefault`).
 
 It is not Orca (which needs Python bindings Buildroot doesn't have). In
 Chromium (1.6.0) Tab moves through a page's links and fields and the reader
-says each one: when the reader is on as Chromium starts, Chromium tells
-AT-SPI what is on the page (`--force-renderer-accessibility`). It doesn't
-read a page's text by itself, and outside terminals it has no commands to
-read a whole window or move a review cursor. Tab and the
-arrow keys move the focus; what gets it is spoken. `MY_READER_LOG=FILE`
-also writes everything it says into FILE.
+says each one; (1.7.0) it also reads the page's text and says a page's
+title when it has loaded. While Chromium is the active window (and the
+focus is not in a text field), the page is a list of lines: paragraphs,
+headings, list items, table cells, with the links and fields in them read
+in their place:
+
+| Keys | Says |
+|---|---|
+| Ctrl+Shift+Up / Down | the line above / below |
+| Ctrl+Shift+End | the reading line again |
+| Ctrl+Shift+Home | everything from the reading line on; any key stops it |
+
+Tab or a click moves the reading line there; a new page starts at its top.
+Chromium tells AT-SPI what is on its pages only when it was started so
+(`--force-renderer-accessibility`, which the `chromium` starter adds while
+the reader runs). So when you switch the reader on while Chromium is open,
+the reader restarts it, and its tabs come back (`--restore-last-session`).
+A Chromium in a sandbox (Web browser (sandbox), or one with permissions)
+isn't restarted; the reader asks you to close it and open it again. While
+the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
+screen reader is on. Outside terminals and Chromium it has no commands to
+read a whole window or move a review cursor. Tab and the arrow keys move
+the focus; what gets it is spoken. `MY_READER_LOG=FILE` also writes
+everything it says into FILE.
 
 ### Sharing
 
@@ -755,15 +777,22 @@ the file into `~/.local/share/my-run/bin`, which comes first in `PATH`
 (`session-env`, `/etc/profile.d/my-run.sh`). So the run dialog, *Open
 with*, desktop icons, `xdg-open` and a terminal start it through `my-run`
 too. By its full path too (1.5.0): `my-guard` (when the image is built, and
-after every Software app install, update or removal) renames each program
-of the Start menus (the list Settings shows) to `.NAME.real` in its folder
-and puts a guard in its place, `/usr/bin/mpv` = `exec my-run /usr/bin/mpv`.
-`my-run` starts the program next to the guard with `/usr/bin/mpv` as its
-name (argv[0]; `exec -a`, bwrap's `--argv0`), sandboxed if your
-permissions say so. It stays in its folder, so files it looks for next to
-itself or in `../share` are still found. Programs with set-user-ID are
-left alone; `my-sandbox` goes past the starter and the guard to the
-program.
+after every Software app install, update or removal) moves each program
+of the Start menus (the list Settings shows) into the folder `.my-guard`
+next to it and puts a guard in its place, `/usr/bin/mpv` = `exec my-run
+/usr/bin/mpv`. 1.7.0: only the group `my-guard` may open `.my-guard` (mode
+0710), and nobody is in it; the program itself (0711) may be started but
+not read, so not copied either. `my-run` hands the guard to
+`/usr/libexec/my-guard-exec` (`login/my-guard-exec.c`, setgid
+`my-guard`), which opens the program, gives the group up and starts it
+with `/usr/bin/mpv` as its name: as it is, or, if your permissions take
+something from it, through `my-run --guarded` in its sandbox, where
+bubblewrap puts it at the guard's place (so it finds files next to itself
+and in `../share`). Started directly, `/usr/bin/.my-guard/mpv` says
+"Permission denied". Programs with set-user-ID are left alone. `my-sandbox`
+starts a guarded program the same way, with its own limits on top of your
+permissions. System updates move the `.NAME.real` files of 1.5.0 and 1.6.0
+into `.my-guard`.
 
 Sound without the microphone (1.3.0): PipeWire listens on a third socket,
 `pipewire-0-play` (`/usr/share/pipewire/pipewire.conf.d/50-my-play.conf`),
@@ -1003,6 +1032,45 @@ says which; `my-pkg` refuses a list for another version.
 - **Factory reset** removes all of them (`my-pkg remove --all`) before it
   resets `/var`.
 
+### Chromium updates (1.7.0)
+
+Chromium is part of the image, so the live system has a browser without
+internet. When Debian fixes Chromium, the package list of your release can
+bring the newer build, with no new ISO: the Software app then shows
+**Chromium update available: VERSION (now VERSION)** with **Update
+Chromium** (also part of **Update all**); in a terminal `my-pkg chromium`,
+and as root `my-pkg install chromium`. The update goes into
+`/usr/lib/chromium-update/VERSION` next to the image's Chromium; it is
+checked (signed list, SHA-256, and `chromium.bin --version` must answer),
+and only then the link `/usr/lib/chromium-update/current` is switched to it
+in one step, so an interrupted download or install leaves the Chromium you
+had, and the version before stays until the next update.
+`/usr/lib/chromium/chromium` (a small starter) runs the update only when
+it was installed for the running version of my-distro; permissions and the
+screen reader work as before. **Remove** goes back to the image's
+Chromium. After a system update it is installed again for the new version,
+or removed when the new image's Chromium is as new. On the live system it
+stays in RAM (about 300 MB).
+
+Publishing one for a release (as the maintainer):
+
+```bash
+make chromium-update CHROMIUM_FOR=1.7.0   # newest Debian 13 Chromium; stops if it isn't newer
+make release-packages PKG_OUT=out/chromium-1.7.0/packages   # signs the list
+gh release upload v1.7.0 out/chromium-1.7.0/packages/pkg-chromium-*.tar.xz
+gh release upload v1.7.0 out/chromium-1.7.0/packages/my-pkg-index.json \
+    out/chromium-1.7.0/packages/my-pkg-index.json.sig --clobber   # the list last
+```
+
+`make chromium-update` downloads that release's update package and list
+and checks their signatures, picks the newest Chromium of Debian 13 (trixie
+and trixie-security on snapshot.debian.org, `CHROMIUM_SNAPSHOT=` for a
+fixed date) and the libraries the image lacks, builds
+`pkg-chromium-VERSION.tar.xz` (`desktop/make-packages.py chromium`, the
+same `install-tree` as the image's) and adds it to the list. Running `make
+packages` for that release again drops it: run `chromium-update` again
+afterwards.
+
 ### Building the packages
 
 ```bash
@@ -1074,7 +1142,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
 | `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2) |
-| `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter |
+| `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter, `chromium-launcher` (image or update, 1.7.0), `install-tree` |
+| `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
@@ -1173,6 +1242,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-ntfs   # BIOS, MBR: ma
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-ext4   # UEFI: makes another Linux's ext4 smaller
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-logical-crypt   # BIOS, MBR: logical partitions, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-btrfs   # UEFI: makes another Linux's btrfs smaller
+python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
 python3 tests/t_twodisk.py plain out/my-distro.iso # installed disk + ISO: each GRUB starts its own system
@@ -1200,8 +1270,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
   menu is untested.
-- Chromium (1.6.0) is Debian 13's build: it gets its security fixes with
-  my-distro's updates, not by itself, and it has no Widevine, so DRM video
+- Chromium is Debian 13's build: its security fixes come as a Chromium
+  update in the Software app (1.7.0) once it has been published for your
+  version (`make chromium-update`); you install it, it doesn't install
+  itself, and the taskbar doesn't say so. It has no Widevine, so DRM video
   (Netflix and the like) doesn't play.
 - Only x86-64. Tested in VirtualBox and QEMU; the drivers for real PCs are
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
@@ -1211,13 +1283,21 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
 - The screen reader is small (see [Screen reader](#screen-reader)): in
-  Chromium only what Tab reaches (links, fields, buttons), not the page's
-  text, and only when the reader was on as Chromium started; in full-screen terminal programs it says what a key
-  changed, which fits editors, lists and menus better than busy screens;
-  the login and lock screens only say their fields and messages.
+  Chromium it reads a page line by line (paragraphs, headings, list items),
+  with no jumping by heading, link or landmark and no table navigation; a
+  Chromium that was open when the reader was switched on is restarted (form
+  text that wasn't sent is lost), one in a sandbox has to be reopened by
+  hand. In full-screen terminal programs it says what a key changed, which
+  fits editors, lists and menus better than busy screens; the login and
+  lock screens only say their fields and messages.
 - App permissions apply to the Start menu's programs however they are
-  started, but `/usr/bin/.mpv.real` (the program behind the guard) started
-  directly runs without them.
+  started (1.7.0: also past the guard). They limit the programs you start,
+  not you: a program running with your rights can still change your
+  permissions, or start a program that is already running in its sandbox
+  again through `/proc`. A program that is a script (the web browser,
+  `/usr/bin/chromium`) only guards itself, not the files it starts
+  (`/usr/lib/chromium/chromium`). Guarded programs make no crash reports
+  and can't be debugged without root, as nobody may read them.
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.
