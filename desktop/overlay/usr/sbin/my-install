@@ -281,15 +281,21 @@ find_shrinkable() {
 			fi
 			;;
 		btrfs)
-			# (min-dev-size needs it mounted; subvolid=5: the whole of it)
+			# What its files and metadata use, and 1 GB more for btrfs'
+			# 1 GB data blocks: "filesystem resize" moves the data out of
+			# the end itself (and refuses if it doesn't fit). Not
+			# min-dev-size: it counts space that deleted files left
+			# allocated, often twice the files. (Mounted for that;
+			# subvolid=5: the whole filesystem.)
 			mkdir -p /mnt/shrink-check
 			if mount -t btrfs -o ro,subvolid=5 "$dev" /mnt/shrink-check 2>>"$LOG"; then
 				nd=$(btrfs filesystem show /mnt/shrink-check 2>>"$LOG" | sed -n 's/.*Total devices \([0-9]*\).*/\1/p')
-				out=$(btrfs inspect-internal min-dev-size /mnt/shrink-check 2>&1)
+				out=$(btrfs filesystem usage -b /mnt/shrink-check 2>&1)
 				umount /mnt/shrink-check
-				echo "+ btrfs inspect-internal min-dev-size $dev ($nd devices)" >>"$LOG"
+				echo "+ btrfs filesystem usage -b $dev ($nd devices)" >>"$LOG"
 				printf '%s\n' "$out" >>"$LOG"
-				b=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) bytes.*/\1/p' | head -n 1)
+				b=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*Used:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+				[ -n "$b" ] && b=$((b + 1073741824))
 				if [ "$nd" != 1 ]; then
 					echo "  ($dev, btrfs over ${nd:-several} disks: not made smaller here)"
 				elif [ -n "$b" ]; then

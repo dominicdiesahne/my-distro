@@ -458,7 +458,7 @@ BR2_PACKAGE_EFIBOOTMGR=y
 # partition (resize2fs; NTFS: ntfsresize from ntfs-3g's ntfsprogs)
 BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
 
-# 1.6.0: ... and a btrfs partition (btrfs filesystem resize, min-dev-size)
+# 1.6.0: ... and a btrfs partition (btrfs filesystem usage, filesystem resize)
 BR2_PACKAGE_BTRFS_PROGS=y
 
 # Screen reader (my-reader, panel/my-reader.c): speaks what has the focus
