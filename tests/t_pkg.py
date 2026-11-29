@@ -3,7 +3,9 @@ packages from out/packages through a local web server (my-pkg), and tries
 them: tcc compiles and runs hello.c, node, docker run hello-world (QEMU's
 user network reaches the internet), Intel's iHD video driver is where libva
 looks, rootless podman as a normal user (1.0.0), Samba sharing to itself,
-ClamAV finds a test file.
+ClamAV finds a test file. 1.7.0: the Chromium update (the real one if the
+list has one, after make chromium-update; fake ones for a damaged download,
+one that doesn't start, a killed install, removing it).
 
     python3 tests/t_pkg.py PKGDIR [BUILD]
 
@@ -41,6 +43,58 @@ subprocess.run(['openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', '/tmp/pkg-tes
                 '-in', PKGS + '/my-pkg-index.json', '-out', SERVE + '/my-pkg-index.json.sig'], check=True)
 server = subprocess.Popen(['python3', '-m', 'http.server', '8000', '--directory', SERVE],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+# 1.7.0: the Chromium update. The list of make packages has one only after
+# make chromium-update (when Debian has a newer Chromium): then it is tried
+# for real. Fake ones (a script that says "Chromium 999...") check the rest:
+# a damaged download, a Chromium that doesn't start, a killed install. The
+# test changes the served list and signs it again with the test key.
+import json, hashlib, io, re, tarfile
+ORIG_INDEX = json.load(open(PKGS + '/my-pkg-index.json'))
+REAL_CHROMIUM = next((p for p in ORIG_INDEX['packages'] if p.get('kind') == 'chromium'), None)
+
+
+def serve_index(extra=()):
+    """The release's list, its Chromium update replaced by EXTRA, signed"""
+    idx = dict(ORIG_INDEX)
+    idx['packages'] = [p for p in ORIG_INDEX['packages'] if not extra or p['name'] != 'chromium'] + list(extra)
+    path = SERVE + '/my-pkg-index.json'
+    if os.path.lexists(path):
+        os.remove(path)                          # (a link to PKGS: never write through it)
+    with open(path, 'w') as f:
+        json.dump(idx, f, indent=1)
+    subprocess.run(['openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', '/tmp/pkg-test-priv.pem',
+                    '-in', path, '-out', path + '.sig'], check=True)
+
+
+def fake_chromium(version, works=True, damaged=False):
+    """A Chromium update package as make-packages.py makes it, with a script
+    for chromium.bin; damaged: the file served is not the one in the list"""
+    safe = re.sub(r'[^A-Za-z0-9._-]', '_', version)[:40]
+    top = 'usr/lib/chromium-update/' + safe
+    script = ('#!/bin/sh\necho "Chromium %s test build"\n' % version.split('-')[0] if works else
+              '#!/bin/sh\necho "error while loading shared libraries: libfoo.so.1" >&2\nexit 127\n').encode()
+    fname = 'pkg-chromium-%s.tar.xz' % safe
+    path = SERVE + '/' + fname
+    with tarfile.open(path, 'w:xz') as t:
+        for name, data, mode in ((top, None, 0o755), (top + '/chromium.bin', script, 0o755),
+                                 (top + '/my-version', (version + '\n').encode(), 0o644)):
+            ti = tarfile.TarInfo(name)
+            ti.mode, ti.mtime = mode, int(time.time())
+            if data is None:
+                ti.type = tarfile.DIRTYPE
+                t.addfile(ti)
+            else:
+                ti.size = len(data)
+                t.addfile(ti, io.BytesIO(data))
+    entry = {'name': 'chromium', 'kind': 'chromium', 'version': version, 'title': 'Chromium update',
+             'category': 'Internet', 'description': 'test', 'size': os.path.getsize(path),
+             'installed_size': len(script), 'dependencies': [], 'file': fname, 'menu': [],
+             'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest()}
+    if damaged:
+        with open(path, 'ab') as f:
+            f.write(b'changed on the way')
+    return entry
 vm = VM('pkg', ['-m', '4096', '-smp', '4', '-kernel', O + '/bzImage', '-initrd', O + '/rootfs.cpio.gz',
                 '-append', 'rdinit=/sbin/my-init initramfs_options=size=90% console=tty1 console=ttyS0,115200',
                 '-vga', 'std', '-nic', 'user,model=e1000'])
@@ -53,6 +107,84 @@ try:
     vm.run("python3 -c \"import urllib.request as u; open('/etc/my-distro/update-key.pem','wb')"
            ".write(u.urlopen('http://10.0.2.2:8000/test-key.pem').read())\"", 60)
     check('package list', 'my-pkg list | head -50', 'tinycc')
+
+    # 1.7.0: the Chromium update (in RAM here: the live system)
+    def as_user(cmd):
+        return "su dominic -c '%s'" % cmd
+    base = re.search(r'^(\d+\.\S+)\s*$', VM.body(vm.run('cat /usr/lib/chromium/my-version', 30)), re.M).group(1)
+    base_up = base.split('-')[0]
+    print('the image\'s Chromium: %s' % base, flush=True)
+    check('the image\'s Chromium is chromium.bin behind the starter',
+          'head -2 /usr/lib/chromium/chromium; ls /usr/lib/chromium/chromium.bin', '/usr/lib/chromium/chromium.bin')
+    check('no Chromium update yet: the image\'s runs', as_user('chromium --version'), 'Chromium ' + base_up)
+    if REAL_CHROMIUM:
+        new_up = REAL_CHROMIUM['version'].split('-')[0]
+        check('my-pkg chromium: update available', 'my-pkg chromium --refresh; echo RC=$?', 'RC=10')
+        check('... in the Software app\'s list', 'my-pkg list --porcelain | grep "^@chromium"',
+              '@chromium_update=' + REAL_CHROMIUM['version'])
+        check('install the Chromium update', 'my-pkg install chromium 2>&1 | tail -3', 'is ready', timeout=1200)
+        check('chromium --version shows the new version', as_user('chromium --version'), 'Chromium ' + new_up)
+        check('"current" leads to it, made for this system',
+              'readlink /usr/lib/chromium-update/current; cat /usr/lib/chromium-update/current/my-system '
+              '/etc/my-distro/version', re.sub(r'[^A-Za-z0-9._-]', '_', REAL_CHROMIUM['version'])[:40])
+        check('the new Chromium shows a page and runs its JavaScript (headless)',
+              as_user('chromium --headless --disable-gpu --dump-dom "data:text/html,<p id=p></p><script>'
+                      'document.getElementById(\\"p\\").textContent=\\"NEW\\"+\\"-CHROMIUM-JS\\"</script>" '
+                      '2>/tmp/chr-new.log | grep -o NEW-CHROMIUM-JS'), 'NEW-CHROMIUM-JS', 600)
+        check('... in my-sandbox too', as_user('my-sandbox chromium --headless --disable-gpu --dump-dom '
+                                               'data:text/html,SANDBOXED-NEW 2>/dev/null | grep -o SANDBOXED-NEW'),
+              'SANDBOXED-NEW', 600)
+        vm.run(as_user('(chromium --headless --disable-gpu --remote-debugging-port=9223 about:blank '
+                       '>/dev/null 2>&1 &)'), 30)
+        time.sleep(20)
+        check('the running browser is the update, under the starter\'s name (screen reader checks still match)',
+              'P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+              '"/usr/lib/chromium/chromium --"*) P="$P ${d#/proc/}";; esac; done; p=${P# }; p=${p%% *}; '
+              'echo P=$p; readlink /proc/$p/exe', '/usr/lib/chromium-update/')
+        vm.run('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+               '*remote-debugging-port=9223*) P="$P ${d#/proc/}";; esac; done; [ -n "$P" ] && kill $P; true', 30)
+        check('the guard and the screen reader starter are as before',
+              'head -3 /usr/bin/chromium; grep -c "force-renderer-accessibility\\|/usr/lib/chromium/chromium" '
+              '/usr/bin/.chromium.real', 'exec /usr/bin/my-run /usr/bin/chromium')
+        check('remove the Chromium update: the image\'s again',
+              'my-pkg remove chromium 2>&1 | tail -2; ' + as_user('chromium --version') +
+              '; ls /usr/lib/chromium-update 2>&1', 'Chromium ' + base_up)
+    else:
+        print('SKIP the real Chromium update (none in the package list: make chromium-update)', flush=True)
+    # A damaged download: refused, nothing changes
+    serve_index([fake_chromium('999.0.0.1-1~test1', damaged=True)])
+    check('a damaged Chromium update is refused', 'my-pkg install chromium 2>&1 | tail -2', 'damaged')
+    check('... the image\'s Chromium still runs, nothing left',
+          as_user('chromium --version') + '; ls -A /usr/lib/chromium-update 2>&1 | wc -l', 'Chromium ' + base_up)
+    # One that doesn't start here (a library missing): refused
+    serve_index([fake_chromium('999.0.0.2-1~test1', works=False)])
+    check('a Chromium update that does not start is refused', 'my-pkg install chromium 2>&1 | tail -2',
+          'does not start')
+    check('... the image\'s Chromium still runs', as_user('chromium --version'), 'Chromium ' + base_up)
+    # A good one
+    serve_index([fake_chromium('999.0.0.3-1~test1')])
+    check('the Software app is told', 'my-pkg list --porcelain | grep "^@chromium"', '@chromium_update=999.0.0.3')
+    check('a Chromium update installs', 'my-pkg install chromium 2>&1 | tail -2', 'is ready')
+    check('... and runs', as_user('chromium --version'), 'Chromium 999.0.0.3')
+    check('... not offered any more', 'my-pkg chromium; echo RC=$?', 'RC=0')
+    check('... made for another system it is not used (after a system update)',
+          'cp /etc/my-distro/version /tmp/v; echo 9.9.9 > /etc/my-distro/version; ' + as_user('chromium --version') +
+          '; cp /tmp/v /etc/my-distro/version', 'Chromium ' + base_up)
+    # Killed while installing the next one: Chromium still starts (the one
+    # before or the new one, never half), and installing again works
+    serve_index([fake_chromium('999.0.0.4-1~test1')])
+    vm.run('my-pkg install chromium >/tmp/kill.log 2>&1 & p=$!; sleep 1; kill -9 $p; sleep 1', 60)
+    out = check('killed while installing: Chromium still starts', as_user('chromium --version'), 'Chromium 999.0.0.')
+    check('... installing again works', 'my-pkg install chromium 2>&1 | tail -2; ' + as_user('chromium --version'),
+          'Chromium 999.0.0.4')
+    check('... one Chromium before is kept, nothing half-done left',
+          'ls -A /usr/lib/chromium-update | tr "\\n" " "', '999.0.0.4-1_test1 current')
+    check('"Update all" leaves it (the newest)', 'my-pkg upgrade 2>&1 | tail -1', 'up to date')
+    check('remove: the image\'s Chromium again', 'my-pkg remove chromium 2>&1 | tail -1; ' + as_user('chromium --version') +
+          '; ls /usr/lib/chromium-update 2>&1', 'Chromium ' + base_up)
+    check('... nothing of it left',
+          'echo N=$(ls /usr/lib/chromium-update /var/lib/my-pkg/chromium.list 2>&1 | grep -c "No such")', 'N=2')
+    serve_index()                                # the release's list again
 
     # 10. a C compiler
     check('install tinycc', 'my-pkg install tinycc 2>&1 | tail -3', 'tinycc')
