@@ -158,6 +158,33 @@ try:
     print(results[-1], out[-300:], flush=True)
     check('... a wrong password: exit code 2',
           "echo nope | su dominic -c '/usr/lib/my-distro/list-shares 127.0.0.1 dominic'; echo RC=$?", 'RC=2')
+    # 1.7.0: smb://SERVER (no share name) opens Network share and lists the
+    # server's shared folders at once. my-share writes what it listed to the
+    # file MY_SHARE_DUMP names (a test hook): "rc=N", then the names.
+    # Samba here refuses guests (map to guest = never): rc=2, the window stays
+    # and waits for a user name and password; then a guest-readable share is
+    # added and the same address lists it.
+    if vm.run('pidof openbox || echo NOOPENBOX', 30).split('\n', 1)[-1].strip().startswith('NOOPENBOX'):
+        print('SKIP my-share smb://SERVER (no desktop session in this VM)', flush=True)
+    else:
+        def my_share(addr):
+            vm.run('rm -f /tmp/share-dump', 30)
+            vm.run("su dominic -c 'export DISPLAY=:0 MY_SHARE_DUMP=/tmp/share-dump; "
+                   "(my-share " + addr + " >/dev/null 2>&1 &)'; sleep 20", 60)
+            out = vm.run('cat /tmp/share-dump; pgrep -f "my-share smb" >/dev/null && echo WINDOW=OPEN', 30)
+            vm.run('killall my-share; true', 30)
+            return out
+        out = my_share('smb://127.0.0.1')
+        results.append(('my-share smb://SERVER lists as a guest first: refused (rc=2), window stays open',
+                        'rc=2' in out and 'WINDOW=OPEN' in out))
+        print(results[-1], out[-300:], flush=True)
+        vm.run("mkdir -p /srv/guest-share && chmod 755 /srv/guest-share && printf '\\n[GuestFolder]\\n\\tpath = /srv/guest-share\\n"
+               "\\tguest ok = yes\\n' >> /etc/samba/smb.conf && sed -i 's/^[[:space:]]*map to guest = never/\\tmap to guest = Bad User/' "
+               "/etc/samba/smb.conf && smbcontrol smbd reload-config; sleep 5", 60)
+        out = my_share('smb://127.0.0.1')
+        results.append(('my-share smb://SERVER shows the server\'s shared folders (GuestFolder)',
+                        'rc=0' in out and 'GuestFolder' in out and 'WINDOW=OPEN' in out))
+        print(results[-1], out[-300:], flush=True)
     check('printers in smb.conf', 'grep -A3 "\\[printers\\]" /etc/samba/smb.conf', 'printable')
     check('sharing off', '/usr/lib/my-distro/sharing off; nft list set inet my-firewall sharing_tcp', 'DONE')
     out = vm.run('nft list set inet my-firewall sharing_tcp; pidof smbd || echo NOSMBD', 30)
