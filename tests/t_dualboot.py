@@ -266,7 +266,7 @@ if SCEN == 'bios-ntfs':
 elif SCEN == 'uefi-ext4':
     check('... and the ext4 checks clean', 'e2fsck -f -n /dev/vda2 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
 elif SCEN == 'uefi-btrfs':
-    check('... and the btrfs checks clean', 'btrfs check --readonly /dev/vda2 2>&1 | tail -3', 'no error found')
+    check('... and the btrfs checks clean', 'btrfs check --readonly /dev/vda2 >/tmp/bc.log 2>&1; echo RC=$?; grep -o "no error found" /tmp/bc.log', 'RC=0')
 elif SCEN == 'bios-logical-crypt':
     boot, root = sorted(new, key=lambda p: int(p[8:]))
     check('... and the ext4 checks clean', 'e2fsck -f -n /dev/vda5 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
