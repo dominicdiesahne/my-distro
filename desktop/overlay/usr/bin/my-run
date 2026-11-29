@@ -10,9 +10,11 @@
 # run dialog, "Open with", desktop icons, xdg-open, a terminal. Started by
 # its full path (/usr/bin/PROGRAM), it still runs without them. Settings
 # runs it after each change, the session at every login. 1.5.0: the full
-# path too: my-guard put a guard there ("exec my-run /usr/bin/PROGRAM") and
-# the program next to it as .PROGRAM.real; my-run starts that one, with
-# /usr/bin/PROGRAM as its name.
+# path too: my-guard put a guard there ("exec my-run /usr/bin/PROGRAM").
+# 1.7.0: the program itself is in /usr/bin/.my-guard, which only
+# my-guard-exec may open. my-run hands a guard to it; it comes back as
+# "my-run --guarded FD ..." when the program needs a sandbox (FD: the
+# program, /proc/self/fd/FD; bubblewrap puts it at the guard's place).
 #
 # ~/.config/my-distro/permissions has one line per program:
 #     PROGRAM camera=yes|no microphone=yes|no home=full|read|downloads|none
@@ -59,23 +61,28 @@ if [ "$1" = --sync ]; then
 	exit 0
 fi
 
-# unguard PATH (1.5.0): the program behind my-guard's guard at PATH (prints
-# it; the guard itself stays argv[0]), else PATH
-unguard() {
-	if [ -f "$1" ] && [ ! -L "$1" ] && grep -qs '^# my-run guard' "$1"; then
-		_g="${1%/*}/.${1##*/}.real"
-		if [ ! -e "$_g" ]; then
-			echo "my-run: $_g is missing" >&2
-			exit 127                             # (else the guard would start itself)
-		fi
-		printf '%s\n' "$_g"
-	else
-		printf '%s\n' "$1"
-	fi
-}
+# is_guard PATH: is PATH one of my-guard's guards? (1.5.0) Its program is
+# started by my-guard-exec (1.7.0), which decides with your permissions file
+# whether it needs a sandbox.
+GUARD_EXEC=/usr/libexec/my-guard-exec
+is_guard() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qs '^# my-run guard' "$1"; }
 
-argv0=""
-if [ "$1" = --menu ]; then
+guarded=""   # --guarded: the guard's path
+sbox=""      # --sandbox[=OPTS]: from my-sandbox ("yes", "no-net", "home", "no-net,home")
+if [ "$1" = --guarded ]; then
+	# --guarded FD [--sandbox[=OPTS]] GUARD ARGS: only from my-guard-exec
+	case $2 in "" | *[!0-9]*) echo "my-run: --guarded is for my-guard-exec" >&2; exit 2 ;; esac
+	fdpath=/proc/self/fd/$2
+	shift 2
+	case $1 in
+	--sandbox) sbox=yes; shift ;;
+	--sandbox=*) sbox=${1#--sandbox=}; shift ;;
+	esac
+	guarded=$1
+	prog=$(basename "$1")
+	shift
+	[ -n "$MY_GUARD_CONF" ] && CONF=$MY_GUARD_CONF
+elif [ "$1" = --menu ]; then
 	cmd=$2
 	# the program: the command's first word ("chromium", "mpv ...")
 	first=${cmd%% *}
@@ -86,12 +93,8 @@ if [ "$1" = --menu ]; then
 	esac
 	case $r in
 	/*)
-		g=$(unguard "$r") || exit 127
-		if [ "$g" != "$r" ]; then
-			cmd="exec -a $r $g${cmd#"$first"}"
-		else
-			cmd="$r${cmd#"$first"}"
-		fi
+		is_guard "$r" && exec sh -c "exec $GUARD_EXEC $r${cmd#"$first"}"
+		cmd="$r${cmd#"$first"}"
 		;;
 	esac
 	set -- sh -c "$cmd"
@@ -105,9 +108,8 @@ else
 	case $r in
 	/*)
 		shift
-		g=$(unguard "$r") || exit 127
-		[ "$g" != "$r" ] && argv0=$r
-		set -- "$g" "$@"
+		is_guard "$r" && exec "$GUARD_EXEC" "$r" "$@"
+		set -- "$r" "$@"
 		;;
 	esac
 fi
@@ -118,14 +120,29 @@ camera=$(get camera) mic=$(get microphone) home=$(get home)
 [ -n "$camera" ] || camera=yes
 [ -n "$mic" ] || mic=yes
 [ -n "$home" ] || home=full
-if [ "$camera" = yes ] && [ "$mic" = yes ] && [ "$home" = full ] || ! command -v bwrap >/dev/null; then
-	if [ -n "$argv0" ]; then
-		exec -a "$argv0" "$@"
+net=--share-net
+if [ -n "$sbox" ]; then
+	# my-sandbox's limits on top: no camera, your Downloads only (unless
+	# --home), no network with --no-net
+	camera=no
+	case ,$sbox, in *,home,*) ;; *) [ "$home" = none ] || home=downloads ;; esac
+	case ,$sbox, in *,no-net,*) net=--unshare-net ;; esac
+	command -v bwrap >/dev/null || { echo "my-run: bubblewrap (bwrap) is missing" >&2; exit 1; }
+fi
+if [ -z "$sbox" ] && [ "$camera" = yes ] && [ "$mic" = yes ] && [ "$home" = full ] ||
+   ! command -v bwrap >/dev/null; then
+	if [ -n "$guarded" ]; then
+		exec -a "$guarded" "$fdpath" "$@"        # (the program behind the guard)
 	fi
 	exec "$@"
 fi
-a0=""
-[ -n "$argv0" ] && a0="--argv0 $argv0"
+# The program behind a guard goes to the guard's place in the sandbox: it
+# keeps its name and finds its files next to itself
+guard_args=""
+if [ -n "$guarded" ]; then
+	guard_args="--ro-bind $fdpath $guarded"
+	set -- "$guarded" "$@"
+fi
 
 box="$HOME/.local/share/my-sandbox/$prog"
 mkdir -p "$box" "$HOME/Downloads"
@@ -169,8 +186,8 @@ exec bwrap \
 	--tmpfs /tmp --ro-bind-try /tmp/.X11-unix /tmp/.X11-unix \
 	--tmpfs /run --dir "${XDG_RUNTIME_DIR:-/run/user}" $sound \
 	--tmpfs /media --tmpfs /mnt --tmpfs /home --tmpfs /root \
-	$home_args \
+	$home_args $guard_args \
 	--unshare-user-try --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
-	--share-net --die-with-parent \
-	--setenv HOME "$HOME" --chdir "$HOME" $a0 \
+	$net --die-with-parent \
+	--setenv HOME "$HOME" --chdir "$HOME" \
 	"$@"

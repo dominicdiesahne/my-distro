@@ -4,28 +4,101 @@
 #
 # For each program of the Start menu (/etc/my-panel/menu, and the Software
 # app's /var/lib/my-pkg/menu; the same list Settings shows: not my-distro's
-# own tools, terminals, the file manager, the window manager) it renames the
-# program to .NAME.real in the same folder and puts a guard in its place:
-#     /usr/bin/mpv        "exec /usr/bin/my-run /usr/bin/mpv ..."
-#     /usr/bin/.mpv.real  the program
-# my-run finds the program next to the guard and starts it with
+# own tools, terminals, the file manager, the window manager) it moves the
+# program into the folder .my-guard next to it and puts a guard in its place:
+#     /usr/bin/mpv            "exec /usr/bin/my-run /usr/bin/mpv ..."
+#     /usr/bin/.my-guard/mpv  the program
+# my-run hands the guard to my-guard-exec, which starts the program with
 # /usr/bin/mpv as its name (argv[0]), in a sandbox if your permissions say
-# so, else as it is. Same folder: a program that finds its files next to
-# itself or in ../share still finds them. Programs with set-user-ID are
-# left alone.
+# so (my-run --guarded), else as it is. Programs with set-user-ID are left
+# alone.
 #
-# It runs when the image is built (post-build.sh, with ROOT) and after the
-# Software app installs, updates or removes something (my-pkg); an update
-# puts the new program over its guard, my-guard guards it again. A program
-# gone from the menus gets its old place back; a guard whose program was
-# removed goes too.
+# 1.7.0: the program can't be started past its guard any more. .my-guard
+# belongs to root and the group my-guard, mode 0710: only that group may go
+# into it, and only my-guard-exec (setgid my-guard, 2755) runs with it; it
+# gives the group up before it starts the program. The program is 0711:
+# anyone may start it (my-guard-exec hands it over as an open file, not a
+# path), nobody but root may read it, so nobody can copy it either. A script
+# stays 0755 (its interpreter has to read it). A program that is a link
+# becomes a link with its full target (a relative one would point elsewhere
+# from .my-guard), and that target can still be started directly.
+# Until 1.6.0 the program was next to its guard as .NAME.real: those move
+# into .my-guard (an update from such a version).
 #
-# Not a wall against you: /usr/bin/.mpv.real can still be started directly.
+# It runs when the image is built (post-build.sh, and again in
+# post-fakeroot.sh, where the owners can be set), after the Software app
+# installs, updates or removes something (my-pkg), and after every system
+# update and install (installed-fixups); an update puts the new program over
+# its guard, my-guard guards it again. A program gone from the menus gets its
+# old place back; a guard whose program was removed goes too.
 R=${1:-}
+[ "$R" = / ] && R=""
 MARK='# my-run guard'
+PRIV=.my-guard                                # the folder next to the guards
 LIST=$R/var/lib/my-guard/folders              # (the folders it guarded in, for the cleanup)
+EXEC=$R/usr/libexec/my-guard-exec
 
 guarded() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qs "^$MARK" "$1"; }
+
+# The group my-guard: nobody is in it. On a running system it is made if it
+# is missing (installed-fixups adds the new version's system groups first),
+# and gets a number of its own if another group has the same one (a group
+# of an older version can have it: then its members could open .my-guard).
+gid=$(awk -F: '$1 == "my-guard" { print $3 }' "$R/etc/group" 2>/dev/null)
+if [ -z "$R" ] && [ "$(id -u)" = 0 ] &&
+   { [ -z "$gid" ] || [ "$(awk -F: -v g="$gid" '$3 == g' /etc/group | wc -l)" -gt 1 ]; }; then
+	gid=$(awk -F: '{ used[$3] = 1 } END { for (g = 999; g >= 100; g--) if (!(g in used)) { print g; exit } }' /etc/group)
+	if [ -n "$gid" ]; then
+		sed -i '/^my-guard:/d' /etc/group
+		echo "my-guard:x:$gid:" >>/etc/group
+		[ -f /etc/gshadow ] && sed -i '/^my-guard:/d' /etc/gshadow && echo "my-guard:!::" >>/etc/gshadow
+	fi
+fi
+
+# own PATH: the owners and modes of a .my-guard folder or of a program in
+# it (the owners only as root and once the group is there: in post-build.sh
+# chmod alone, post-fakeroot.sh sets them)
+own() {
+	if [ -d "$1" ] && [ ! -L "$1" ]; then
+		[ -n "$gid" ] && chown 0:"$gid" "$1" 2>/dev/null
+		chmod 710 "$1"
+	elif [ -f "$1" ] && [ ! -L "$1" ]; then
+		chown 0:0 "$1" 2>/dev/null
+		if [ "$(head -c 2 "$1" 2>/dev/null)" = "#!" ]; then
+			chmod 755 "$1"
+		else
+			chmod 711 "$1"
+		fi
+	fi
+}
+
+# rollback_keep FILE: an update from before 1.7.0 left the old .NAME.real;
+# "my-update rollback" (back to that version) needs it again: a hard link to
+# it goes where rollback takes the old files from
+rollback_keep() {
+	_k=/.my-update/previous$1
+	[ -z "$R" ] && [ -d /.my-update/previous ] || return 0
+	[ -e "$_k" ] || [ -L "$_k" ] && return 0
+	mkdir -p "${_k%/*}" && { ln "$1" "$_k" 2>/dev/null || cp -a "$1" "$_k"; }
+}
+
+# put FROM DIR NAME: moves the program FROM into DIR/.my-guard/NAME
+put() {
+	mkdir -p "$2/$PRIV" && own "$2/$PRIV" || return 1
+	if [ -L "$1" ]; then
+		_t=$(readlink "$1") || return 1
+		case $_t in /*) ;; *) _t=${1%/*}; _t=${_t#"$R"}/$(readlink "$1") ;; esac
+		ln -sfn "$_t" "$2/$PRIV/$3" && rm -f "$1"
+	else
+		mv -f "$1" "$2/$PRIV/$3" && own "$2/$PRIV/$3"
+	fi
+}
+
+# back FROM TO: a program that isn't guarded any more back to its place
+back() {
+	mv -f "$1" "$2" || return 1
+	[ -L "$2" ] || chmod 755 "$2"
+}
 
 progs=$(awk -F'|' '$0 !~ /^#/ && NF >= 2 { split($2, w, " "); print w[1] }' \
 	"$R/etc/my-panel/menu" "$R/var/lib/my-pkg/menu" 2>/dev/null | sort -u)
@@ -33,7 +106,7 @@ progs=$(awk -F'|' '$0 !~ /^#/ && NF >= 2 { split($2, w, " "); print w[1] }' \
 want=""
 for p in $progs; do
 	n=${p##*/}
-	case $n in my-* | xterm | openbox | pcmanfm | sh | env | "") continue ;; esac
+	case $n in my-* | xterm | openbox | pcmanfm | sh | env | .* | "") continue ;; esac
 	case $p in
 	/*) path=$R$p ;;
 	*/*) continue ;;
@@ -52,38 +125,59 @@ for p in $progs; do
 	dir=$(cd "${path%/*}" 2>/dev/null && pwd -P) || continue
 	path=$dir/$n
 	want="$want $path"
-	guarded "$path" && continue                  # (done; without .real my-run says so)
+	old=$dir/.$n.real                            # (until 1.6.0)
+	if guarded "$path"; then
+		if [ -e "$old" ] || [ -L "$old" ]; then
+			rollback_keep "$old"
+			if [ -e "$dir/$PRIV/$n" ] || [ -L "$dir/$PRIV/$n" ]; then
+				rm -f "$old"                     # the update brought its program
+			else
+				put "$old" "$dir" "$n"           # (a Software app program)
+			fi
+		fi
+		own "$dir/$PRIV"
+		own "$dir/$PRIV/$n"                      # (missing: my-guard-exec says so)
+		continue
+	fi
 	[ -u "$path" ] || [ -g "$path" ] && continue
 	[ -f "$path" ] || continue                   # (also a link to a file)
-	mv -f "$path" "$dir/.$n.real" || continue    # (a link keeps its target: same folder)
+	put "$path" "$dir" "$n" || continue
 	printf '#!/bin/sh\n%s: %s starts with your permissions (Settings, Permissions), by its full path too\nexec /usr/bin/my-run %s "$@"\n' \
 		"$MARK" "$n" "${path#"$R"}" > "$path" && chmod 755 "$path" ||
-		mv -f "$dir/.$n.real" "$path"
+		back "$dir/$PRIV/$n" "$path"
 done
 
-# guards of programs no longer in a menu, and programs whose guard went
+# Guards of programs no longer in a menu, and programs whose guard went
 folders=$(for p in $want; do echo "${p%/*}"; done
 	for d in usr/bin bin usr/sbin sbin; do echo "$R/$d"; done
 	sed "s#^#$R#" "$LIST" 2>/dev/null)
 for d in $(printf '%s\n' "$folders" | sort -u); do
 	dir=$(cd "$d" 2>/dev/null && pwd -P) || continue
-	for real in "$dir"/.*.real; do
+	for real in "$dir"/.*.real "$dir/$PRIV"/*; do
 		[ -e "$real" ] || [ -L "$real" ] || continue
-		n=${real##*/.}
-		n=${n%.real}
+		case $real in
+		*/.*.real) n=${real##*/.}; n=${n%.real} ;;
+		*) n=${real##*/} ;;
+		esac
 		g=$dir/$n
 		case " $want " in
 		*" $g "*) continue ;;
 		esac
+		case $real in */.*.real) rollback_keep "$real" ;; esac
 		if guarded "$g"; then
-			mv -f "$real" "$g"                   # back to its place
-		elif [ ! -e "$g" ] && [ ! -L "$g" ]; then
-			rm -f "$real"                        # removed (its guard went with the package)
+			back "$real" "$g"                    # back to its place
 		else
-			rm -f "$real"                        # a new version is in its place, unguarded
-		fi
+			rm -f "$real"                        # removed (its guard went with the
+		fi                                       # package), or a new version is there
 	done
+	rmdir "$dir/$PRIV" 2>/dev/null
 done
 mkdir -p "${LIST%/*}" &&
 	for p in $want; do d=${p%/*}; echo "${d#"$R"}"; done | sort -u > "$LIST"
+
+# my-guard-exec runs with the group (the update package has it so; this is
+# for a group number of this system's own)
+if [ -n "$gid" ] && [ -f "$EXEC" ] && chown 0:"$gid" "$EXEC" 2>/dev/null; then
+	chmod 2755 "$EXEC"
+fi
 exit 0

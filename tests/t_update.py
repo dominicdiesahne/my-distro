@@ -5,6 +5,7 @@ initrd (xorriso -osirrox on -indev my-distro.iso -extract /boot/bzImage ...).
 
 1. installs 0.9.6 on an empty disk (its own installer, plain or encrypted)
 2. boots it with UEFI (OVMF, Secure Boot off), makes files that must survive
+   and guards the way 1.5.0/1.6.0 made them (.NAME.real, moved by the update)
 3. serves the 1.6.0 update package (out/my-distro-update.tar.xz) from the
    host on port 8000 like GitHub would (latest.json, .sha256, .sha256.sig),
    signed with a throw-away test key whose public half is put into the VM
@@ -136,6 +137,19 @@ try:
           'mkdir -p /mnt/e; mount /dev/vda2 /mnt/e; ls /mnt/e/EFI/BOOT/; umount /mnt/e', 'BOOTX64.EFI', absent='mmx64.efi')
     vm.run('mkdir -p /home/tester; echo mine > /home/tester/keepme.txt; echo mine > /root/keepme.txt; '
            'echo testbox > /etc/hostname; sync', 30)
+    # 1.7.0: guards as systems from 1.5.0 and 1.6.0 have them (0.9.6 had none,
+    # so they are made here): the program next to its guard as .NAME.real.
+    # mpv is in the new image too (the update brings its program into
+    # /usr/bin/.my-guard); gtest stands for a program from the Software app
+    # (a copy of nano, in my-pkg's menu file): installed-fixups moves it there.
+    check(vm, 'old system: guards the 1.6.0 way (.NAME.real)',
+          'G() { printf "#!/bin/sh\\n# my-run guard: %s starts with your permissions\\n'
+          'exec /usr/bin/my-run /usr/bin/%s \\"\\$@\\"\\n" $1 $1 > /usr/bin/$1; chmod 755 /usr/bin/$1; }; '
+          'cp $(readlink -f /usr/bin/nano) /usr/bin/.gtest.real && G gtest; '
+          '[ -f /usr/bin/mpv ] && mv /usr/bin/mpv /usr/bin/.mpv.real && G mpv; '
+          'mkdir -p /var/lib/my-pkg; echo "Guard test|gtest --version|text-x-generic" >> /var/lib/my-pkg/menu; '
+          'adduser -D gtuser; ls /usr/bin/.gtest.real; tail -1 /usr/bin/gtest; sync',
+          'exec /usr/bin/my-run /usr/bin/gtest "$@"', 60)
     if mode == 'crypt':
         oldhash = check(vm, 'old ESP kernel hash',
                         'mount /dev/vda2 /mnt/e; sha256sum /mnt/e/my-distro/bzImage; umount /mnt/e', ' ')
@@ -176,6 +190,27 @@ try:
               'dbus-run-session -- sh -c "pipewire >/dev/null 2>&1 & wireplumber >/dev/null 2>&1 & sleep 15; wpctl status | head -12"',
               'Audio', 120)
         if tag == 'uefi':
+            # 1.7.0: the guarded programs moved into .my-guard (installed-fixups ->
+            # my-guard), the old .NAME.real kept for "my-update rollback"
+            check(vm, 'guards: no .NAME.real left',
+                  'ls /usr/bin/.gtest.real /usr/bin/.mpv.real 2>&1 | grep -c "No such file"', '2')
+            check(vm, 'guards: the group my-guard, .my-guard is root:my-guard 0710',
+                  'grep ^my-guard: /etc/group; ls -ld /usr/bin/.my-guard | awk \'{ print $1, $3, $4 }\'',
+                  'drwx--x--- root my-guard')
+            check(vm, 'guards: my-guard-exec is setgid my-guard',
+                  'ls -l /usr/libexec/my-guard-exec | awk \'{ print $1, $3, $4 }\'', '-rwxr-sr-x root my-guard')
+            check(vm, 'guards: the Software app program moved there (0711), the guard stays',
+                  'ls -l /usr/bin/.my-guard/gtest | awk \'{ print $1, $3 }\'; tail -1 /usr/bin/gtest',
+                  '-rwx--x--x root')
+            check(vm, 'guards: it starts through its guard, by name and by full path',
+                  'su gtuser -c "gtest --version; /usr/bin/gtest --version" | grep -c "GNU nano"', '2')
+            check(vm, 'guards: started directly, Permission denied',
+                  'su gtuser -c "/usr/bin/.my-guard/gtest --version; cat /usr/bin/.my-guard/gtest >/dev/null" 2>&1 | '
+                  'grep -c "Permission denied"', '2')
+            check(vm, 'guards: mpv runs the new version\'s program, through its guard',
+                  'su gtuser -c "/usr/bin/mpv --version" | head -1; ls -l /usr/bin/.my-guard/mpv', '-rwx--x--x')
+            check(vm, 'guards: the old .NAME.real kept for rollback',
+                  'ls /.my-update/previous/usr/bin/.gtest.real', '.gtest.real', absent='No such file')
             check(vm, 'my-secureboot status (before prepare)', 'my-secureboot status', 'installation = grub')
             # --- 5. my-secureboot prepare on the updated system ---------------------------
             vm.send('my-secureboot prepare\n')

@@ -4,7 +4,8 @@
 # login/my-admin.c (opens "Users and system" as root), login/my-lock.c (screen
 # lock) with login/my-checkpass.c, login/my-lidd.c (laptop lid) and
 # login/my-vpnctl.c (the VPN window's root part), login/my-wificert.c (the Wi-Fi
-# window's: certificate files)
+# window's: certificate files) and, since 1.7.0, login/my-guard-exec.c (starts
+# the programs behind my-guard's guards)
 #
 ################################################################################
 
@@ -29,6 +30,7 @@ define MY_LOGIN_BUILD_CMDS
 	$(MY_LOGIN_CC) -o $(@D)/my-lidd $(@D)/my-lidd.c
 	$(MY_LOGIN_CC) -o $(@D)/my-vpnctl $(@D)/my-vpnctl.c
 	$(MY_LOGIN_CC) -o $(@D)/my-wificert $(@D)/my-wificert.c
+	$(MY_LOGIN_CC) -o $(@D)/my-guard-exec $(@D)/my-guard-exec.c
 endef
 
 define MY_LOGIN_INSTALL_TARGET_CMDS
@@ -40,13 +42,15 @@ define MY_LOGIN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-lidd $(TARGET_DIR)/usr/sbin/my-lidd
 	$(INSTALL) -D -m 0755 $(@D)/my-vpnctl $(TARGET_DIR)/usr/bin/my-vpnctl
 	$(INSTALL) -D -m 0755 $(@D)/my-wificert $(TARGET_DIR)/usr/bin/my-wificert
+	$(INSTALL) -D -m 0755 $(@D)/my-guard-exec $(TARGET_DIR)/usr/libexec/my-guard-exec
 endef
 
 # setuid root, so normal users can reboot (see my-power.c), open "Users and
 # system" with the root password (see my-admin.c), unlock the screen with
 # their own password (see my-checkpass.c) and connect a VPN (my-vpnctl.c,
 # members of netdev only) and save the certificate files of a Wi-Fi network
-# (my-wificert.c, the same)
+# (my-wificert.c, the same). my-guard-exec is setgid my-guard (2755), set by
+# usr/sbin/my-guard in post-fakeroot.sh: the group only exists from mkusers on.
 define MY_LOGIN_PERMISSIONS
 	/usr/bin/my-power f 4755 0 0 - - - - -
 	/usr/bin/my-admin f 4755 0 0 - - - - -

@@ -22,7 +22,8 @@ install -m 755 "$T/usr/lib/my-distro/xterm-wrapper" "$T/usr/bin/xterm"
 
 # 1.5.0: the Start menu's programs get a guard at their path, so their
 # permissions apply when they are started by full path too (usr/sbin/my-guard;
-# a rebuilt package's new program is guarded again)
+# a rebuilt package's new program is guarded again). 1.7.0: the programs go
+# into .my-guard folders; their owners are set in post-fakeroot.sh.
 sh "$T/usr/sbin/my-guard" "$T"
 
 # Crontabs: only root may look into the folder (crontab -e works through
