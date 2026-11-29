@@ -1185,6 +1185,27 @@ static int was_enabled = -1;
 #ifndef CHROMIUM_EXE                    /* (other paths: for trying it outside my-distro) */
 #define CHROMIUM_EXE   "/usr/lib/chromium/chromium"     /* the program */
 #endif
+/* 1.7.0: /usr/lib/chromium/chromium is a starter that runs chromium.bin,
+ * the image's (/usr/lib/chromium/) or a Chromium update's
+ * (/usr/lib/chromium-update/VERSION/); " (deleted)" follows after an update */
+static int is_chromium_exe(const char *link)
+{
+	static const char *dirs[] = { "/usr/lib/chromium/", "/usr/lib/chromium-update/" };
+	const char *b = strrchr(link, '/');
+	size_t n;
+
+	if (!b)
+		return 0;
+	b++;
+	n = strlen("chromium.bin");
+	if (strncmp(b, "chromium.bin", n) != 0 || (b[n] && b[n] != ' '))
+		return !strcmp(link, CHROMIUM_EXE);   /* (an older layout) */
+	for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++)
+		if (!strncmp(link, dirs[i], strlen(dirs[i])))
+			return 1;
+	return 0;
+}
+
 #ifndef CHROMIUM_START
 #define CHROMIUM_START "/usr/bin/chromium"              /* what starts it (guard, wrapper) */
 #endif
@@ -1307,9 +1328,8 @@ static gboolean restart_browsers(gpointer d)
 		if ((n = readlink(path, link, sizeof link - 1)) <= 0)
 			continue;
 		link[n] = '\0';
-		if (strncmp(link, CHROMIUM_EXE, strlen(CHROMIUM_EXE)) != 0 ||
-		    (link[strlen(CHROMIUM_EXE)] && link[strlen(CHROMIUM_EXE)] != ' '))
-			continue;                 /* (" (deleted)" after an update) */
+		if (!is_chromium_exe(link))
+			continue;
 		if (!(args = command_line(pid)))
 			continue;
 		/* the browser itself (not its helpers), on screen, not reading already */

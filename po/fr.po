@@ -2049,3 +2049,39 @@ msgstr "Impossible de lister les dossiers partagés : saisissez le nom du partag
 
 msgid "Asking the server for its shared folders..."
 msgstr "Demande des dossiers partagés au serveur…"
+
+msgid "This server wants a user name and password: type them below, then press Enter or click Connect."
+msgstr "Ce serveur demande un nom d’utilisateur et un mot de passe : saisissez-les ci-dessous, puis appuyez sur Entrée ou cliquez sur Se connecter."
+
+#, c-format
+msgid "Chromium update available: %s (now %s). It brings Debian's security fixes for the web browser."
+msgstr "Mise à jour de Chromium disponible : %s (actuellement %s). Elle apporte les correctifs de sécurité de Debian pour le navigateur web."
+
+msgid "Update Chromium"
+msgstr "Mettre à jour Chromium"
+
+msgid "Update Chromium?"
+msgstr "Mettre à jour Chromium ?"
+
+#, c-format
+msgid "Chromium %s is downloaded (%s) and used from its next start. The version that came with the system stays: removing the update goes back to it."
+msgstr "Chromium %s est téléchargé (%s) et utilisé dès son prochain démarrage. La version fournie avec le système reste : supprimer la mise à jour y revient."
+
+msgid "Remove the Chromium update?"
+msgstr "Supprimer la mise à jour de Chromium ?"
+
+#, c-format
+msgid "Chromium goes back to the version that came with the system (%s). Close Chromium and start it again afterwards."
+msgstr "Chromium revient à la version fournie avec le système (%s). Fermez Chromium puis relancez-le."
+
+msgid "Done. Close Chromium and start it again to use this version."
+msgstr "Terminé. Fermez Chromium et relancez-le pour utiliser cette version."
+
+msgid "Restarting the web browser for the screen reader"
+msgstr "Redémarrage du navigateur web pour le lecteur d’écran"
+
+msgid "Close the web browser and open it again, so that the screen reader can read it"
+msgstr "Fermez le navigateur web et rouvrez-le pour que le lecteur d’écran puisse le lire"
+
+msgid "Nothing to read"
+msgstr "Rien à lire"

@@ -2198,3 +2198,39 @@ msgstr ""
 
 msgid "Asking the server for its shared folders..."
 msgstr ""
+
+msgid "This server wants a user name and password: type them below, then press Enter or click Connect."
+msgstr ""
+
+#, c-format
+msgid "Chromium update available: %s (now %s). It brings Debian's security fixes for the web browser."
+msgstr ""
+
+msgid "Update Chromium"
+msgstr ""
+
+msgid "Update Chromium?"
+msgstr ""
+
+#, c-format
+msgid "Chromium %s is downloaded (%s) and used from its next start. The version that came with the system stays: removing the update goes back to it."
+msgstr ""
+
+msgid "Remove the Chromium update?"
+msgstr ""
+
+#, c-format
+msgid "Chromium goes back to the version that came with the system (%s). Close Chromium and start it again afterwards."
+msgstr ""
+
+msgid "Done. Close Chromium and start it again to use this version."
+msgstr ""
+
+msgid "Restarting the web browser for the screen reader"
+msgstr ""
+
+msgid "Close the web browser and open it again, so that the screen reader can read it"
+msgstr ""
+
+msgid "Nothing to read"
+msgstr ""

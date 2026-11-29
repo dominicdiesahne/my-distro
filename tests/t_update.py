@@ -1,4 +1,4 @@
-"""Update test, my-distro 0.9.6 -> 1.6.0: python3 t_update.py plain|crypt ISO096DIR [BUILD]
+"""Update test, my-distro 0.9.6 -> 1.7.0: python3 t_update.py plain|crypt ISO096DIR [BUILD]
 
 ISO096DIR holds what was taken out of the released 0.9.6 ISO: bzImage and
 initrd (xorriso -osirrox on -indev my-distro.iso -extract /boot/bzImage ...).
@@ -6,7 +6,7 @@ initrd (xorriso -osirrox on -indev my-distro.iso -extract /boot/bzImage ...).
 1. installs 0.9.6 on an empty disk (its own installer, plain or encrypted)
 2. boots it with UEFI (OVMF, Secure Boot off), makes files that must survive
    and guards the way 1.5.0/1.6.0 made them (.NAME.real, moved by the update)
-3. serves the 1.6.0 update package (out/my-distro-update.tar.xz) from the
+3. serves the 1.7.0 update package (out/my-distro-update.tar.xz) from the
    host on port 8000 like GitHub would (latest.json, .sha256, .sha256.sig),
    signed with a throw-away test key whose public half is put into the VM
    (the real update key is never touched), and runs my-update install there
@@ -73,7 +73,7 @@ subprocess.run(['openssl', 'pkey', '-in', '/tmp/update-test-priv.pem', '-pubout'
 subprocess.run(['openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', '/tmp/update-test-priv.pem',
                 '-in', SERVE + '/my-distro-update.tar.xz.sha256', '-out', SERVE + '/my-distro-update.tar.xz.sha256.sig'], check=True)
 base = 'http://10.0.2.2:8000/'
-json.dump({'tag_name': 'v1.6.0', 'name': 'my-distro 1.6.0 (test)', 'body': 'test',
+json.dump({'tag_name': 'v1.7.0', 'name': 'my-distro 1.7.0 (test)', 'body': 'test',
            'assets': [{'name': n, 'browser_download_url': base + n} for n in
                       ('my-distro-update.tar.xz', 'my-distro-update.tar.xz.sha256', 'my-distro-update.tar.xz.sha256.sig')]},
           open(SERVE + '/latest.json', 'w'))
@@ -158,9 +158,9 @@ try:
            ".write(u.urlopen('http://10.0.2.2:8000/test-key.pem').read())\"", 120)
     vm.run("sed -i 's|^url *=.*|url = http://10.0.2.2:8000/latest.json|' /etc/my-distro/update.conf; "
            "grep '^url' /etc/my-distro/update.conf", 30)
-    check(vm, 'my-update sees 1.6.0', 'my-update check', '1.6.0', 300)
+    check(vm, 'my-update sees 1.7.0', 'my-update check', '1.6.0', 300)
     out = check(vm, 'my-update install', 'my-update install 2>&1 | tail -12', 'is installed', 5400)
-    check(vm, 'version is 1.6.0 right after the update', 'cat /etc/my-distro/version', '1.6.0')
+    check(vm, 'version is 1.7.0 right after the update', 'cat /etc/my-distro/version', '1.7.0')
     poweroff(vm)
 
     # --- 4. the updated system, UEFI then BIOS -------------------------------------------
