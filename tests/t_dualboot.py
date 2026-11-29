@@ -224,6 +224,10 @@ if SCEN == 'bios-logical-crypt':
     results.append(('... and the other Linux (its own GRUB menu)', 'Boot menu: Other Linux 12' in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
+if 'Done. my-distro is installed' not in out:
+    # (where it went wrong: the log's first error, mounts, the kernel's messages)
+    print(vm.run(r'grep -n -m1 -B15 -A3 "No such\|rror\|failed" /tmp/my-install.log; '
+                 'grep target /proc/mounts; ls -la /mnt; free -m; dmesg | tail -25', 60), flush=True)
 after = check('the partitions after', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
               '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT, FILES), 'SUMS', 1200)
 sums2 = re.findall(r'\b[0-9a-f]{16}\b', after.split('SUMS')[-1])
