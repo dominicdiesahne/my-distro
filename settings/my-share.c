@@ -14,6 +14,10 @@
  * NAS by mDNS, Windows PCs by WS-Discovery: /usr/lib/my-distro/find-servers);
  * a click puts the server's address in, the share's name goes after it.
  *
+ * 1.6.0: and lists the server's shared folders (/usr/lib/my-distro/
+ * list-shares, as a guest or with the user name and password typed below);
+ * a click on one puts its whole address in.
+ *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
  * it with mount.cifs at /media/SERVER-SHARE, so that only you can open it;
@@ -205,8 +209,107 @@ static void on_connect(GtkButton *b, gpointer d)
 
 /* 1.4.0: the servers of the network (/usr/lib/my-distro/find-servers: mDNS
  * and WS-Discovery), as a list; one click puts smb://ADDRESS/ into the
- * address field, and the share's name is typed after it. */
-static GtkWidget *servers, *servers_note;
+ * address field, and the share's name is typed after it. 1.6.0: the click
+ * also asks the server for its shared folders (list-shares), listed below
+ * the servers; a click on one puts smb://ADDRESS/SHARE in. */
+static GtkWidget *servers, *servers_note, *shares, *shares_caption, *shares_scroll;
+static char *shares_server;
+
+static void clear_list(GtkWidget *list)
+{
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
+
+	for (GList *i = rows; i; i = i->next)
+		gtk_widget_destroy(GTK_WIDGET(i->data));
+	g_list_free(rows);
+}
+
+static void add_row(GtkWidget *list, const char *text, const char *key, const char *value)
+{
+	GtkWidget *label = gtk_label_new(text), *r = gtk_list_box_row_new();
+
+	gtk_label_set_xalign(GTK_LABEL(label), 0);
+	gtk_widget_set_margin_start(label, 6);
+	gtk_widget_set_margin_top(label, 3);
+	gtk_widget_set_margin_bottom(label, 3);
+	gtk_container_add(GTK_CONTAINER(r), label);
+	g_object_set_data_full(G_OBJECT(r), key, g_strdup(value), g_free);
+	gtk_list_box_insert(GTK_LIST_BOX(list), r, -1);
+	gtk_widget_show_all(r);
+}
+
+static void on_share(GtkListBox *l, GtkListBoxRow *r, gpointer d)
+{
+	const char *s = r ? g_object_get_data(G_OBJECT(r), "share") : NULL;
+	char *url;
+
+	(void)l;
+	(void)d;
+	if (!s || !shares_server)
+		return;
+	url = g_strdup_printf("smb://%s/%s", shares_server, s);
+	gtk_entry_set_text(GTK_ENTRY(addr), url);
+	g_free(url);
+	gtk_widget_grab_focus(connect_btn);
+}
+
+static void on_listed(GObject *src, GAsyncResult *res, gpointer d)
+{
+	char *out = NULL, **lines;
+	int n = 0, rc = 1;
+
+	(void)d;
+	if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, NULL) &&
+	    g_subprocess_get_if_exited(G_SUBPROCESS(src)))
+		rc = g_subprocess_get_exit_status(G_SUBPROCESS(src));
+	clear_list(shares);
+	lines = g_strsplit(out ? out : "", "\n", -1);
+	for (int i = 0; rc == 0 && lines[i]; i++)
+		if (lines[i][0]) {
+			add_row(shares, lines[i], "share", lines[i]);
+			n++;
+		}
+	g_strfreev(lines);
+	g_free(out);
+	gtk_widget_set_visible(shares_scroll, n > 0);
+	if (n) {
+		char *c = g_strdup_printf(_("Shared folders on %s"), shares_server);
+
+		gtk_label_set_text(GTK_LABEL(shares_caption), c);
+		g_free(c);
+	} else if (rc == 2) {
+		gtk_label_set_text(GTK_LABEL(shares_caption),
+			_("This server wants a user name and password: type them below, then click "
+			  "the server again."));
+	} else {
+		gtk_label_set_text(GTK_LABEL(shares_caption),
+			_("No shared folders could be listed: type the share's name after the address."));
+	}
+	g_object_unref(src);
+}
+
+static void list_shares(const char *server)
+{
+	const char *name = gtk_entry_get_text(GTK_ENTRY(user));
+	const char *argv[] = { "/usr/lib/my-distro/list-shares", server, name[0] ? name : NULL, NULL };
+	char *pw = g_strdup_printf("%s\n", gtk_entry_get_text(GTK_ENTRY(pass)));
+	GSubprocess *p = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+	                                   G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+
+	g_free(shares_server);
+	shares_server = g_strdup(server);
+	clear_list(shares);
+	gtk_widget_set_visible(shares_scroll, FALSE);
+	gtk_widget_set_visible(shares_caption, TRUE);
+	gtk_label_set_text(GTK_LABEL(shares_caption), _("Asking the server for its shared folders..."));
+	if (p)                       /* (the reference goes in on_listed) */
+		g_subprocess_communicate_utf8_async(p, pw, NULL, on_listed, NULL);
+	else
+		gtk_label_set_text(GTK_LABEL(shares_caption),
+			_("No shared folders could be listed: type the share's name after the address."));
+	memset(pw, 0, strlen(pw));
+	g_free(pw);
+}
 
 static void on_server(GtkListBox *l, GtkListBoxRow *r, gpointer d)
 {
@@ -222,6 +325,7 @@ static void on_server(GtkListBox *l, GtkListBoxRow *r, gpointer d)
 	gtk_widget_grab_focus(addr);
 	gtk_editable_set_position(GTK_EDITABLE(addr), -1);
 	g_free(url);
+	list_shares(a);
 }
 
 static void on_found(GObject *src, GAsyncResult *res, gpointer d)
@@ -235,20 +339,10 @@ static void on_found(GObject *src, GAsyncResult *res, gpointer d)
 	lines = g_strsplit(out ? out : "", "\n", -1);
 	for (int i = 0; lines[i]; i++) {
 		char **f = g_strsplit(lines[i], "\t", 2), *text;
-		GtkWidget *label, *r;
 
 		if (f[0] && f[1] && f[0][0] && f[1][0]) {
 			text = strcmp(f[0], f[1]) ? g_strdup_printf("%s (%s)", f[0], f[1]) : g_strdup(f[1]);
-			label = gtk_label_new(text);
-			gtk_label_set_xalign(GTK_LABEL(label), 0);
-			gtk_widget_set_margin_start(label, 6);
-			gtk_widget_set_margin_top(label, 3);
-			gtk_widget_set_margin_bottom(label, 3);
-			r = gtk_list_box_row_new();
-			gtk_container_add(GTK_CONTAINER(r), label);
-			g_object_set_data_full(G_OBJECT(r), "address", g_strdup(f[1]), g_free);
-			gtk_list_box_insert(GTK_LIST_BOX(servers), r, -1);
-			gtk_widget_show_all(r);
+			add_row(servers, text, "address", f[1]);
 			g_free(text);
 			n++;
 		}
@@ -345,6 +439,19 @@ int main(int argc, char **argv)
 		gtk_label_set_xalign(GTK_LABEL(servers_note), 0);
 		gtk_label_set_line_wrap(GTK_LABEL(servers_note), TRUE);
 		gtk_box_pack_start(GTK_BOX(box), servers_note, FALSE, FALSE, 0);
+		shares_caption = gtk_label_new("");
+		gtk_label_set_xalign(GTK_LABEL(shares_caption), 0);
+		gtk_label_set_line_wrap(GTK_LABEL(shares_caption), TRUE);
+		gtk_box_pack_start(GTK_BOX(box), shares_caption, FALSE, FALSE, 0);
+		shares = gtk_list_box_new();
+		g_signal_connect(shares, "row-activated", G_CALLBACK(on_share), NULL);
+		shares_scroll = gtk_scrolled_window_new(NULL, NULL);
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(shares_scroll), GTK_POLICY_NEVER,
+		                               GTK_POLICY_AUTOMATIC);
+		gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(shares_scroll), GTK_SHADOW_IN);
+		gtk_widget_set_size_request(shares_scroll, -1, 110);
+		gtk_container_add(GTK_CONTAINER(shares_scroll), shares);
+		gtk_box_pack_start(GTK_BOX(box), shares_scroll, FALSE, FALSE, 0);
 		find_servers();
 	}
 
@@ -385,6 +492,10 @@ int main(int argc, char **argv)
 	gtk_box_pack_start(GTK_BOX(box), buttons, FALSE, FALSE, 0);
 
 	gtk_widget_show_all(win);
+	if (shares_scroll) {
+		gtk_widget_hide(shares_scroll);
+		gtk_widget_hide(shares_caption);
+	}
 	gtk_widget_grab_default(connect_btn);
 	gtk_main();
 	return 0;

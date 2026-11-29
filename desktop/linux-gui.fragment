@@ -207,6 +207,11 @@ CONFIG_JOLIET=y
 CONFIG_UDF_FS=y
 CONFIG_NLS_UTF8=y
 
+# 1.6.0: btrfs (Fedora, openSUSE): my-install makes another Linux's btrfs
+# smaller to install next to it, and its disks open in the file manager
+CONFIG_BTRFS_FS=y
+CONFIG_BTRFS_FS_POSIX_ACL=y
+
 # Firewall: netfilter with nftables (rules in /etc/nftables.conf, loaded by
 # /etc/init.d/S35firewall). conntrack remembers connections we started, so
 # their replies get in while everything else from outside is dropped.

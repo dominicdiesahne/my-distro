@@ -1,6 +1,6 @@
 #!/bin/sh
 # my-sandbox [--no-net] [--home] PROGRAM [ARGS]: runs a program in a sandbox
-# (bubblewrap), e.g. the web browser:  my-sandbox netsurf-gtk3
+# (bubblewrap), e.g. the web browser:  my-sandbox chromium
 #
 # Inside, the program sees:
 #   - the system's programs and settings, read-only (it can't change them)

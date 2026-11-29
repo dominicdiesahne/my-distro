@@ -32,8 +32,8 @@ BUILDROOT_VERSION := 2026.08.1
 BUILD ?= $(HOME)/my-distro-build
 JOBS  ?= $(shell nproc)
 # make desktop BUILD=...: make would hand BUILD down to every package's own
-# make (on their command line and in the environment), and NetSurf's build
-# has a variable of that name. Keep it here.
+# make (on their command line and in the environment), and some builds have
+# a variable of that name (NetSurf's did). Keep it here.
 MAKEOVERRIDES := $(filter-out BUILD=%,$(MAKEOVERRIDES))
 unexport BUILD
 
@@ -249,6 +249,18 @@ desktop: $(BR_DIR)/Makefile
 >      ! cmp -s <(grep -E "^BR2_PACKAGE_$${v}" $(BR_OUT)/.config) \
 >               <(grep -E "^BR2_PACKAGE_$${v}" $(BR_OUT)/.config.last); then \
 >     $(BR_MAKE) $$n-dirclean; fi; \
+> done
+> # Packages taken out of the image (1.6.0: NetSurf, Chromium came instead)
+> # leave their files in the root filesystem: remove what their file list
+> # names, then their build folder, so this happens once.
+> for n in netsurf; do \
+>   N=$$(echo $$n | tr a-z- A-Z_); \
+>   grep -q "^BR2_PACKAGE_$${N}=y" $(BR_OUT)/.config && continue; \
+>   for l in $(BR_OUT)/build/$$n-[0-9]*/.files-list.txt; do \
+>     [ -f "$$l" ] || continue; \
+>     cut -d, -f2- "$$l" | while read -r f; do rm -f "$(BR_OUT)/target/$$f"; done; \
+>     $(BR_MAKE) $$n-dirclean; \
+>   done; \
 > done
 > $(BR_MAKE)
 > cp desktop/linux-gui.fragment $(BR_OUT)/.linux-gui.fragment

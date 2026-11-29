@@ -53,7 +53,7 @@ vm.send('root\n'); vm.expect('Password: ', 60); vm.send('root\n')
 vm.expect(r'# ', 120)
 vm.send('stty cols 200; export PS1="# "\n'); vm.expect(r'# ', 30)
 
-check('version 1.5.0', 'cat /etc/my-distro/version', '1.5.0')
+check('version 1.6.0', 'cat /etc/my-distro/version', '1.6.0')
 for _ in range(120):
     if 'my-setup' in vm.run('ps | grep -v grep | grep my-setup || true', 30): break
     time.sleep(10)
@@ -485,7 +485,7 @@ check('permissions: without a line it runs normally',
 check('mpv: a guard at its path, the program next to it',
       'head -3 /usr/bin/mpv; ls -l /usr/bin/.mpv.real', 'exec /usr/bin/my-run /usr/bin/mpv')
 check('xcalc and the web browser are guarded too, xterm and my-* tools are not',
-      'echo G=$(grep -l "my-run guard" /usr/bin/xcalc /usr/bin/netsurf-gtk3 /usr/bin/xterm /usr/bin/my-settings 2>/dev/null | wc -l)',
+      'echo G=$(grep -l "my-run guard" /usr/bin/xcalc /usr/bin/chromium /usr/bin/xterm /usr/bin/my-settings 2>/dev/null | wc -l)',
       'G=2')
 MPV_NS = (procs('/usr/bin/mpv --idle') + 'p=${P# }; p=${p%% *}; echo P=$p; '
           'tr "\\0" " " < /proc/$p/cmdline; echo; '
@@ -597,6 +597,49 @@ time.sleep(15)
 vm.shot(SHOTS + '/08c-smb-mounted-already.png')
 check('a mounted share opens without asking', 'echo N=$(ps | grep -v grep | grep -c "my-share smb")', 'N=0')
 vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
+# 1.6.0: the web browser is Chromium (Debian 13's build, desktop/package/
+# my-chromium) instead of NetSurf. A page with JavaScript and two links.
+PAGE = base64.b64encode(b'<!doctype html><html><head><title>Test page</title></head><body>'
+                        b'<h1 id="h">CHROMIUM-RENDERED</h1><p><a href="#a">First link here</a> '
+                        b'<a href="#b">Second link here</a></p><script>document.getElementById("h")'
+                        b'.textContent += "-JS";</script></body></html>').decode()
+vm.run('echo %s | base64 -d > /tmp/page.html; chmod 644 /tmp/page.html' % PAGE, 30)
+check('Chromium is the web browser, guarded like the other Start menu programs',
+      'head -3 /usr/bin/chromium; ls /usr/bin/.chromium.real; grep chromium /etc/my-panel/menu',
+      'exec /usr/bin/my-run /usr/bin/chromium')
+check('... NetSurf is gone', 'ls /usr/bin/netsurf-gtk3 2>&1; echo N=$(grep -c netsurf /etc/my-panel/menu)', 'N=0')
+check('chromium --version', as_user('chromium --version'), 'Chromium 156')
+check('it shows a page and runs its JavaScript (headless)',
+      as_user('chromium --headless --disable-gpu --dump-dom file:///tmp/page.html 2>/tmp/chr-headless.log | '
+              'grep -o CHROMIUM-RENDERED-JS'), 'CHROMIUM-RENDERED-JS', 600)
+check('... with its own sandbox (user namespaces work here)',
+      'grep -q "No usable sandbox" /tmp/chr-headless.log || echo SAND""BOX-OK; tail -3 /tmp/chr-headless.log', 'SANDBOX-OK')
+check('"Web browser (sandbox)": Chromium inside my-sandbox, its own sandbox inside that',
+      as_user('my-sandbox chromium --headless --disable-gpu --dump-dom data:text/html,SANDBOXED-PAGE 2>/tmp/chr-sb.log | '
+              'grep -o SANDBOXED-PAGE; grep -c "No usable sandbox" /tmp/chr-sb.log'), 'SANDBOXED-PAGE', 600)
+# its window, with the screen reader on: Chromium then tells AT-SPI what is
+# on the page (the chromium wrapper adds --force-renderer-accessibility).
+# Which page it shows: asked through its debugging port (test only; that
+# needs a profile folder of its own)
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --stop; MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(10)
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/page.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+vm.shot(SHOTS + '/11-chromium.png')
+check('the browser window shows the page', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
+check('its pages run in a sandbox of their own (another user namespace)',
+      procs('--type=renderer') + 'p=${P# }; p=${p%% *}; echo P=$p; [ -n "$p" ] && '
+      '[ "$(readlink /proc/$p/ns/user)" != "$(readlink /proc/1/ns/user)" ] && echo OWN-USERNS', 'OWN-USERNS')
+check('with the screen reader on it was started with accessibility',
+      procs('/usr/lib/chromium/chromium --') + 'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | head -2',
+      '--force-renderer-accessibility')
+m = mark(); vm.keys('tab'); time.sleep(6)
+check('the reader says the link Tab goes to', said_since(m), 'First link here')
+m = mark(); vm.keys('tab'); time.sleep(6)
+check('... and the next one', said_since(m), 'Second link here')
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

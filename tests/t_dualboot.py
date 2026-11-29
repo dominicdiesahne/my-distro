@@ -1,4 +1,4 @@
-"""Install next to another system (1.4.0, 1.5.0).
+"""Install next to another system (1.4.0, 1.5.0, 1.6.0).
 python3 t_dualboot.py ISO [SHOTDIR] [SCENARIO]
 
 SCENARIO (default uefi-free):
@@ -16,6 +16,15 @@ SCENARIO (default uefi-free):
              Linux's EFI/otherlinux/shimx64.efi) and an ext4 partition (its
              /boot/grub/grub.cfg) over the rest. my-install makes the ext4
              one up to 9 GB smaller (resize2fs) and installs after it.
+  bios-logical-crypt  (1.6.0) BIOS, a 20 GB MBR disk: Windows' NTFS (primary,
+             active), an extended partition over the rest with another
+             Linux's ext4 in a logical partition. my-install makes the ext4
+             one smaller and installs encrypted after it: two new logical
+             partitions, a FAT boot partition (type ea) and the LUKS one; at
+             the start GRUB asks for nothing, the initramfs for the
+             passphrase. Its menu starts Windows and the other Linux.
+  uefi-btrfs (1.6.0) UEFI, like uefi-ext4 with btrfs (the system in a
+             subvolume "root", like Fedora): btrfs filesystem resize.
 
 Each: runs my-install on the serial line, checks that the other system's
 partitions stay where they were (made smaller only where asked) and its
@@ -32,11 +41,13 @@ from vm import VM
 ISO = os.path.abspath(sys.argv[1])
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else '/tmp/vm-dualboot'
 SCEN = sys.argv[3] if len(sys.argv) > 3 else 'uefi-free'
-assert SCEN in ('uefi-free', 'bios-ntfs', 'uefi-ext4'), SCEN
+assert SCEN in ('uefi-free', 'bios-ntfs', 'uefi-ext4', 'bios-logical-crypt', 'uefi-btrfs'), SCEN
 os.makedirs(SHOTS, exist_ok=True)
 DISK = '/tmp/vm-dualboot-disk.img'
 VARS = '/tmp/vm-dualboot-vars.fd'
 UEFI = SCEN.startswith('uefi')
+CRYPT = SCEN.endswith('-crypt')
+PASS = 'dual boot pass 1'
 results = []
 
 def check(name, cmd, want, timeout=300):
@@ -54,7 +65,7 @@ def summary():
 
 if os.path.exists(DISK):
     os.remove(DISK)
-subprocess.run(['truncate', '-s', '16G', DISK], check=True)
+subprocess.run(['truncate', '-s', '20G' if SCEN == 'bios-logical-crypt' else '16G', DISK], check=True)
 if UEFI:
     subprocess.run(['cp', '/usr/share/OVMF/OVMF_VARS_4M.fd', VARS], check=True)
     fw = ['-machine', 'q35', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
@@ -123,6 +134,35 @@ elif SCEN == 'bios-ntfs':
            'for i in 1 2 3 4 5 6; do for j in $(seq 24); do cat /tmp/blk; done > /mnt/w/fill$i.bin; done; '
            'rm /mnt/w/fill1.bin /mnt/w/fill2.bin /mnt/w/fill3.bin /mnt/w/fill4.bin; sync; umount /mnt/w', 1800)
     OTHER, FILES, FSMOUNT = '/dev/vda1', 'Users/anna/photo.jpg fill5.bin fill6.bin', 'mount -t ntfs3 -o ro /dev/vda1 /mnt/w'
+elif SCEN == 'bios-logical-crypt':
+    # an older PC: Windows (primary, active), an extended partition with
+    # another Linux in a logical partition over the rest of the disk
+    vm.run('sfdisk /dev/vda <<EOF\nlabel: dos\nstart=2048, size=2GiB, type=7, bootable\n'
+           'start=4196352, type=5\nstart=4198400, type=83\nEOF\n'
+           'sleep 3; mkntfs -Q -L Windows /dev/vda1; mkfs.ext4 -q -F -L otherlinux /dev/vda5', 300)
+    vm.run('mkdir -p /mnt/w; mount -t ntfs3 /dev/vda1 /mnt/w; echo bootmgr > /mnt/w/bootmgr; umount /mnt/w; '
+           'mount /dev/vda5 /mnt/w; mkdir -p /mnt/w/boot/grub /mnt/w/etc /mnt/w/home/anna; '
+           'echo "set timeout=3" > /mnt/w/boot/grub/grub.cfg; echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
+           'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; '
+           'for i in 1 2 3 4; do for j in $(seq 24); do cat /tmp/blk; done > /mnt/w/fill$i.bin; done; '
+           'rm /mnt/w/fill1.bin /mnt/w/fill2.bin; sync; umount /mnt/w', 1800)
+    OTHER, FILES, FSMOUNT = '/dev/vda5', 'home/anna/photo.jpg fill3.bin fill4.bin', 'mount -o ro /dev/vda5 /mnt/w'
+elif SCEN == 'uefi-btrfs':
+    # another Linux like Fedora: its EFI files, btrfs over the rest with the
+    # system in the subvolume "root"
+    vm.run('sfdisk /dev/vda <<EOF\nlabel: gpt\n'
+           'size=100MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n'
+           'type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="otherlinux"\nEOF\n'
+           'sleep 3; mkfs.fat -F 32 /dev/vda1; mkfs.btrfs -q -f -L otherlinux /dev/vda2', 300)
+    vm.run('mkdir -p /mnt/e /mnt/w; mount /dev/vda1 /mnt/e; mkdir -p /mnt/e/EFI/otherlinux; '
+           'head -c 900000 /dev/urandom > /mnt/e/EFI/otherlinux/shimx64.efi; umount /mnt/e; '
+           'mount /dev/vda2 /mnt/w; btrfs subvolume create /mnt/w/root; umount /mnt/w; '
+           'mount -o subvol=root /dev/vda2 /mnt/w; mkdir -p /mnt/w/boot/grub2 /mnt/w/etc /mnt/w/home/anna; '
+           'echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
+           'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; '
+           'for i in 1 2 3 4 5 6; do for j in $(seq 24); do cat /tmp/blk; done > /mnt/w/fill$i.bin; done; '
+           'rm /mnt/w/fill1.bin /mnt/w/fill2.bin /mnt/w/fill3.bin /mnt/w/fill4.bin; sync; umount /mnt/w', 1800)
+    OTHER, FILES, FSMOUNT = '/dev/vda2', 'home/anna/photo.jpg fill5.bin fill6.bin', 'mount -o ro,subvol=root /dev/vda2 /mnt/w'
 else:
     # another Linux, UEFI: its EFI files and an ext4 partition over the rest
     vm.run('sfdisk /dev/vda <<EOF\nlabel: gpt\n'
@@ -165,7 +205,13 @@ if SCEN != 'uefi-free':
     GIVE = min(9, int(re.findall(r'\(8-(\d+)\)', out)[-1]))
     vm.send('%d\n' % GIVE)
     print('giving', GIVE, 'GB', flush=True)
-vm.expect(r'Type yes or no \[no\]: ', 60); vm.send('no\n')
+vm.expect(r'Type yes or no \[no\]: ', 60)
+if CRYPT:
+    vm.send('yes\n')
+    vm.expect('Passphrase: ', 60); vm.send(PASS + '\n')
+    vm.expect('Passphrase again: ', 60); vm.send(PASS + '\n')
+else:
+    vm.send('no\n')
 out = vm.expect('Type yes to continue: ', 60)
 print(out[-1200:], flush=True)
 vm.send('yes\n')
@@ -173,7 +219,9 @@ out = vm.expect(r'(Press Enter to close this window\.)', 5400)
 print(out[-2500:], flush=True)
 results.append(('install finished', 'Done. my-distro is installed' in out))
 results.append(('the boot menu got the other system',
-                ('Boot menu: Windows' in out) if SCEN != 'uefi-ext4' else ('Boot menu: otherlinux' in out)))
+                ('Boot menu: otherlinux' in out) if SCEN in ('uefi-ext4', 'uefi-btrfs') else ('Boot menu: Windows' in out)))
+if SCEN == 'bios-logical-crypt':
+    results.append(('... and the other Linux (its own GRUB menu)', 'Boot menu: Other Linux 12' in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 after = check('the partitions after', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
@@ -196,6 +244,11 @@ else:
     results.append(('%s starts where it did and is %d GB smaller' % (OTHER, GIVE), shrunk))
     results.append(('... the other partitions are as before, my-distro after it',
                     others and bool(new) and all(after_d[p][0] >= s1 + z1 for p in new)))
+    if SCEN == 'bios-logical-crypt':
+        ext = before_d['/dev/vda2']
+        results.append(('two new logical partitions inside the extended one (%s)' % ' '.join(new),
+                        len(new) == 2 and all(int(p[8:]) >= 5 and ext[0] <= after_d[p][0] and
+                                              after_d[p][0] + after_d[p][1] <= ext[0] + ext[1] for p in new)))
 results.append(('... the other system\'s files are the same (%s)' % FILES, sums2 == sums and len(sums) >= 1))
 print('before', sums, 'after', sums2, flush=True)
 
@@ -212,28 +265,45 @@ if SCEN == 'bios-ntfs':
     check('GRUB is in the disk\'s first sector now', 'dd if=/dev/vda bs=512 count=1 2>/dev/null | strings | head -5', 'GRUB')
 elif SCEN == 'uefi-ext4':
     check('... and the ext4 checks clean', 'e2fsck -f -n /dev/vda2 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
+elif SCEN == 'uefi-btrfs':
+    check('... and the btrfs checks clean', 'btrfs check --readonly /dev/vda2 2>&1 | tail -3', 'no error found')
+elif SCEN == 'bios-logical-crypt':
+    boot, root = sorted(new, key=lambda p: int(p[8:]))
+    check('... and the ext4 checks clean', 'e2fsck -f -n /dev/vda5 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
+    check('the boot partition: type ea, FAT', 'sfdisk -d /dev/vda | grep "^%s "; blkid -p -s TYPE -o value %s' % (boot, boot),
+          'vfat')
+    check('the system partition is encrypted (LUKS)', 'cryptsetup isLuks %s && echo LU""KS' % root, 'LUKS')
+    check('the old first MiB is kept on the new system', 'printf %%s "%s" | cryptsetup open --key-file=- %s t; '
+          'mkdir -p /mnt/r; mount /dev/mapper/t /mnt/r; ls -l /mnt/r/var/lib/my-install/; umount /mnt/r; cryptsetup close t'
+          % (PASS, root), 'first-mib-before.bin')
+    check('GRUB is in the disk\'s first sector now', 'dd if=/dev/vda bs=512 count=1 2>/dev/null | strings | head -5', 'GRUB')
 if SCEN == 'uefi-free':
     check('... its start files are untouched, my-distro\'s are in EFI/my-distro',
           'mount /dev/vda1 /mnt/e; cmp /mnt/e/EFI/Microsoft/Boot/bootmgfw.efi /mnt/e/EFI/BOOT/BOOTX64.EFI && echo WINDOWS-INTACT; '
           'ls /mnt/e/EFI/my-distro | tr "\\n" " "; umount /mnt/e', 'WINDOWS-INTACT')
-elif SCEN == 'uefi-ext4':
+elif SCEN in ('uefi-ext4', 'uefi-btrfs'):
     check('... its start files are there, my-distro\'s are in EFI/my-distro',
           'mount /dev/vda1 /mnt/e; ls -l /mnt/e/EFI/otherlinux/shimx64.efi; ls /mnt/e/EFI/my-distro | tr "\\n" " "; umount /mnt/e',
           'BOOTX64.EFI')
 if UEFI:
     check('a firmware boot entry for my-distro', 'efibootmgr', 'my-distro')
 # (the installed system's console on the serial line too, test only)
-root = [p for p in after_d if p not in before_d][-1]
+newp = sorted((p for p in after_d if p not in before_d), key=lambda p: int(p[8:]))
+cfg = '/mnt/r/grub/grub.cfg' if CRYPT else '/mnt/r/boot/grub/grub.cfg'
 vm.run('mkdir -p /mnt/r; mount %s /mnt/r; '
-       "sed -i 's/console=tty1 quiet/console=tty1 console=ttyS0,115200/' /mnt/r/boot/grub/grub.cfg; "
-       'grep -B1 -A7 \'menuentry "Windows"\\|menuentry "Other\\|menuentry "otherlinux\' /mnt/r/boot/grub/grub.cfg; '
-       'umount /mnt/r; sync' % root, 120)
+       "sed -i 's/console=tty1 quiet/console=tty1 console=ttyS0,115200/' %s; "
+       'grep -B1 -A7 \'menuentry "Windows"\\|menuentry "Other\\|menuentry "otherlinux\' %s; '
+       'umount /mnt/r; sync' % (newp[0] if CRYPT else newp[-1], cfg, cfg), 120)
 vm.send('poweroff -f\n'); time.sleep(10)
 vm.quit()
 
 # --- 4. the disk alone, the same firmware memory --------------------------------
 vm = VM('dualboot-disk', fw)
 try:
+    if CRYPT:
+        vm.expect('Enter passphrase for', 2400)
+        results.append(('the initramfs asks for the passphrase', True))
+        vm.send(PASS + '\n')
     vm.expect(r'login: ', 2400)
     vm.send('root\n'); vm.expect('Password: ', 60); vm.send('root\n'); vm.expect(r'# ', 120)
     vm.send('stty cols 200; export PS1="# "\n'); vm.expect(r'# ', 30)
@@ -245,12 +315,21 @@ try:
     else:
         check('it started with BIOS, from its own partition', '[ -d /sys/firmware/efi ] || echo BI""OS; '
               'grep -o "root=PARTUUID=[^ ]*" /proc/cmdline', 'BIOS')
+    if CRYPT:
+        check('... from the encrypted one', 'mount | grep " / "', '/dev/mapper/')
     if SCEN == 'uefi-free':
         check('its boot menu also starts Windows', '/usr/lib/my-distro/esp-mount >/dev/null; '
               'grep -A7 \'menuentry "Windows"\' /boot/grub/grub.cfg', 'chainloader /EFI/Microsoft/Boot/bootmgfw.efi')
     elif SCEN == 'bios-ntfs':
         check('its boot menu also starts Windows (from its partition)',
               'grep -A7 \'menuentry "Windows"\' /boot/grub/grub.cfg', 'chainloader +1')
+    elif SCEN == 'bios-logical-crypt':
+        # (the menu is on the boot partition; esp-mount finds it by its ID)
+        check('its boot menu also starts Windows (from its partition)',
+              'd=$(/usr/lib/my-distro/esp-mount); grep -A7 \'menuentry "Windows"\' $d/grub/grub.cfg', 'chainloader +1')
+        check('... and the other Linux (its GRUB menu)',
+              'd=$(/usr/lib/my-distro/esp-mount); grep -A7 \'menuentry "Other Linux 12\' $d/grub/grub.cfg',
+              'configfile /boot/grub/grub.cfg')
     else:
         check('its boot menu also starts the other Linux', 'grep -A7 \'menuentry "otherlinux"\' /boot/grub/grub.cfg',
               'chainloader /EFI/otherlinux/shimx64.efi')

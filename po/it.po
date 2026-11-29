@@ -2036,3 +2036,16 @@ msgstr "Nessun server trovato. Scrivi qui sotto l’indirizzo della condivisione
 
 msgid "blank"
 msgstr "vuoto"
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr "Cartelle condivise su %s"
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr "Questo server vuole un nome utente e una password: scrivili qui sotto, poi fai di nuovo clic sul server."
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr "Non è stato possibile elencare le cartelle condivise: scrivi il nome della condivisione dopo l’indirizzo."
+
+msgid "Asking the server for its shared folders..."
+msgstr "Richiesta delle cartelle condivise al server…"

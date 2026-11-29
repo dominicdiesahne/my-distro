@@ -149,6 +149,15 @@ try:
     check('smbclient reads the share', "smbclient //127.0.0.1/Public -U dominic%sharepass1 -c 'get note.txt /tmp/got.txt' "
           '2>&1 | tail -2; cat /tmp/got.txt', 'shared-ok')
     check('wrong password refused', "smbclient //127.0.0.1/Public -U dominic%nope -c ls 2>&1 | tail -1", 'NT_STATUS_LOGON_FAILURE')
+    # 1.6.0: Network share lists a server's shared folders (list-shares: SMB 2.1,
+    # NTLMv2, signed), not its printers or IPC$
+    out = vm.run("echo sharepass1 | su dominic -c '/usr/lib/my-distro/list-shares 127.0.0.1 dominic'; echo RC=$?", 60)
+    body = out.split('\n', 1)[1] if '\n' in out else out
+    results.append(('list-shares lists the shared folder (not printers, IPC$)',
+                    'Public' in body and 'RC=0' in body and 'IPC$' not in body and 'printers' not in body))
+    print(results[-1], out[-300:], flush=True)
+    check('... a wrong password: exit code 2',
+          "echo nope | su dominic -c '/usr/lib/my-distro/list-shares 127.0.0.1 dominic'; echo RC=$?", 'RC=2')
     check('printers in smb.conf', 'grep -A3 "\\[printers\\]" /etc/samba/smb.conf', 'printable')
     check('sharing off', '/usr/lib/my-distro/sharing off; nft list set inet my-firewall sharing_tcp', 'DONE')
     out = vm.run('nft list set inet my-firewall sharing_tcp; pidof smbd || echo NOSMBD', 30)

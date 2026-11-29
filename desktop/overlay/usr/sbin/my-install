@@ -5,7 +5,8 @@
 # What it does:
 #   1. you pick a disk; it is wiped completely, or (1.4.0) my-distro goes
 #      into its free space next to Windows or another Linux (step 1a; 1.5.0:
-#      on BIOS computers too, and it can make a partition smaller for it)
+#      on BIOS computers too, and it can make a partition smaller for it;
+#      1.6.0: logical partitions, encrypted on BIOS computers, btrfs)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -142,13 +143,20 @@ ROOT_N=3
 #   - Started with BIOS (1.5.0): GRUB goes into the disk's first sector (the
 #     old one is kept in /var/lib/my-install on the new system) and starts
 #     Windows from its partition, another Linux through its own boot menu.
-#     An MBR disk needs a free one of its four partition slots (no extended
-#     partition); a GPT disk gets a 1 MB BIOS boot partition for GRUB if it
-#     has none.
+#     On an MBR disk (1.6.0) my-distro goes into a logical partition when
+#     the free space is in the extended partition, else into a free one of
+#     the four partition slots; with none free, the extended partition grows
+#     over free space right after it, and without one, a new extended
+#     partition is made in the last free slot. A GPT disk gets a 1 MB BIOS
+#     boot partition for GRUB if it has none. Encrypted (1.6.0): a 512 MB
+#     FAT boot partition for GRUB, the kernel and the start-up system that
+#     asks for the passphrase (type "ea" on MBR, which Windows leaves alone;
+#     XBOOTLDR on GPT), the rest is encrypted.
 # 8 GB of free space in one piece are needed. (1.5.0) If there is less, it
-# offers to make an NTFS (Windows) or ext4 (Linux) partition smaller first:
-# only its end moves, its files stay (ntfsresize, resize2fs). Windows has to
-# be shut down completely for that, not hibernated (Fast Startup).
+# offers to make an NTFS (Windows), ext4 or (1.6.0) btrfs (Linux) partition
+# smaller first: only its end moves, its files stay (ntfsresize, resize2fs,
+# btrfs filesystem resize). Windows has to be shut down completely for
+# that, not hibernated (Fast Startup).
 MODE=whole
 BOOT=uefi
 [ -d /sys/firmware/efi ] || BOOT=bios
@@ -157,6 +165,13 @@ SHRINK_N=""                    # the partition to make smaller (its number), if 
 SHRINK_FS=""
 GIVE_MB=0                      # how much of it goes to my-distro
 BIOSBOOT=0                     # a GPT disk started with BIOS: make a BIOS boot partition
+NEED=1                         # new partitions besides that: 2 = a boot partition + the system
+BOOT_N=""                      # the boot partition's number (encrypted next to another, BIOS)
+BOOTPART_MB=512
+EXT_N=""                       # an MBR's extended partition: number, first and last sector
+EXT_START=0
+EXT_END=0
+PLACE=""                       # MBR: where the new partitions go (see dos_place)
 SECTOR=$(cat "/sys/block/$NAME/queue/logical_block_size" 2>/dev/null)
 case "$SECTOR" in ''|*[!0-9]*) SECTOR=512 ;; esac
 ALIGN=$((1048576 / SECTOR))    # 1 MiB in sectors
@@ -179,8 +194,54 @@ largest_free() {
 	[ -n "$FREE" ] && FREE_MB=$((FREE_SECTORS / ALIGN))
 }
 
-# Partitions that can be made smaller by 8 GB or more (1.5.0): NTFS and
-# ext2/3/4 whose files leave room. CANDS gets "N FS CAN_MB SIZE_MB" per
+# An MBR's extended partition (1.6.0) -> EXT_N, EXT_START, EXT_END
+dos_ext() {
+	EXT_N=$(printf '%s\n' "$DUMP" | grep -i "^$P[1-4] : .*type= *\(5\|f\|85\)\(,\|$\)" | head -n 1 |
+		sed "s#^$P\([0-9]*\) :.*#\1#")
+	EXT_START=0
+	EXT_END=0
+	if [ -n "$EXT_N" ]; then
+		EXT_START=$(partfield "$EXT_N" start)
+		EXT_END=$((EXT_START + $(partfield "$EXT_N" size) - 1))
+	fi
+}
+
+# Where NEED new partitions go on an MBR disk (1.6.0), for free space that
+# starts at sector $1: PLACE = logical (it is in the extended partition),
+# primary (enough of the four slots are free), grow (the extended partition
+# ends just before it: it grows over the free space, the new ones are
+# logical), newext (no extended partition, a slot free: a new one over the
+# free space). Empty when none fits; PLACE_WHY says why.
+dos_place() {
+	PLACE=""
+	PLACE_WHY=""
+	free_slots=$((4 - $(printf '%s\n' "$DUMP" | grep -c "^$P[1-4] : ")))
+	if [ -n "$EXT_N" ] && [ "$1" -ge "$EXT_START" ] && [ "$1" -le "$EXT_END" ]; then
+		PLACE=logical
+	elif [ "$free_slots" -ge "$NEED" ]; then
+		PLACE=primary
+	elif [ -n "$EXT_N" ] && [ "$EXT_END" -lt "$1" ] &&
+	     [ -z "$(printf '%s\n' "$DUMP" | grep "^$P[1-4] : " | tr ',' '\n' |
+	             sed -n 's/.*start= *\([0-9]*\).*/\1/p' | awk -v a="$EXT_END" -v b="$1" '$1 > a && $1 < b')" ]; then
+		PLACE=grow
+	elif [ -z "$EXT_N" ] && [ "$free_slots" -ge 1 ]; then
+		PLACE=newext
+	elif [ "$NEED" = 2 ]; then
+		PLACE_WHY="encrypted, it needs two new partitions (a small one for the kernel, the encrypted one), and the MBR has $free_slots free partition slot(s); the free space isn't in or right after its extended partition"
+	else
+		PLACE_WHY="all four partition slots of the MBR are taken, and the free space isn't in or right after its extended partition"
+	fi
+}
+
+# The free space a partition leaves when it gets GIVE_MB smaller: its first sector
+shrunk_start() {
+	_ps=$(partfield "$1" size)
+	printf '%s' $(( $(partfield "$1" start) + (_ps - $2 * ALIGN) / ALIGN * ALIGN ))
+}
+
+# Partitions that can be made smaller by 8 GB or more (1.5.0): NTFS,
+# ext2/3/4 and (1.6.0) btrfs on one disk, whose files leave room, and (an
+# MBR) where the new partition can go after it. CANDS gets "N FS CAN_MB SIZE_MB" per
 # line; a partition that can't (Windows hibernated, a disk check pending) is
 # said why.
 CANDS=""
@@ -219,12 +280,33 @@ find_shrinkable() {
 				min_mb=$((blocks / (1048576 / bs) + 1))
 			fi
 			;;
+		btrfs)
+			# (min-dev-size needs it mounted; subvolid=5: the whole of it)
+			mkdir -p /mnt/shrink-check
+			if mount -t btrfs -o ro,subvolid=5 "$dev" /mnt/shrink-check 2>>"$LOG"; then
+				nd=$(btrfs filesystem show /mnt/shrink-check 2>>"$LOG" | sed -n 's/.*Total devices \([0-9]*\).*/\1/p')
+				out=$(btrfs inspect-internal min-dev-size /mnt/shrink-check 2>&1)
+				umount /mnt/shrink-check
+				echo "+ btrfs inspect-internal min-dev-size $dev ($nd devices)" >>"$LOG"
+				printf '%s\n' "$out" >>"$LOG"
+				b=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) bytes.*/\1/p' | head -n 1)
+				if [ "$nd" != 1 ]; then
+					echo "  ($dev, btrfs over ${nd:-several} disks: not made smaller here)"
+				elif [ -n "$b" ]; then
+					min_mb=$((b / 1048576 + 1))
+				fi
+			fi
+			;;
 		esac
 		[ -n "$min_mb" ] || continue
 		# what stays: the files, 10% more and at least 2 GB of room on top
 		room=$((min_mb / 10))
 		[ "$room" -lt 2048 ] && room=2048
 		can_mb=$(( (size_mb - min_mb - room) / 1024 * 1024 ))
+		if [ "$LABEL" = dos ] && [ "$can_mb" -ge "$BESIDE_MIN_MB" ]; then
+			dos_place "$(shrunk_start "$n" "$BESIDE_MIN_MB")"
+			[ -n "$PLACE" ] || { echo "  ($dev: next to it is not possible, $PLACE_WHY)"; continue; }
+		fi
 		[ "$can_mb" -ge "$BESIDE_MIN_MB" ] &&
 			CANDS="$CANDS$n $fs $can_mb $size_mb
 "
@@ -246,10 +328,9 @@ if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
 			case "$ESP_N" in ''|*[!0-9]*) why="it has no EFI system partition" ;; esac
 		fi
 	elif [ "$LABEL" = dos ]; then
-		if printf '%s\n' "$DUMP" | grep -i -q "^$P[0-9]* : .*type= *\(5\|f\|85\)\(,\|$\)"; then
-			why="it has an extended partition (logical partitions are not supported)"
-		elif [ "$(printf '%s\n' "$DUMP" | grep -c "^$P[1-4] : ")" -ge 4 ]; then
-			why="its partition table (MBR) is full: it has four partitions"
+		dos_ext
+		if [ -z "$EXT_N" ] && [ "$(printf '%s\n' "$DUMP" | grep -c "^$P[1-4] : ")" -ge 4 ]; then
+			why="its partition table (MBR) is full: it has four partitions and no extended one"
 		else
 			first=$(printf '%s\n' "$DUMP" | grep "^$P[0-9]* : " | tr ',' '\n' |
 				sed -n 's/^.*start= *\([0-9]*\).*/\1/p' | sort -n | head -n 1)
@@ -262,6 +343,10 @@ if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
 		why="its partition table is neither GPT nor MBR"
 	fi
 	largest_free
+	if [ -z "$why" ] && [ "$LABEL" = dos ] && [ "$FREE_MB" -ge "$BESIDE_MIN_MB" ]; then
+		dos_place "$FREE_START"
+		[ -n "$PLACE" ] || { echo; echo "(The free space can't take a partition: $PLACE_WHY.)"; FREE_MB=0; }
+	fi
 	if [ -z "$why" ] && [ "$FREE_MB" -lt "$BESIDE_MIN_MB" ]; then
 		echo
 		echo "There are only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)."
@@ -378,15 +463,25 @@ fi
 
 # Next to another system, encrypted: the kernel and the start-up system go
 # onto the shared EFI partition (often only 100 MB, Windows' own files are
-# on it too). A BIOS computer has none: not possible there.
+# on it too). A BIOS computer has none (1.6.0): they get a boot partition of
+# their own, so two new partitions; on an MBR disk check that they fit.
 if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ] && [ "$BOOT" = bios ]; then
-	echo
-	echo "Encrypted next to another system needs a computer started with UEFI"
-	echo "(GRUB can't open the encrypted partition, and a BIOS computer has no EFI"
-	echo "partition for the kernel). Install without encryption, or erase the whole disk."
-	quit
+	NEED=2
 fi
-if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ]; then
+if [ "$MODE" = beside ] && [ "$LABEL" = dos ]; then
+	if [ -n "$SHRINK_N" ]; then
+		dos_place "$(shrunk_start "$SHRINK_N" "$GIVE_MB")"
+	else
+		dos_place "$FREE_START"
+	fi
+	if [ -z "$PLACE" ]; then
+		echo
+		echo "Next to it is not possible here: $PLACE_WHY."
+		echo "Install without encryption, or erase the whole disk."
+		quit
+	fi
+fi
+if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ] && [ "$BOOT" = uefi ]; then
 	need_mb=$(( ($(wc -c </boot/bzImage) / 1048576) * 2 + 40 ))
 	mkdir -p /mnt/esp-check
 	esp_free=0
@@ -414,6 +509,13 @@ elif [ "$MODE" = beside ]; then
 	echo "my-distro goes into the free space of $DISK. The partitions that are"
 	echo "there stay as they are. (A backup of important files never hurts.)"
 fi
+case "$PLACE" in
+logical) echo "(my-distro gets logical partitions in the extended partition $P$EXT_N.)" ;;
+grow) echo "(The extended partition $P$EXT_N grows over the free space after it; my-distro gets"
+      echo " logical partitions in it.)" ;;
+newext) echo "(A new extended partition over the free space, with my-distro's logical partitions.)" ;;
+esac
+[ "$NEED" = 2 ] && echo "A 512 MB boot partition for the kernel goes next to the encrypted one."
 if [ "$MODE" = beside ] && [ "$BOOT" = uefi ]; then
 	echo "The EFI partition $ESP gets my-distro's start files in EFI/my-distro."
 elif [ "$MODE" = beside ]; then
@@ -454,6 +556,16 @@ if [ "$MODE" = beside ]; then
 			printf 'y\n' | ntfsresize --no-progress-bar --size "$new_bytes" "$sdev" >>"$LOG" 2>&1 ||
 				die "ntfsresize could not make $sdev smaller"
 			;;
+		btrfs)
+			# (mounted: btrfs moves its data out of the end itself)
+			mkdir -p /mnt/shrink
+			run mount -t btrfs -o subvolid=5 "$sdev" /mnt/shrink
+			devid=$(btrfs filesystem show /mnt/shrink 2>>"$LOG" | sed -n 's/.*devid *\([0-9]*\) .*/\1/p' | head -n 1)
+			echo "+ btrfs filesystem resize ${devid:-1}:$new_bytes /mnt/shrink" >>"$LOG"
+			btrfs filesystem resize "${devid:-1}:$new_bytes" /mnt/shrink >>"$LOG" 2>&1 ||
+				{ umount /mnt/shrink; die "btrfs could not make $sdev smaller"; }
+			run umount /mnt/shrink
+			;;
 		*)
 			echo "+ e2fsck -f -p $sdev" >>"$LOG"
 			e2fsck -f -p "$sdev" >>"$LOG" 2>&1
@@ -470,31 +582,76 @@ if [ "$MODE" = beside ]; then
 		# refuses without --force)
 		case "$SHRINK_FS" in
 		ntfs) ntfsresize --info --force --no-progress-bar "$sdev" >>"$LOG" 2>&1 ;;
+		btrfs) btrfs check --readonly "$sdev" >>"$LOG" 2>&1 ;;
 		*) e2fsck -f -n "$sdev" >>"$LOG" 2>&1 ;;
 		esac
 		DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
 		largest_free
 		[ "$FREE_MB" -ge "$BESIDE_MIN_MB" ] || die "after making $sdev smaller there are only $FREE_MB MB free"
 	fi
-	# the new partition in the free space (from its first MiB on); the
-	# others keep their numbers, the new one gets the next free number. A
-	# GPT disk started with BIOS: a 1 MiB BIOS boot partition for GRUB before it
-	start=$(( (FREE_START + ALIGN - 1) / ALIGN * ALIGN ))
-	size=$(( (FREE_SECTORS - (start - FREE_START)) / ALIGN * ALIGN ))
+	# the new partitions in the free space (from its first MiB on); the
+	# others keep their numbers, the new ones get the next free numbers. A
+	# GPT disk started with BIOS: a 1 MiB BIOS boot partition for GRUB
+	# first. Encrypted on BIOS (NEED=2): the boot partition, then the
+	# system. MBR (1.6.0): logical partitions start 1 MiB after the free
+	# space or the one before them (their entry in the chain of extended
+	# boot records is there).
+	rs=$FREE_START
+	re=$((FREE_START + FREE_SECTORS - 1))
+	end=$(( (re + 1) / ALIGN * ALIGN ))
+	start=$(( (rs + ALIGN - 1) / ALIGN * ALIGN ))
+	gap=0
+	lines=""
+	BOOT_START=""
 	if [ "$LABEL" = dos ]; then
-		run sfdisk --append "$DISK" <<EOF
-start=$start, size=$size, type=83
+		dos_ext
+		dos_place "$rs"
+		[ -n "$PLACE" ] || die "$PLACE_WHY"
+		case "$PLACE" in
+		grow)
+			echo "+ sfdisk -N $EXT_N $DISK (the extended partition up to sector $re)" >>"$LOG"
+			printf ', %s\n' $((re + 1 - EXT_START)) | sfdisk --no-reread -N "$EXT_N" "$DISK" >>"$LOG" 2>&1 ||
+				die "the extended partition could not grow"
+			;;
+		newext)
+			run sfdisk --no-reread --append "$DISK" <<EOF
+start=$start, size=$((end - start)), type=5
 EOF
-	elif [ "$BIOSBOOT" = 1 ]; then
-		run sfdisk --append "$DISK" <<EOF
-start=$start, size=$ALIGN, type=21686148-6449-6E6F-744E-656564454649, name="bios-boot"
-start=$((start + ALIGN)), size=$((size - ALIGN)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="my-distro"
-EOF
-		start=$((start + ALIGN))
+			;;
+		esac
+		[ "$PLACE" = primary ] || gap=$ALIGN
+		start=$((start + gap))
+		if [ "$NEED" = 2 ]; then
+			BOOT_START=$start
+			lines="start=$start, size=$((BOOTPART_MB * ALIGN)), type=ea"
+			start=$((start + BOOTPART_MB * ALIGN + gap))
+		fi
+		lines="$lines
+start=$start, size=$((end - start)), type=83"
 	else
-		run sfdisk --append "$DISK" <<EOF
-start=$start, size=$size, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="my-distro"
-EOF
+		if [ "$BIOSBOOT" = 1 ]; then
+			lines="start=$start, size=$ALIGN, type=21686148-6449-6E6F-744E-656564454649, name=\"bios-boot\""
+			start=$((start + ALIGN))
+		fi
+		if [ "$NEED" = 2 ]; then
+			BOOT_START=$start
+			lines="$lines
+start=$start, size=$((BOOTPART_MB * ALIGN)), type=BC13C2FF-59E6-4262-A352-B275FD6F7172, name=\"my-distro-boot\""
+			start=$((start + BOOTPART_MB * ALIGN))
+		fi
+		lines="$lines
+start=$start, size=$((end - start)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"my-distro\""
+	fi
+	[ $((end - start)) -ge $(( (BESIDE_MIN_MB - BOOTPART_MB - 8) * ALIGN )) ] ||
+		die "the free space is too small after all"
+	printf '%s\n' "$lines" | sed '/^$/d' >>"$LOG"
+	printf '%s\n' "$lines" | sed '/^$/d' | run sfdisk --no-reread --append "$DISK"
+	partx -u "$DISK" >>"$LOG" 2>&1 || blockdev --rereadpt "$DISK" >>"$LOG" 2>&1
+	if [ -n "$BOOT_START" ]; then
+		BOOT_N=$(sfdisk -d "$DISK" | grep "start= *$BOOT_START," | sed "s#^$P\([0-9]*\) :.*#\1#")
+		case "$BOOT_N" in ''|*[!0-9]*) die "the new boot partition did not appear" ;; esac
+		ESP_N=$BOOT_N
+		ESP=$P$ESP_N
 	fi
 	ROOT_N=$(sfdisk -d "$DISK" | grep "start= *$start," | sed "s#^$P\([0-9]*\) :.*#\1#")
 	case "$ROOT_N" in ''|*[!0-9]*) die "the new partition did not appear" ;; esac
@@ -515,8 +672,14 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 [ -b "$ROOT" ] || die "$ROOT did not appear"
 
-# (next to another system the EFI partition is that system's too: kept)
-[ "$MODE" = beside ] || run mkfs.fat -F 32 -n EFI "$ESP"
+# (next to another system the EFI partition is that system's too: kept;
+# 1.6.0: encrypted on BIOS, the new boot partition)
+if [ "$MODE" != beside ]; then
+	run mkfs.fat -F 32 -n EFI "$ESP"
+elif [ -n "$BOOT_N" ]; then
+	for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$ESP" ] && break; sleep 1; done
+	run mkfs.fat -F 32 -n MYBOOT "$ESP"
+fi
 
 # Encrypted: the partition becomes a LUKS2 volume; opened, it appears as
 # /dev/mapper/my-distro-root, and the filesystem goes in there. The
@@ -593,7 +756,7 @@ fi
 echo "[3/5] Installing the boot loader (BIOS and UEFI)"
 # (next to another system on a BIOS computer there is no EFI partition)
 HAVE_ESP=1
-[ "$MODE" = beside ] && [ "$BOOT" = bios ] && HAVE_ESP=0
+[ "$MODE" = beside ] && [ "$BOOT" = bios ] && [ -z "$BOOT_N" ] && HAVE_ESP=0
 mkdir -p "$T/boot/efi"
 [ "$HAVE_ESP" = 1 ] && run mount -t vfat "$ESP" "$T/boot/efi"
 
@@ -638,8 +801,8 @@ B="$T/boot/efi/$EFIDIR"
 # its modules built in; grub.cfg next to it says where the boot menu is.
 # Without those files: GRUB alone, as before.
 E=/usr/lib/my-distro/efi
-if [ "$HAVE_ESP" = 0 ]; then
-	SHIM=0                       # (BIOS only)
+if [ "$HAVE_ESP" = 0 ] || { [ "$MODE" = beside ] && [ "$BOOT" = bios ]; }; then
+	SHIM=0                       # (BIOS only; the boot partition gets no UEFI files)
 elif [ -f "$E/BOOTX64.EFI" ] && [ -f "$E/grubx64.efi" ]; then
 	SHIM=1
 	LOADER=BOOTX64.EFI
@@ -672,7 +835,7 @@ if [ "$ENCRYPT" = 1 ]; then
 	# and starts /sbin/my-init from it (see my-mkinitramfs). It reads what it
 	# needs from /etc/my-distro/crypt; installed-fixups makes it again after
 	# every update, with the new kernel.
-	ESP_UUID=$(sfdisk --part-uuid "$DISK" "$ESP_N")
+	ESP_UUID=$(part_uuid "$ESP_N")
 	[ -n "$ESP_UUID" ] || die "could not read the partition ID of $ESP"
 	cat >"$T/etc/my-distro/crypt" <<EOF
 # This system is encrypted (my-install). my-mkinitramfs reads this and puts
@@ -779,7 +942,7 @@ if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
 	win=""
 	active=""
 	for n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
-		[ "$n" = "$ROOT_N" ] && continue
+		[ "$n" = "$ROOT_N" ] || [ "$n" = "$BOOT_N" ] && continue
 		dev=$P$n
 		fs=$(blkid -p -s TYPE -o value "$dev" 2>/dev/null)
 		uuid=$(blkid -p -s UUID -o value "$dev" 2>/dev/null)
@@ -792,22 +955,34 @@ if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
 				umount /mnt/other
 			fi
 			;;
-		ext2|ext3|ext4)
-			# (noload: no journal replay, nothing is written to it)
-			if mount -o ro,noload "$dev" /mnt/other 2>>"$LOG" || mount -o ro "$dev" /mnt/other 2>>"$LOG"; then
+		ext2|ext3|ext4|btrfs)
+			# (ext: noload, no journal replay, nothing is written to it.
+			# btrfs, 1.6.0: subvolid=5, the whole filesystem, where GRUB's
+			# paths start; the system is often in a subvolume, @ or root)
+			if [ "$fs" = btrfs ]; then
+				mount -t btrfs -o ro,subvolid=5 "$dev" /mnt/other 2>>"$LOG"
+			else
+				mount -o ro,noload "$dev" /mnt/other 2>>"$LOG" || mount -o ro "$dev" /mnt/other 2>>"$LOG"
+			fi
+			if [ $? = 0 ]; then
 				cfg=""
-				for c in /boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg; do
-					[ -f "/mnt/other$c" ] && { cfg=$c; break; }
+				sub=""
+				for s in "" /@ /root /@rootfs; do
+					for c in /boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg; do
+						[ -f "/mnt/other$s$c" ] && { cfg=$s$c; sub=$s; break 2; }
+					done
 				done
-				title=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /mnt/other/etc/os-release 2>/dev/null)
+				title=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "/mnt/other$sub/etc/os-release" 2>/dev/null)
 				umount /mnt/other
 				if [ -n "$cfg" ]; then
 					title="${title:-Linux} ($dev)"
+					gmod=ext2
+					[ "$fs" = btrfs ] && gmod=btrfs
 					cat >>"$CFG" <<EOF
 
 menuentry "$title" {
 	insmod $pt
-	insmod ext2
+	insmod $gmod
 	search --no-floppy --fs-uuid --set=root $uuid
 	configfile $cfg
 }
@@ -873,7 +1048,7 @@ EOF
 fi
 # The EFI partition's ID, for firmware updates and Secure Boot
 # (/usr/lib/my-distro/esp-mount; encrypted systems have it in crypt)
-[ "$HAVE_ESP" = 1 ] &&
+[ "$HAVE_ESP" = 1 ] && [ -z "$BOOT_N" ] &&
 	printf '# The EFI system partition (my-install)\nesp_partuuid = %s\n' \
 		"$(part_uuid "$ESP_N")" >"$T/etc/my-distro/esp"
 

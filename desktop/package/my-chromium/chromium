@@ -1,0 +1,14 @@
+#!/bin/sh
+# chromium: the web browser (Debian 13's Chromium, desktop/package/my-chromium)
+# - no keyring here (GNOME Keyring, KWallet): passwords in its own store
+# - it isn't asked to be the default browser (it already is: mimeapps.list)
+# - with the screen reader on (my-reader), it tells AT-SPI what is on the
+#   page, so the reader can say the links and fields Tab goes to
+# - the proxy from Settings: Chromium reads http_proxy etc. (session-env)
+set -- --password-store=basic --no-default-browser-check "$@"
+p=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
+if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+	set -- --force-renderer-accessibility "$@"
+	export ACCESSIBILITY_ENABLED=1
+fi
+exec /usr/lib/chromium/chromium "$@"

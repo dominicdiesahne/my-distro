@@ -1323,39 +1323,8 @@ static void build_language(GtkWidget *stack)
 /*
  * The proxy goes into the settings file; /usr/lib/my-distro/session-env
  * turns it into http_proxy & co for the whole session at login (my-update,
- * pip, wget, git read those). NetSurf has its own settings
- * (~/.config/netsurf/Choices): we write the proxy there too.
+ * pip, wget, git and Chromium read those).
  */
-static void netsurf_proxy(const char *host, int port)
-{
-	char *path = g_build_filename(g_get_home_dir(), ".config", "netsurf", "Choices", NULL);
-	char *text = NULL, **lines;
-	GString *out = g_string_new(NULL);
-
-	if (g_file_get_contents(path, &text, NULL, NULL)) {
-		lines = g_strsplit(text, "\n", -1);
-		for (int i = 0; lines[i]; i++)
-			if (lines[i][0] && !g_str_has_prefix(lines[i], "http_proxy"))
-				g_string_append_printf(out, "%s\n", lines[i]);
-		g_strfreev(lines);
-		g_free(text);
-	}
-	if (host && host[0])
-		g_string_append_printf(out, "http_proxy:1\nhttp_proxy_host:%s\n"
-		                       "http_proxy_port:%d\nhttp_proxy_auth:0\n", host, port);
-	else
-		g_string_append(out, "http_proxy:0\n");
-	{
-		char *dir = g_path_get_dirname(path);
-
-		make_dirs(dir);
-		g_free(dir);
-	}
-	g_file_set_contents(path, out->str, -1, NULL);
-	g_string_free(out, TRUE);
-	g_free(path);
-}
-
 static void on_proxy_save(GtkButton *b, gpointer d)
 {
 	char *p = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(proxy_entry))));
@@ -1379,7 +1348,6 @@ static void on_proxy_save(GtkButton *b, gpointer d)
 	g_strlcpy(cfg.proxy, url, sizeof cfg.proxy);
 	g_strlcpy(cfg.no_proxy, np, sizeof cfg.no_proxy);
 	changed();
-	netsurf_proxy(host, port);
 	gtk_label_set_text(GTK_LABEL(proxy_status), url[0]
 		? _("Saved. Log out and in again so that all programs use it.")
 		: _("No proxy. Log out and in again so that all programs know."));

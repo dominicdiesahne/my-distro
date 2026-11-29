@@ -18,8 +18,8 @@ _my_lang=$(_my_setting language)
 export LANG="${_my_lang:-en_US.UTF-8}"
 export LANGUAGE="${LANG%%.*}:en"
 
-# Proxy: programs that download (my-update, pip, wget, curl, git, NetSurf)
-# read these variables. The Settings app also tells NetSurf directly.
+# Proxy: programs that download (my-update, pip, wget, curl, git, Chromium)
+# read these variables.
 _my_proxy=$(_my_setting proxy)
 if [ -n "$_my_proxy" ]; then
 	_my_noproxy=$(_my_setting no_proxy)

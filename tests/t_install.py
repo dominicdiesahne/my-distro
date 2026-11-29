@@ -84,7 +84,7 @@ def login(vm, timeout=2400):
 
 if os.path.exists(DISK): os.remove(DISK)
 subprocess.run(['truncate', '-s', '12G', DISK], check=True)
-common = ['-m', '2048', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000',
+common = ['-m', '3072', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000',
           '-drive', 'file=%s,if=virtio,format=raw' % DISK]
 
 # --- 1. install -------------------------------------------------------------

@@ -3,5 +3,5 @@ Type=Application
 Name=Web browser
 Name[de]=Webbrowser
 Icon=web-browser
-Exec=netsurf-gtk3
+Exec=chromium
 Terminal=false

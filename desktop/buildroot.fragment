@@ -174,10 +174,10 @@ BR2_PACKAGE_ADWAITA_ICON_THEME=y
 BR2_PACKAGE_HICOLOR_ICON_THEME=y
 BR2_PACKAGE_SHARED_MIME_INFO=y
 
-# Web browser: NetSurf with its GTK 3 window, curl + OpenSSL for HTTPS,
+# Web browser: Chromium, Debian 13's build (desktop/package/my-chromium;
+# 1.6.0, before it NetSurf). curl + OpenSSL for HTTPS in the other tools,
 # and the root certificates that HTTPS needs to trust websites
-BR2_PACKAGE_NETSURF=y
-BR2_PACKAGE_NETSURF_GTK3=y
+BR2_PACKAGE_MY_CHROMIUM=y
 BR2_PACKAGE_LIBCURL=y
 BR2_PACKAGE_CA_CERTIFICATES=y
 
@@ -457,6 +457,9 @@ BR2_PACKAGE_EFIBOOTMGR=y
 # 1.5.0: my-install makes room next to another Linux by shrinking its ext4
 # partition (resize2fs; NTFS: ntfsresize from ntfs-3g's ntfsprogs)
 BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
+
+# 1.6.0: ... and a btrfs partition (btrfs filesystem resize, min-dev-size)
+BR2_PACKAGE_BTRFS_PROGS=y
 
 # Screen reader (my-reader, panel/my-reader.c): speaks what has the focus
 # in GTK programs through AT-SPI (at-spi2-core, in the image already for

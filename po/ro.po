@@ -2038,3 +2038,16 @@ msgstr "Nu s-a găsit niciun server. Scrie mai jos adresa partajării."
 
 msgid "blank"
 msgstr "gol"
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr "Foldere partajate pe %s"
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr "Acest server cere un nume de utilizator și o parolă: scrie-le mai jos, apoi dă din nou clic pe server."
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr "Nu s-au putut afișa folderele partajate: scrie numele partajării după adresă."
+
+msgid "Asking the server for its shared folders..."
+msgstr "Se cer serverului folderele partajate…"

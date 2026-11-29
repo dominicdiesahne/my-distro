@@ -1,0 +1,5 @@
+config BR2_PACKAGE_MY_CHROMIUM
+	bool "my-chromium"
+	help
+	  The Chromium web browser, Debian 13's build, with the libraries
+	  it needs that the image doesn't have (in /usr/lib/chromium/deps).

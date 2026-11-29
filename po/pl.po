@@ -2038,3 +2038,16 @@ msgstr "Nie znaleziono serwerów. Wpisz poniżej adres udziału."
 
 msgid "blank"
 msgstr "pusty"
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr "Udostępnione foldery na %s"
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr "Ten serwer wymaga nazwy użytkownika i hasła: wpisz je poniżej, a potem kliknij serwer jeszcze raz."
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr "Nie udało się wyświetlić udostępnionych folderów: wpisz nazwę udziału po adresie."
+
+msgid "Asking the server for its shared folders..."
+msgstr "Pytanie serwera o udostępnione foldery…"

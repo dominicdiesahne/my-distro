@@ -244,7 +244,7 @@ static void on_test(GtkButton *b, gpointer d)
 static void on_web(GtkButton *b, gpointer d)
 {
 	(void)b; (void)d;
-	g_spawn_command_line_async("netsurf-gtk3 " WEB_PAGE, NULL);
+	g_spawn_command_line_async("chromium " WEB_PAGE, NULL);
 }
 
 /* --- Adding a printer ------------------------------------------------------------------- */

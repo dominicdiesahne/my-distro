@@ -2037,3 +2037,16 @@ msgstr "Keine Server gefunden. Gib unten die Adresse der Freigabe ein."
 
 msgid "blank"
 msgstr "leer"
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr "Freigegebene Ordner auf %s"
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr "Dieser Server möchte einen Benutzernamen und ein Passwort: Gib sie unten ein und klicke dann noch einmal auf den Server."
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr "Keine freigegebenen Ordner gefunden: Gib den Namen der Freigabe nach der Adresse ein."
+
+msgid "Asking the server for its shared folders..."
+msgstr "Frage den Server nach seinen freigegebenen Ordnern …"

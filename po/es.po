@@ -2036,3 +2036,16 @@ msgstr "No se han encontrado servidores. Escribe abajo la dirección de la carpe
 
 msgid "blank"
 msgstr "en blanco"
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr "Carpetas compartidas en %s"
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr "Este servidor pide un nombre de usuario y una contraseña: escríbelos abajo y vuelve a hacer clic en el servidor."
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr "No se han podido listar carpetas compartidas: escribe el nombre de la carpeta compartida después de la dirección."
+
+msgid "Asking the server for its shared folders..."
+msgstr "Preguntando al servidor por sus carpetas compartidas…"

@@ -2185,3 +2185,16 @@ msgstr ""
 
 msgid "blank"
 msgstr ""
+
+#, c-format
+msgid "Shared folders on %s"
+msgstr ""
+
+msgid "This server wants a user name and password: type them below, then click the server again."
+msgstr ""
+
+msgid "No shared folders could be listed: type the share's name after the address."
+msgstr ""
+
+msgid "Asking the server for its shared folders..."
+msgstr ""

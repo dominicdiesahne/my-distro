@@ -69,7 +69,7 @@ def poweroff(vm):
         pass
     vm.quit()
 
-base = ['-m', '2048', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000']
+base = ['-m', '3072', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000']
 uefi = ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
         '-drive', 'if=pflash,format=raw,file=' + VARS]
 

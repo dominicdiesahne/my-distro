@@ -20,7 +20,7 @@ DISK = BUILD + '/test-%s.img' % mode
 SHOTS = '/tmp/vm-bootloop-' + mode
 GRUB_MARK = 'MY-GRUB-READ-ITS-MENU'
 os.makedirs(SHOTS, exist_ok=True)
-args = ['-m', '2048', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000',
+args = ['-m', '3072', '-smp', '4', '-vga', 'std', '-nic', 'user,model=e1000',
         '-drive', 'file=%s,if=virtio,format=raw,readonly=on' % DISK]
 ok = 0
 

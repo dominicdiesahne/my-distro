@@ -77,7 +77,7 @@ unguard() {
 argv0=""
 if [ "$1" = --menu ]; then
 	cmd=$2
-	# the program: the command's first word ("netsurf-gtk3", "mpv ...")
+	# the program: the command's first word ("chromium", "mpv ...")
 	first=${cmd%% *}
 	prog=$(basename "$first")
 	case $first in
