@@ -710,9 +710,43 @@ static void stop_sayall(void)
 	raw_keys(0);
 }
 
+/* The keys down as "read all" started (Ctrl, Shift, Home): a key that is
+ * down now and wasn't then stops it. This looks at the keyboard itself, as
+ * well as the XInput 2 raw events (which an active grab can keep away). */
+static char sayall_keys[32];
+
+static int new_key_down(void)
+{
+	char now[32];
+	int hit = 0;
+
+	if (!dpy)
+		return 0;
+	XQueryKeymap(dpy, now);
+	for (int i = 0; i < 32; i++) {
+		unsigned char fresh = (unsigned char)(now[i] & ~sayall_keys[i]);
+
+		for (int b = 0; b < 8 && fresh; b++)
+			if (fresh & (1 << b)) {
+				KeySym s = XkbKeycodeToKeysym(dpy, (KeyCode)(i * 8 + b), 0, 0);
+
+				if (s != NoSymbol && !IsModifierKey(s))
+					hit = 1;
+			}
+		sayall_keys[i] &= now[i];   /* (a key let go counts when pressed again) */
+	}
+	return hit;
+}
+
 static gboolean sayall_next(gpointer d)
 {
 	(void)d;
+	if (new_key_down()) {
+		sayall_timer = 0;
+		stop_sayall();
+		hush();
+		return G_SOURCE_REMOVE;
+	}
 	if (speaker > 0) {
 		/* still speaking? (reap() may have waited for it already) */
 		if (waitpid(speaker, NULL, WNOHANG) == 0)
@@ -734,8 +768,10 @@ static void start_sayall(Time t)
 	sayall_on = 1;
 	sayall_since = t;
 	raw_keys(1);
+	if (dpy)
+		XQueryKeymap(dpy, sayall_keys);
 	speak(LINE(line_at)->text);
-	sayall_timer = g_timeout_add(100, sayall_next, NULL);
+	sayall_timer = g_timeout_add(30, sayall_next, NULL);
 }
 
 /* A raw key press: stops "read all" (not the key that started it, not
@@ -1466,7 +1502,7 @@ static int run(void)
 	FILE *f;
 	GMainLoop *loop;
 	GIOChannel *ch;
-	int ev, err, major = 2, minor = 0;
+	int ev, err, major = 2, minor = 2;   /* (2.1+: raw events despite grabs) */
 
 	if (!(dpy = XOpenDisplay(NULL))) {
 		fprintf(stderr, "my-reader: no X display\n");

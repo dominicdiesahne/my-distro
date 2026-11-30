@@ -139,7 +139,7 @@ try:
         time.sleep(20)
         check('the running browser is the update, under the starter\'s name (screen reader checks still match)',
               'P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
-              '"/usr/lib/chromium/chromium --"*) P="$P ${d#/proc/}";; esac; done; p=${P# }; p=${p%% *}; '
+              '"/usr/lib/chromium/chromium --"*|*"/chromium.bin --"*) P="$P ${d#/proc/}";; esac; done; p=${P# }; p=${p%% *}; '
               'echo P=$p; readlink /proc/$p/exe', '/usr/lib/chromium-update/')
         vm.run('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
                '*remote-debugging-port=9223*) P="$P ${d#/proc/}";; esac; done; [ -n "$P" ] && kill $P; true', 30)

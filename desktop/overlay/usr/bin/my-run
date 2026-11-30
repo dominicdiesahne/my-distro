@@ -14,7 +14,7 @@
 # 1.7.0: the program itself is in /usr/bin/.my-guard, which only
 # my-guard-exec may open. my-run hands a guard to it; it comes back as
 # "my-run --guarded FD ..." when the program needs a sandbox (FD: the
-# program, /proc/self/fd/FD; bubblewrap puts it at the guard's place).
+# program, /proc/self/fd/FD; bubblewrap starts it from there).
 #
 # ~/.config/my-distro/permissions has one line per program:
 #     PROGRAM camera=yes|no microphone=yes|no home=full|read|downloads|none
@@ -136,12 +136,14 @@ if [ -z "$sbox" ] && [ "$camera" = yes ] && [ "$mic" = yes ] && [ "$home" = full
 	fi
 	exec "$@"
 fi
-# The program behind a guard goes to the guard's place in the sandbox: it
-# keeps its name and finds its files next to itself
+# The program behind a guard starts in the sandbox from the file my-guard-exec
+# opened (inherited; the sandbox's own /proc/self/fd), named after its guard.
+# (Not bound to the guard's place: bwrap looks up a bind's real path, in
+# .my-guard, which a user can't enter.)
 guard_args=""
 if [ -n "$guarded" ]; then
-	guard_args="--ro-bind $fdpath $guarded"
-	set -- "$guarded" "$@"
+	guard_args="--argv0 $guarded"
+	set -- "$fdpath" "$@"
 fi
 
 box="$HOME/.local/share/my-sandbox/$prog"

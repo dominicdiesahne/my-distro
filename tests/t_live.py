@@ -37,6 +37,13 @@ def procs(text):
     return ('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
             '*"%s"*) P="$P ${d#/proc/}";; esac; done; ' % text)
 
+def chromium_procs():
+    """shell: P = the PIDs of Chromium's processes (1.7.0: Chromium names
+    itself after its real program, chromium.bin, the image's or an update's;
+    or after the starter /usr/lib/chromium/chromium)"""
+    return ('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+            '*"/usr/lib/chromium/chromium --"*|*"/chromium.bin --"*) P="$P ${d#/proc/}";; esac; done; ')
+
 def kill_f(text):
     """shell: kill the processes whose command line contains TEXT (pkill -f)"""
     return procs(text) + '[ -n "$P" ] && kill $P; true'
@@ -518,8 +525,8 @@ MPV_EXE = MPV_P + 'su dominic -c "cat /proc/$p/exe >/tmp/mpv-copy3" 2>&1; ls -l 
 vm.run(as_user('echo mpv camera=no microphone=yes home=none >> ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', MPV_NS, 'OWN-MOUNTS')
-check('... and it is the program at the guard\'s place there',
-      MPV_P + 'readlink /proc/$p/exe; ls -l /proc/$p/root/usr/bin/mpv', '-rwx--x--x')
+check('... and it is the program from .my-guard (my-guard-exec\'s open file)',
+      MPV_P + 'readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv')
 check('... the user can\'t copy it through /proc/PID/exe', MPV_EXE, 'Permission denied')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
@@ -678,7 +685,7 @@ check('its pages run in a sandbox of their own (another user namespace)',
       procs('--type=renderer') + 'p=${P# }; p=${p%% *}; echo P=$p; [ -n "$p" ] && '
       '[ "$(readlink /proc/$p/ns/user)" != "$(readlink /proc/1/ns/user)" ] && echo OWN-USERNS', 'OWN-USERNS')
 check('with the screen reader on it was started with accessibility',
-      procs('/usr/lib/chromium/chromium --') + 'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | head -2',
+      chromium_procs() + 'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | head -2',
       '--force-renderer-accessibility')
 m = mark(); vm.keys('tab'); time.sleep(6)
 check('the reader says the link Tab goes to', said_since(m), 'First link here')
@@ -695,7 +702,7 @@ check('... and off again after it', as_user(A11Y), 'boolean false')
 # 1.7.0: the reader switched on while Chromium is open: Chromium shows its
 # pages to AT-SPI only when it was started so, so the reader starts it again
 # (SIGTERM saves its tabs, --restore-last-session brings them back)
-BROWSER = (procs('/usr/lib/chromium/chromium --') +
+BROWSER = (chromium_procs() +
            'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep -v -- --type=')
 vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/page.html '
                '>/tmp/chr.log 2>&1 &)'), 30)
