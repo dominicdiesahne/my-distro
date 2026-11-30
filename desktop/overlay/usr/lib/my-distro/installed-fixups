@@ -143,6 +143,9 @@ done
 # .my-guard there, which only my-guard-exec may open. Also gives .my-guard
 # and my-guard-exec this system's number of the group my-guard (added above
 # from the new version's groups).
+# 1.8.0: it also closes the real programs guarded scripts name
+# (chromium.bin of the image and of each Chromium update; an update from
+# 1.7.0 left those of its Chromium updates open)
 if [ -f "$R/usr/sbin/my-guard" ]; then
 	sh "$R/usr/sbin/my-guard" "$R" || echo "installed-fixups: my-guard failed" >&2
 fi

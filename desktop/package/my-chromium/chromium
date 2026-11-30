@@ -8,10 +8,18 @@
 #   follow org.a11y.Status later), so these options are needed; a reader
 #   switched on while Chromium runs starts it again through here (1.7.0)
 # - the proxy from Settings: Chromium reads http_proxy etc. (session-env)
+# - (1.8.0) the browser itself, chromium.bin, starts only through here, with
+#   your permissions (Settings, Permissions): my-guard guards this file and
+#   closes the programs the next line names; my-guard-exec opens them for
+#   this script, /usr/lib/chromium/chromium starts one. Where Chromium
+#   writes down how to start it (CHROME_WRAPPER: shortcuts to web pages) it
+#   names this file, not chromium.bin, which nobody may start.
+# my-guard-also: /usr/lib/chromium/chromium.bin /usr/lib/chromium-update/current/chromium.bin /usr/lib/chromium-update/*/chromium.bin
 set -- --password-store=basic --no-default-browser-check "$@"
 p=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
 if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
 	set -- --force-renderer-accessibility "$@"
 	export ACCESSIBILITY_ENABLED=1
 fi
+export CHROME_WRAPPER=/usr/bin/chromium
 exec /usr/lib/chromium/chromium "$@"

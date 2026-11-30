@@ -5,7 +5,10 @@ user network reaches the internet), Intel's iHD video driver is where libva
 looks, rootless podman as a normal user (1.0.0), Samba sharing to itself,
 ClamAV finds a test file. 1.7.0: the Chromium update (the real one if the
 list has one, after make chromium-update; fake ones for a damaged download,
-one that doesn't start, a killed install, removing it).
+one that doesn't start, a killed install, removing it). 1.8.0: chromium.bin
+(the image's and each update's) is closed: a normal user can't start it
+directly, Chromium still runs through /usr/bin/chromium, in my-sandbox and
+with restricted permissions.
 
     python3 tests/t_pkg.py PKGDIR [BUILD]
 
@@ -116,6 +119,13 @@ try:
     print('the image\'s Chromium: %s' % base, flush=True)
     check('the image\'s Chromium is chromium.bin behind the starter',
           'head -2 /usr/lib/chromium/chromium; ls /usr/lib/chromium/chromium.bin', '/usr/lib/chromium/chromium.bin')
+    # 1.8.0: closed by my-guard (in .my-guard; its place: a file nobody may
+    # start); it starts only through the guard of /usr/bin/chromium
+    check('... closed: in .my-guard, a file nobody may start at its place',
+          'ls -l /usr/lib/chromium/.my-guard/chromium.bin | cut -c1-10; head -c 17 /usr/lib/chromium/chromium.bin',
+          '# my-guard closed')
+    DIRECT = ('/usr/lib/chromium-update/current/chromium.bin --version; '
+              '/usr/lib/chromium-update/current/.my-guard/chromium.bin --version')
     check('no Chromium update yet: the image\'s runs', as_user('chromium --version'), 'Chromium ' + base_up)
     if REAL_CHROMIUM:
         new_up = REAL_CHROMIUM['version'].split('-')[0]
@@ -134,6 +144,14 @@ try:
         check('... in my-sandbox too', as_user('my-sandbox chromium --headless --disable-gpu --dump-dom '
                                                'data:text/html,SANDBOXED-NEW 2>/dev/null | grep -o SANDBOXED-NEW'),
               'SANDBOXED-NEW', 600)
+        # 1.8.0: closed like the image's, before it was switched to
+        check('... its chromium.bin started directly by a user: Permission denied',
+              as_user(DIRECT) + ' 2>&1 | grep -c "Permission denied"', '2')
+        check('... with restricted permissions (my-run\'s sandbox, its open file there)',
+              as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=read" '
+                      '> ~/.config/my-distro/permissions; chromium --headless --disable-gpu --dump-dom '
+                      'data:text/html,RESTRICTED-NEW 2>/dev/null | grep -o RESTRICTED-NEW; '
+                      'rm -f ~/.config/my-distro/permissions'), 'RESTRICTED-NEW', 600)
         vm.run(as_user('(chromium --headless --disable-gpu --remote-debugging-port=9223 about:blank '
                        '>/dev/null 2>&1 &)'), 30)
         time.sleep(20)
@@ -145,7 +163,7 @@ try:
                '*remote-debugging-port=9223*) P="$P ${d#/proc/}";; esac; done; [ -n "$P" ] && kill $P; true', 30)
         check('the guard and the screen reader starter are as before',
               'head -3 /usr/bin/chromium; grep -c "force-renderer-accessibility\\|/usr/lib/chromium/chromium" '
-              '/usr/bin/.chromium.real', 'exec /usr/bin/my-run /usr/bin/chromium')
+              '/usr/bin/.my-guard/chromium', 'exec /usr/bin/my-run /usr/bin/chromium')
         check('remove the Chromium update: the image\'s again',
               'my-pkg remove chromium 2>&1 | tail -2; ' + as_user('chromium --version') +
               '; ls /usr/lib/chromium-update 2>&1', 'Chromium ' + base_up)
@@ -167,6 +185,13 @@ try:
           '@chromium_update=999.0.0.3')
     check('a Chromium update installs', 'my-pkg install chromium 2>&1 | tail -2', 'is ready')
     check('... and runs', as_user('chromium --version'), 'Chromium 999.0.0.3')
+    check('... closed (1.8.0): .my-guard root:my-guard 0710, a file nobody may start at its place',
+          'ls -ld /usr/lib/chromium-update/current/.my-guard | awk \'{ print $1, $3, $4 }\'; '
+          'head -c 17 /usr/lib/chromium-update/current/chromium.bin', 'drwx--x--- root my-guard')
+    check('... started directly by a user: Permission denied', as_user(DIRECT) + ' 2>&1 | grep -c "Permission denied"',
+          '2')
+    check('... in my-sandbox (its open file in the sandbox)',
+          as_user('my-sandbox chromium --version 2>&1'), 'Chromium 999.0.0.3')
     check('... not offered any more', 'my-pkg chromium; echo RC=$?', 'RC=0')
     check('... made for another system it is not used (after a system update)',
           'cp /etc/my-distro/version /tmp/v; echo 9.9.9 > /etc/my-distro/version; ' + as_user('chromium --version') +
@@ -180,6 +205,8 @@ try:
           'Chromium 999.0.0.4')
     check('... one Chromium before is kept, nothing half-done left',
           'ls -A /usr/lib/chromium-update | tr "\\n" " "', '999.0.0.4-1_test1 current')
+    check('... both closed', 'for f in /usr/lib/chromium-update/*/chromium.bin; do head -c 17 $f; done; echo; ' +
+          as_user(DIRECT) + ' 2>&1 | grep -c "Permission denied"', '# my-guard closed# my-guard closed')
     check('"Update all" leaves it (the newest)', 'my-pkg upgrade 2>&1 | tail -1', 'up to date')
     check('remove: the image\'s Chromium again', 'my-pkg remove chromium 2>&1 | tail -1; ' + as_user('chromium --version') +
           '; ls /usr/lib/chromium-update 2>&1', 'Chromium ' + base_up)

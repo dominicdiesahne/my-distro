@@ -52,11 +52,15 @@ when it is complete and "chromium.bin --version" works. The image's starter
 (/usr/lib/chromium/chromium) runs it when it was installed for this version
 of the system. "my-pkg remove chromium" goes back to the image's Chromium.
 After a system update it is installed again for the new version, or removed
-when the new image's Chromium is as new.
+when the new image's Chromium is as new. (1.8.0) Its chromium.bin is closed
+like the image's before it is switched to: it goes into .my-guard in its
+folder, which only my-guard-exec may open, so it starts only through the
+guarded /usr/bin/chromium, with your permissions.
 
 Settings: /etc/my-distro/pkg.conf
 """
 import fcntl
+import grp
 import gzip
 import json
 import os
@@ -106,6 +110,12 @@ CHROMIUM_BASE = "/usr/lib/chromium/my-version"
 CHROMIUM_UPDATES = "/usr/lib/chromium-update"
 CHROMIUM_STAMP = "my-system"        # in a version's folder: the system it is for
 CHROMIUM_PROGRAM = "chromium.bin"   # the browser itself, in each Chromium folder
+# 1.8.0: chromium.bin is closed (usr/sbin/my-guard): it is in GUARD_DIR in
+# its folder (root and the group GUARD_GROUP, 0710), and a file that begins
+# with CLOSED_MARK, which nobody may start, is at its place
+GUARD_GROUP = "my-guard"
+GUARD_DIR = ".my-guard"
+CLOSED_MARK = b"# my-guard closed"
 
 # Tools that update a cache after files arrive in a folder (if they exist)
 CACHES = [
@@ -454,6 +464,61 @@ def chromium_base():
     return read_line(CHROMIUM_BASE)
 
 
+def is_closed(path):
+    """Is PATH the file my-guard leaves at a closed program's place?"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(CLOSED_MARK)) == CLOSED_MARK
+    except OSError:
+        return False
+
+
+def has_chromium(d):
+    """Does the Chromium folder D have the browser? (1.8.0: closed, it is in
+    D/.my-guard, which only root can look into; others go by the file at its
+    place, my-guard-exec checks the rest when it starts)"""
+    p = os.path.join(d, CHROMIUM_PROGRAM)
+    if not is_closed(p):
+        return os.access(p, os.X_OK)
+    q = os.path.join(d, GUARD_DIR, CHROMIUM_PROGRAM)
+    try:
+        os.stat(q)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return os.access(q, os.X_OK)
+
+
+def close_chromium(d):
+    """1.8.0: closes the browser in the Chromium folder D as my-guard does
+    (usr/sbin/my-guard, close_prog): D/chromium.bin into D/.my-guard
+    (root:my-guard 0710; the program 0755: Chromium's own sandbox needs it
+    readable), and a file nobody may start at its place. Only where the
+    group my-guard is (my-distro 1.7.0 on). Returns the program's path."""
+    p = os.path.join(d, CHROMIUM_PROGRAM)
+    try:
+        gid = grp.getgrnam(GUARD_GROUP).gr_gid
+    except KeyError:
+        return p
+    priv = os.path.join(d, GUARD_DIR)
+    q = os.path.join(priv, CHROMIUM_PROGRAM)
+    root = os.geteuid() == 0
+    os.makedirs(priv, exist_ok=True)
+    os.chown(priv, 0 if root else -1, gid)
+    os.chmod(priv, 0o710)
+    os.replace(p, q)
+    if root:
+        os.chown(q, 0, 0)
+    os.chmod(q, 0o755)
+    with open(p, "wb") as f:
+        f.write(CLOSED_MARK + b": %s is in the folder %s here. It starts only through the "
+                b"program that uses it, with your permissions (Settings, Permissions).\n"
+                % (CHROMIUM_PROGRAM.encode(), GUARD_DIR.encode()))
+    os.chmod(p, 0o644)
+    return q
+
+
 def chromium_current():
     """The folder of the Chromium update the starter runs, or None (then it
     runs the image's): "current" must lead to a folder in CHROMIUM_UPDATES
@@ -462,8 +527,7 @@ def chromium_current():
     if not os.path.islink(link):
         return None
     d = os.path.realpath(link)
-    if os.path.dirname(d) != os.path.realpath(CHROMIUM_UPDATES) or \
-            not os.access(os.path.join(d, CHROMIUM_PROGRAM), os.X_OK) or \
+    if os.path.dirname(d) != os.path.realpath(CHROMIUM_UPDATES) or not has_chromium(d) or \
             read_line(os.path.join(d, CHROMIUM_STAMP)) != installed_version():
         return None
     return d
@@ -522,6 +586,8 @@ def check_chromium_members(members, top):
             problems.append("%s is not in %s" % (m.name, top))
         elif not (m.isfile() or m.isdir() or m.issym()):
             problems.append("%s is not a file, folder or link" % m.name)
+        elif GUARD_DIR in p.split("/"):
+            problems.append("%s is in a %s folder (my-pkg makes that)" % (m.name, GUARD_DIR))
         elif m.issym() and (os.path.isabs(m.linkname) or not os.path.normpath(
                 os.path.join(os.path.dirname(p), m.linkname)).startswith(top + "/")):
             problems.append("%s leads out of its folder" % m.name)
@@ -532,15 +598,18 @@ def check_chromium_members(members, top):
     return problems
 
 
-def chromium_starts(program, version):
+def chromium_starts(program, version, folder):
     """Does the new Chromium start here? "chromium.bin --version" (no window,
     nothing written) must say "Chromium" and its version, e.g. "Chromium
-    157.0.7999.1 built on Debian GNU/Linux 13". (ok, what it said)"""
+    157.0.7999.1 built on Debian GNU/Linux 13". (ok, what it said)
+    1.8.0: its libraries come from FOLDER, where it is unpacked: it names
+    those of the folder it will be in by their full path."""
     upstream = version.split(":")[-1].rsplit("-", 1)[0]
+    env = dict(os.environ, LD_LIBRARY_PATH="%s:%s" % (folder, os.path.join(folder, "deps")))
     try:
         r = subprocess.run([program, "--version"], stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                           text=True, errors="replace", timeout=120)
+                           text=True, errors="replace", timeout=120, env=env)
         out = " ".join(r.stdout.split())
         return r.returncode == 0 and out.startswith("Chromium") and upstream in out, out
     except (OSError, subprocess.SubprocessError) as e:
@@ -584,7 +653,14 @@ def install_chromium(pkg, tarpath, base, done, total):
             raise
     new = os.path.join(stage, top)
 
-    ok, said = chromium_starts(os.path.join(new, CHROMIUM_PROGRAM), version)
+    # 1.8.0: closed before anything can start it (my-guard checks it again)
+    try:
+        program = close_chromium(new)
+    except OSError as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        forget_list(name, old_files, old_dirs)
+        raise Failed("The Chromium update was not installed: %s" % e)
+    ok, said = chromium_starts(program, version, new)
     if not ok:
         shutil.rmtree(stage, ignore_errors=True)
         forget_list(name, old_files, old_dirs)

@@ -705,6 +705,47 @@ check('... with its own sandbox (user namespaces work here)',
 check('"Web browser (sandbox)": Chromium inside my-sandbox, its own sandbox inside that',
       as_user('my-sandbox chromium --headless --disable-gpu --dump-dom data:text/html,SANDBOXED-PAGE 2>/tmp/chr-sb.log | '
               'grep -o SANDBOXED-PAGE; grep -c "No usable sandbox" /tmp/chr-sb.log'), 'SANDBOXED-PAGE', 600)
+# 1.8.0: the browser itself, chromium.bin, starts only through the guard of
+# /usr/bin/chromium, with the permissions: my-guard closed it (it names it in
+# "# my-guard-also:"). It is in /usr/lib/chromium/.my-guard (root:my-guard
+# 0710; the program 0755: Chromium's own sandbox needs it readable), its
+# place has a file nobody may start; my-guard-exec opens it for the starter.
+out = vm.run('ls -l /usr/lib/chromium/chromium.bin /usr/lib/chromium/.my-guard/chromium.bin /usr/lib/libmy-guard-exe.so '
+             '| awk \'{ print $1, $3, $NF }\'; ls -ld /usr/lib/chromium/.my-guard | awk \'{ print $1, $3, $4 }\'; '
+             'head -c 17 /usr/lib/chromium/chromium.bin; echo; cat /var/lib/my-guard/closed; '
+             'grep -c "^# my-guard-also: /usr/lib/chromium/chromium.bin" /usr/bin/.my-guard/chromium', 30)
+body = VM.body(out)
+results.append(('chromium.bin closed: in .my-guard (root:my-guard 0710, the program 0755), a file nobody may start '
+                'at its place, listed in /var/lib/my-guard/closed',
+                '-rw-r--r-- root /usr/lib/chromium/chromium.bin' in body and
+                '-rwxr-xr-x root /usr/lib/chromium/.my-guard/chromium.bin' in body and
+                'drwx--x--- root my-guard' in body and '# my-guard closed' in body and
+                '/usr/lib/libmy-guard-exe.so' in body and
+                re.search(r'^/usr/lib/chromium/chromium\.bin\s*$', body, re.M) is not None, body.strip()[-600:]))
+print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + '\n    ' + body.strip()[-600:], flush=True)
+check('started directly by a user, chromium.bin says Permission denied (at its place and in .my-guard)',
+      'su dominic -c "/usr/lib/chromium/chromium.bin --version; /usr/lib/chromium/.my-guard/chromium.bin --version" 2>&1 | '
+      'grep -c "Permission denied"', '2')
+check('... my-guard-exec doesn\'t take its place for a guard',
+      'su dominic -c "/usr/libexec/my-guard-exec /usr/lib/chromium/chromium.bin --version" 2>&1', 'not a guard')
+check('... the starter behind it, started directly, goes through the guard',
+      as_user('/usr/lib/chromium/chromium --version'), 'Chromium 156')
+# with permissions that take something from it: the starter in my-run's
+# sandbox, chromium.bin from its open file there, Chromium's sandbox inside
+vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=read" '
+               '>> ~/.config/my-distro/permissions'), 30)
+check('with restricted permissions Chromium shows a page (headless, in its sandbox)',
+      as_user('chromium --headless --disable-gpu --dump-dom data:text/html,RESTRICTED-PAGE 2>/tmp/chr-perm.log | '
+              'grep -o RESTRICTED-PAGE; echo NOSANDBOX=$(grep -c "No usable sandbox" /tmp/chr-perm.log)'),
+      'RESTRICTED-PAGE', 600)
+vm.run(as_user('(chromium --headless --disable-gpu --remote-debugging-port=9226 about:blank >/dev/null 2>&1 &)'), 30)
+time.sleep(25)
+check('... it runs in a mount namespace of its own (my-run\'s sandbox), from .my-guard',
+      chromium_procs() + 'for p in $P; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *--type=*) ;; *) B=$p ;; esac; '
+      'done; echo B=$B; readlink /proc/$B/exe; [ -n "$B" ] && '
+      '[ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+vm.run(kill_f('remote-debugging-port=9226') + '; sleep 2; ' +
+       as_user('sed -i /^chromium/d ~/.config/my-distro/permissions'), 30)
 # its window, with the screen reader on: Chromium then tells AT-SPI what is
 # on the page (the chromium wrapper adds --force-renderer-accessibility).
 # Which page it shows: asked through its debugging port (test only; that
@@ -717,6 +758,11 @@ vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-po
 time.sleep(90)
 vm.shot(SHOTS + '/11-chromium.png')
 check('the browser window shows the page', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
+# (1.8.0: the screen reader finds Chromium by /proc/PID/exe, which its user
+# may read: the program from .my-guard, named after /usr/lib/chromium/)
+check('the running browser is chromium.bin from .my-guard, as its user sees it',
+      chromium_procs() + 'for p in $P; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *--type=*) ;; *) B=$p ;; esac; '
+      'done; su dominic -c "readlink /proc/$B/exe"', '/usr/lib/chromium/.my-guard/chromium.bin')
 check('its pages run in a sandbox of their own (another user namespace)',
       procs('--type=renderer') + 'p=${P# }; p=${p%% *}; echo P=$p; [ -n "$p" ] && '
       '[ "$(readlink /proc/$p/ns/user)" != "$(readlink /proc/1/ns/user)" ] && echo OWN-USERNS', 'OWN-USERNS')

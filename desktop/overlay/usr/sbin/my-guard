@@ -31,12 +31,32 @@
 # update and install (installed-fixups); an update puts the new program over
 # its guard, my-guard guards it again. A program gone from the menus gets its
 # old place back; a guard whose program was removed goes too.
+#
+# 1.8.0: the real programs behind a guarded script. A script guards only
+# itself, not what it starts by path: /usr/bin/chromium starts
+# /usr/lib/chromium/chromium.bin, which anyone could start directly. A
+# guarded script names such programs in a line of its own:
+#     # my-guard-also: PATH...    (a * in PATH: any folder there)
+# my-guard closes each one that is there: the program goes into the folder
+# .my-guard next to it (root:my-guard 0710, like a guard's), 0755 (not 0711:
+# a program that makes its own sandbox, like Chromium, needs to be readable
+# for that; nobody can get into the folder to read it), and its place gets a
+# file that nobody may start ("Permission denied") which says where it went.
+# Its other files next to it stay as they are. my-guard-exec opens the
+# programs named without * for the script and hands them over as open
+# files (MY_GUARD_ALSO); the script starts one from there. The program needs
+# libmy-guard-exe.so to find its files next to its old place (Chromium's
+# install-tree links it in). A program no guarded script names any more gets
+# its place back. The closed ones are listed in /var/lib/my-guard/closed.
 R=${1:-}
 [ "$R" = / ] && R=""
 MARK='# my-run guard'
 PRIV=.my-guard                                # the folder next to the guards
 LIST=$R/var/lib/my-guard/folders              # (the folders it guarded in, for the cleanup)
 EXEC=$R/usr/libexec/my-guard-exec
+ALSO='# my-guard-also:'                       # (1.8.0: in a guarded script)
+CLOSED='# my-guard closed'                    # (the start of the file at a closed program's place)
+CLOSED_LIST=$R/var/lib/my-guard/closed
 
 guarded() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qs "^$MARK" "$1"; }
 
@@ -100,6 +120,31 @@ back() {
 	[ -L "$2" ] || chmod 755 "$2"
 }
 
+# is_closed FILE: is FILE what my-guard left at a closed program's place?
+is_closed() {
+	[ -f "$1" ] && [ ! -L "$1" ] &&
+		[ "$(head -c ${#CLOSED} "$1" 2>/dev/null | tr -d '\000')" = "$CLOSED" ]
+}
+
+# close_prog FILE (1.8.0): the program FILE (its folder as it really is)
+# into .my-guard next to it, a file nobody may start at its place
+close_prog() {
+	_d=${1%/*} _n=${1##*/}
+	if ! is_closed "$1"; then
+		[ -u "$1" ] || [ -g "$1" ] && return 1
+		mkdir -p "$_d/$PRIV" && own "$_d/$PRIV" || return 1
+		mv -f "$1" "$_d/$PRIV/$_n" || return 1
+		{ printf '%s: %s is in the folder .my-guard here. It starts only through the program that uses it, with your permissions (Settings, Permissions).\n' \
+			"$CLOSED" "$_n" > "$1" && chmod 644 "$1"; } ||
+			{ mv -f "$_d/$PRIV/$_n" "$1"; return 1; }
+		chown 0:0 "$1" 2>/dev/null
+	fi
+	[ -f "$_d/$PRIV/$_n" ] && [ ! -L "$_d/$PRIV/$_n" ] || return 1
+	own "$_d/$PRIV"
+	chown 0:0 "$_d/$PRIV/$_n" 2>/dev/null
+	chmod 755 "$_d/$PRIV/$_n"
+}
+
 progs=$(awk -F'|' '$0 !~ /^#/ && NF >= 2 { split($2, w, " "); print w[1] }' \
 	"$R/etc/my-panel/menu" "$R/var/lib/my-pkg/menu" 2>/dev/null | sort -u)
 
@@ -147,6 +192,29 @@ for p in $progs; do
 		back "$dir/$PRIV/$n" "$path"
 done
 
+# 1.8.0: the programs the guarded scripts name (my-guard-also), closed
+closed=""
+for g in $want; do
+	s=${g%/*}/$PRIV/${g##*/}
+	[ -f "$s" ] && [ "$(head -c 2 "$s" 2>/dev/null)" = "#!" ] || continue
+	set -f
+	words=$(sed -n "s/^$ALSO//p" "$s" 2>/dev/null)
+	for w in $words; do
+		case $w in /*) ;; *) continue ;; esac
+		set +f
+		for f in $R$w; do                        # (a * finds each folder)
+			[ -f "$f" ] && [ ! -L "$f" ] || continue
+			d=$(cd "${f%/*}" 2>/dev/null && pwd -P) || continue
+			f=$d/${f##*/}
+			case ${f##*/} in .*) continue ;; esac
+			case " $closed " in *" $f "*) continue ;; esac
+			close_prog "$f" && closed="$closed $f"
+		done
+		set -f
+	done
+	set +f
+done
+
 # Guards of programs no longer in a menu, and programs whose guard went
 folders=$(for p in $want; do echo "${p%/*}"; done
 	for d in usr/bin bin usr/sbin sbin; do echo "$R/$d"; done
@@ -160,7 +228,7 @@ for d in $(printf '%s\n' "$folders" | sort -u); do
 		*) n=${real##*/} ;;
 		esac
 		g=$dir/$n
-		case " $want " in
+		case " $want $closed " in
 		*" $g "*) continue ;;
 		esac
 		case $real in */.*.real) rollback_keep "$real" ;; esac
@@ -174,6 +242,17 @@ for d in $(printf '%s\n' "$folders" | sort -u); do
 done
 mkdir -p "${LIST%/*}" &&
 	for p in $want; do d=${p%/*}; echo "${d#"$R"}"; done | sort -u > "$LIST"
+
+# Closed programs that no guarded script names any more: back to their place
+for f in $(sed "s#^#$R#" "$CLOSED_LIST" 2>/dev/null); do
+	case " $closed " in *" $f "*) continue ;; esac
+	k=${f%/*}/$PRIV/${f##*/}
+	if [ -f "$k" ] && { is_closed "$f" || [ ! -e "$f" ]; }; then
+		mv -f "$k" "$f" && chmod 755 "$f"
+	fi
+	rmdir "${f%/*}/$PRIV" 2>/dev/null
+done
+[ -d "${CLOSED_LIST%/*}" ] && for f in $closed; do echo "${f#"$R"}"; done > "$CLOSED_LIST"
 
 # my-guard-exec runs with the group (the update package has it so; this is
 # for a group number of this system's own)

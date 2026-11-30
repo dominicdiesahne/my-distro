@@ -5,7 +5,9 @@
 # lock) with login/my-checkpass.c, login/my-lidd.c (laptop lid) and
 # login/my-vpnctl.c (the VPN window's root part), login/my-wificert.c (the Wi-Fi
 # window's: certificate files) and, since 1.7.0, login/my-guard-exec.c (starts
-# the programs behind my-guard's guards)
+# the programs behind my-guard's guards), and 1.8.0 login/my-guard-exe.c
+# (libmy-guard-exe.so: lets a program my-guard closed, Chromium's chromium.bin,
+# find its files and start itself again)
 #
 ################################################################################
 
@@ -31,6 +33,7 @@ define MY_LOGIN_BUILD_CMDS
 	$(MY_LOGIN_CC) -o $(@D)/my-vpnctl $(@D)/my-vpnctl.c
 	$(MY_LOGIN_CC) -o $(@D)/my-wificert $(@D)/my-wificert.c
 	$(MY_LOGIN_CC) -o $(@D)/my-guard-exec $(@D)/my-guard-exec.c
+	$(MY_LOGIN_CC) -shared -fPIC -o $(@D)/libmy-guard-exe.so $(@D)/my-guard-exe.c
 endef
 
 define MY_LOGIN_INSTALL_TARGET_CMDS
@@ -43,6 +46,7 @@ define MY_LOGIN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-vpnctl $(TARGET_DIR)/usr/bin/my-vpnctl
 	$(INSTALL) -D -m 0755 $(@D)/my-wificert $(TARGET_DIR)/usr/bin/my-wificert
 	$(INSTALL) -D -m 0755 $(@D)/my-guard-exec $(TARGET_DIR)/usr/libexec/my-guard-exec
+	$(INSTALL) -D -m 0755 $(@D)/libmy-guard-exe.so $(TARGET_DIR)/usr/lib/libmy-guard-exe.so
 endef
 
 # setuid root, so normal users can reboot (see my-power.c), open "Users and

@@ -14,6 +14,11 @@
 # Chromium from the Software app (make chromium-update, my-pkg) when one is
 # installed. my-version says which Debian version the image has.
 #
+# 1.8.0: my-guard (post-build.sh) closes chromium.bin: it moves into
+# /usr/lib/chromium/.my-guard and starts only through the guarded
+# /usr/bin/chromium (its "# my-guard-also:" line), with your permissions.
+# It needs libmy-guard-exe.so from my-login (install-tree links it in).
+#
 ################################################################################
 
 include $(BR2_EXTERNAL_MY_DISTRO_PATH)/package/my-chromium/debs.mk

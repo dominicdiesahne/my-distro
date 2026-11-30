@@ -6,17 +6,34 @@
 # (make chromium-update, make-packages.py: /usr/lib/chromium-update/VERSION),
 # so both look alike inside:
 #   chromium.bin            the browser (Debian's "chromium"; the image's
-#                           starter /usr/lib/chromium/chromium runs it)
+#                           starter /usr/lib/chromium/chromium runs it;
+#                           1.8.0: my-guard closes it, see below)
 #   *.pak, locales/ ...     its files; only our languages (LOCALE...)
 #   deps/                   the libraries it needs that the image doesn't
 #                           have, flat, each finding the others next to it
 #                           (libpulse's private one and NSS's modules too);
 #                           Chromium finds them through its RUNPATH
 # Without the Vulkan validation layer and mock driver (for developers).
+#
+# 1.8.0: my-guard closes chromium.bin (usr/sbin/my-guard, my-pkg): it moves
+# into DEST/.my-guard, where only my-guard-exec may go, and starts from the
+# file my-guard-exec opened. So chromium.bin
+#   - finds its libraries by their full path (RUNPATH /usr/lib/chromium and
+#     its deps/, or the update's folder), not $ORIGIN, which would be .my-guard
+#   - has libmy-guard-exe.so (login/my-guard-exe.c) first among its
+#     libraries: Chromium finds its files (resources, locales, ICU, V8) next
+#     to its old place and starts its zygote and helpers again from
+#     /proc/self/exe
+# DEST must be in a usr/lib folder; the part from usr/lib on is where it
+# will be on the system.
 set -e
 [ $# -ge 3 ] || { echo "usage: install-tree SRC DEST PATCHELF LOCALE..." >&2; exit 2; }
 src=$1 dest=$2 patchelf=$3
 shift 3
+case $dest in
+*/usr/lib/*) final=/usr/lib/${dest##*/usr/lib/} ;;
+*) echo "install-tree: $dest is not in a usr/lib folder" >&2; exit 2 ;;
+esac
 rm -rf "$dest"
 mkdir -p "$dest/deps" "$dest/locales"
 cp -a "$src/usr/lib/chromium/." "$dest/"
@@ -31,5 +48,6 @@ for f in "$dest"/deps/*.so*; do
 	[ -L "$f" ] || "$patchelf" --set-rpath '$ORIGIN' "$f"
 done
 mv "$dest/chromium" "$dest/chromium.bin"
-"$patchelf" --set-rpath '$ORIGIN:$ORIGIN/deps' "$dest/chromium.bin"
+"$patchelf" --set-rpath "$final:$final/deps" "$dest/chromium.bin"
+"$patchelf" --add-needed libmy-guard-exe.so "$dest/chromium.bin"
 "$patchelf" --set-rpath '$ORIGIN:$ORIGIN/deps' "$dest/chrome_crashpad_handler"
