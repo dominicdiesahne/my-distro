@@ -163,7 +163,8 @@ try:
     check('... the image\'s Chromium still runs', as_user('chromium --version'), 'Chromium ' + base_up)
     # A good one
     serve_index([fake_chromium('999.0.0.3-1~test1')])
-    check('the Software app is told', 'my-pkg list --porcelain | grep "^@chromium"', '@chromium_update=999.0.0.3')
+    check('the Software app is told', 'my-pkg chromium --refresh >/dev/null; my-pkg list --porcelain | grep "^@chromium"',
+          '@chromium_update=999.0.0.3')
     check('a Chromium update installs', 'my-pkg install chromium 2>&1 | tail -2', 'is ready')
     check('... and runs', as_user('chromium --version'), 'Chromium 999.0.0.3')
     check('... not offered any more', 'my-pkg chromium; echo RC=$?', 'RC=0')
@@ -293,9 +294,11 @@ try:
     # 1.7.0: smb://SERVER (no share name) opens Network share and lists the
     # server's shared folders at once. my-share writes what it listed to the
     # file MY_SHARE_DUMP names (a test hook): "rc=N", then the names.
-    # Samba here refuses guests (map to guest = never): rc=2, the window stays
-    # and waits for a user name and password; then a guest-readable share is
-    # added and the same address lists it.
+    # Samba lets a guest list its shares even with "map to guest = never"
+    # (anonymous IPC$), so the address lists them at once, without a login,
+    # and the window stays open for a click; then a guest-readable share is
+    # added and the same address lists it too. (A refused login, rc=2, is
+    # list-shares' check above.)
     if vm.run('pidof openbox || echo NOOPENBOX', 30).split('\n', 1)[-1].strip().startswith('NOOPENBOX'):
         print('SKIP my-share smb://SERVER (no desktop session in this VM)', flush=True)
     else:
@@ -303,12 +306,13 @@ try:
             vm.run('rm -f /tmp/share-dump', 30)
             vm.run("su dominic -c 'export DISPLAY=:0 MY_SHARE_DUMP=/tmp/share-dump; "
                    "(my-share " + addr + " >/dev/null 2>&1 &)'; sleep 20", 60)
-            out = vm.run('cat /tmp/share-dump; pgrep -f "my-share smb" >/dev/null && echo WINDOW=OPEN', 30)
+            out = vm.run('cat /tmp/share-dump; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline '
+                         '2>/dev/null)" in *"my-share smb"*) echo WINDOW=OPEN; break;; esac; done', 30)
             vm.run('killall my-share; true', 30)
             return out
         out = my_share('smb://127.0.0.1')
-        results.append(('my-share smb://SERVER lists as a guest first: refused (rc=2), window stays open',
-                        'rc=2' in out and 'WINDOW=OPEN' in out))
+        results.append(('my-share smb://SERVER lists the shares at once as a guest, window stays open',
+                        'rc=0' in out and 'Public' in out and 'WINDOW=OPEN' in out))
         print(results[-1], out[-300:], flush=True)
         vm.run("mkdir -p /srv/guest-share && chmod 755 /srv/guest-share && printf '\\n[GuestFolder]\\n\\tpath = /srv/guest-share\\n"
                "\\tguest ok = yes\\n' >> /etc/samba/smb.conf && sed -i 's/^[[:space:]]*map to guest = never/\\tmap to guest = Bad User/' "
