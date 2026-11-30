@@ -92,9 +92,13 @@ add)
 	;;
 remove)
 	dir=$(mounted_at)
-	[ -n "$dir" ] || exit 0
-	umount -l "/dev/$DEV"
-	case "$dir" in /media/?*) rmdir "$dir" 2>/dev/null ;; esac
+	# Only what was mounted here (/media). udev sends "remove" for every
+	# block device, also an internal disk's partitions when its partition
+	# table changes (the installer): one mounted elsewhere is left alone
+	# (1.7.0; before, the installer's target could be unmounted mid-copy).
+	case "$dir" in /media/?*) ;; *) exit 0 ;; esac
+	umount -l "$dir"
+	rmdir "$dir" 2>/dev/null
 	log "pulled out, unmounted $dir"
 	;;
 esac

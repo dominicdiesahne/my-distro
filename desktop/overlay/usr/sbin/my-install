@@ -677,6 +677,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 	sleep 1
 done
 [ -b "$ROOT" ] || die "$ROOT did not appear"
+# 1.7.0: and for udev to finish with the old ones the new partition table
+# removed: an event still queued would otherwise come after the mount below
+udevadm settle --timeout=60 2>>"$LOG"
 
 # (next to another system the EFI partition is that system's too: kept;
 # 1.6.0: encrypted on BIOS, the new boot partition)
