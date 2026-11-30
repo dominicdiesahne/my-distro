@@ -646,17 +646,18 @@ vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
 # 1.7.0: udev's "remove" for a partition (also when the installer changes a
 # partition table) unmounts it only if automount mounted it in /media; the
 # installer's /mnt/target once went away in the middle of the copy
-vm.run('dd if=/dev/zero of=/tmp/am.img bs=1M count=8 2>/dev/null; mkfs.ext4 -q -F /tmp/am.img; '
-       'L=$(losetup -f); losetup $L /tmp/am.img; echo $L > /tmp/am.dev; mkdir -p /mnt/am-test /media/AMTEST', 60)
+# (automount goes by the device name in /proc/mounts: a tmpfs mounted with
+# the source "/dev/amtest" stands for the partition; the live system has no
+# loop devices)
+vm.run('mkdir -p /mnt/am-test /media/AMTEST', 30)
 check('automount "remove" leaves a partition mounted elsewhere alone',
-      'L=$(cat /tmp/am.dev); mount $L /mnt/am-test; /usr/lib/my-distro/automount remove ${L#/dev/}; '
-      'grep -q " /mnt/am-test " /proc/mounts && echo STILL''MOUNTED; umount /mnt/am-test', 'STILLMOUNTED')
+      'mount -t tmpfs /dev/amtest /mnt/am-test; /usr/lib/my-distro/automount remove amtest; '
+      'grep -q "^/dev/amtest /mnt/am-test " /proc/mounts && echo STILL''MOUNTED; umount /mnt/am-test', 'STILLMOUNTED')
 check('... and unmounts one it mounted in /media',
-      'L=$(cat /tmp/am.dev); mount $L /media/AMTEST; /usr/lib/my-distro/automount remove ${L#/dev/}; sleep 1; '
+      'mount -t tmpfs /dev/amtest /media/AMTEST; /usr/lib/my-distro/automount remove amtest; sleep 1; '
       'grep -q " /media/AMTEST " /proc/mounts || [ -e /media/AMTEST ] || echo UNMOUNTED-AND-DIR''GONE',
       'UNMOUNTED-AND-DIRGONE')
-vm.run('L=$(cat /tmp/am.dev); umount /media/AMTEST /mnt/am-test 2>/dev/null; losetup -d $L; '
-       'rm -f /tmp/am.img /tmp/am.dev; rmdir /mnt/am-test /media/AMTEST 2>/dev/null; true', 30)
+vm.run('umount /media/AMTEST /mnt/am-test 2>/dev/null; rmdir /mnt/am-test /media/AMTEST 2>/dev/null; true', 30)
 # 1.6.0: the web browser is Chromium (Debian 13's build, desktop/package/
 # my-chromium) instead of NetSurf. A page with JavaScript and two links.
 PAGE = base64.b64encode(b'<!doctype html><html><head><title>Test page</title></head><body>'
