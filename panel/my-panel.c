@@ -34,6 +34,10 @@
  * - "Update to 0.9" next to the clock when a new version of my-distro is out.
  *   my-update watch writes that into ~/.cache/my-distro/update; a click
  *   opens System update (my-setup --update).
+ * - "Chromium update available: X" left of it (1.8.0) when the package list
+ *   offers a newer Chromium. my-update watch runs "my-pkg chromium --notify"
+ *   on the same schedule; that writes ~/.cache/my-distro/chromium. A click
+ *   opens the Software app (my-software) with its "Update Chromium" button.
  * - A speaker with the volume, when there is a sound card (ALSA's mixer;
  *   with PipeWire, 0.9.7, ALSA's "default" mixer is the default output's).
  *   Scroll on it: louder / quieter; click: sound off / on; right-click: the
@@ -103,10 +107,11 @@
 #define PKG_MENU   "/var/lib/my-pkg/menu"    /* programs from the Software app */
 #define ICONS_FILE "/etc/my-panel/icons"
 
-enum { HOVER_BLUETOOTH = -8, HOVER_BATTERY = -7, HOVER_VOLUME = -6, HOVER_WIFI = -5, HOVER_UPDATE = -4,
+enum { HOVER_CHROMIUM = -9, HOVER_BLUETOOTH = -8, HOVER_BATTERY = -7, HOVER_VOLUME = -6, HOVER_WIFI = -5, HOVER_UPDATE = -4,
        HOVER_CLOCK = -3, HOVER_NONE = -2, HOVER_START = -1 };
 
 #define UPDATE_FILE ".cache/my-distro/update"   /* in the home folder */
+#define CHROMIUM_FILE ".cache/my-distro/chromium"   /* the same, for Chromium (1.8.0) */
 #define VOLUME_FILE ".config/my-distro/volume"  /* in the home folder */
 #define VOLUME_STEP 5                            /* percent per scroll step */
 #define BATTERY_LOW 10                           /* percent: warn once */
@@ -170,6 +175,9 @@ static int clock_x, clock_w;  /* clock area on the panel */
 static char update_version[32];   /* "" = no update; else the new version */
 static int update_x, update_w;    /* its button (update_w = 0: not shown) */
 static time_t update_mtime;
+static char chromium_version[48]; /* "" = no Chromium update; else its version */
+static int chromium_x, chromium_w;
+static time_t chromium_mtime;
 static int wifi_level = -2;       /* -2 no Wi-Fi adapter, -1 not connected, 1-4 bars */
 static int wifi_x, wifi_w;        /* its button (wifi_w = 0: not shown) */
 static int bt_state = -1;         /* -1 no Bluetooth, 0 switched off, 1 on, 2 connected */
@@ -664,6 +672,53 @@ static int read_update_status(void)
 		return 0;
 	snprintf(update_version, sizeof update_version, "%s", found);
 	return 1;
+}
+
+/* Reads ~/.cache/my-distro/chromium (my-update watch, through my-pkg:
+ * "available = 150.0-1"), the same way. Returns 1 if the button changed. */
+static int read_chromium_status(void)
+{
+	char path[512], line[128], found[48] = "";
+	const char *home = getenv("HOME");
+	struct stat st;
+	FILE *f;
+
+	snprintf(path, sizeof path, "%s/%s", home ? home : "/", CHROMIUM_FILE);
+	if (stat(path, &st) != 0)
+		st.st_mtime = 0;
+	if (st.st_mtime == chromium_mtime)
+		return 0;
+	chromium_mtime = st.st_mtime;
+	if ((f = fopen(path, "r"))) {
+		while (fgets(line, sizeof line, f))
+			if (sscanf(line, " available = %47s", found) == 1)
+				break;
+		fclose(f);
+	}
+	if (strcmp(found, chromium_version) == 0)
+		return 0;
+	snprintf(chromium_version, sizeof chromium_version, "%s", found);
+	return 1;
+}
+
+/* "Chromium update: X" left of the update button (or the clock); a click
+ * opens the Software app, which has the "Update Chromium" button.
+ * Sets chromium_x / chromium_w. */
+static void draw_chromium(int right)
+{
+	char label[96];
+	int bh = panel_h - 2 * PAD;
+
+	chromium_w = 0;
+	if (!chromium_version[0])
+		return;
+	snprintf(label, sizeof label, _("Chromium update available: %s"), chromium_version);
+	chromium_w = text_width(bold, label) + 24;
+	chromium_x = right - PAD - chromium_w;
+	XftDrawRect(draw, hover == HOVER_CHROMIUM ? &c_active : &c_accent,
+	            chromium_x, PAD, chromium_w, bh);
+	text(draw, bold, hover == HOVER_CHROMIUM ? &c_text : &c_on_accent,
+	     chromium_x + 12, PAD, bh, label);
 }
 
 /* The "Update to X" button, left of the clock. Sets update_x / update_w. */
@@ -1200,6 +1255,8 @@ static void draw_panel(void)
 	draw_clock();
 	draw_update();
 	right = update_w ? update_x : clock_x;
+	draw_chromium(right);
+	right = chromium_w ? chromium_x : right;
 	draw_wifi(right);
 	right = wifi_w ? wifi_x : right;
 	draw_bluetooth(right);
@@ -1879,6 +1936,8 @@ static int panel_hit(int x)
 		return HOVER_CLOCK;
 	if (update_w && x >= update_x && x < update_x + update_w)
 		return HOVER_UPDATE;
+	if (chromium_w && x >= chromium_x && x < chromium_x + chromium_w)
+		return HOVER_CHROMIUM;
 	if (wifi_w && x >= wifi_x && x < wifi_x + wifi_w)
 		return HOVER_WIFI;
 	if (bt_w && x >= bt_x && x < bt_x + bt_w)
@@ -2183,6 +2242,8 @@ static void handle(XEvent *e)
 			open_calendar();
 		} else if (i == HOVER_UPDATE) {
 			run("my-setup --update");
+		} else if (i == HOVER_CHROMIUM) {
+			run("my-software");
 		} else if (i == HOVER_WIFI) {
 			run("my-wifi");
 		} else if (i == HOVER_BLUETOOTH) {
@@ -2414,7 +2475,7 @@ int main(int argc, char **argv)
 			draw_panel();
 		}
 
-		if (update_clock() | read_update_status() | read_wifi() | read_bluetooth() |
+		if (update_clock() | read_update_status() | read_chromium_status() | read_wifi() | read_bluetooth() |
 		    read_volume() | read_battery() || cfg.clock_seconds)
 			draw_panel();
 		if (cal_open)

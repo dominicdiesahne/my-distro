@@ -18,7 +18,15 @@ the list is genuine and the download matches it.
     my-pkg upgrade              newer versions of everything installed, and
                                 the Chromium update if there is one (root)
     my-pkg chromium             which Chromium runs, and if there is a newer
-                                one (exit code 10)
+                                one (exit code 10); --refresh downloads the
+                                list first; --notify (1.8.0, what the taskbar
+                                reads: my-update watch runs it) also writes
+                                ~/.cache/my-distro/chromium
+    my-pkg auto-chromium on|off|status
+                                install Chromium updates automatically (root;
+                                off by default): setting auto_chromium in
+                                /etc/my-distro/pkg.conf and a line in root's
+                                crontab that runs "my-pkg chromium-auto"
 
 Installing unpacks a package into / and writes down every file it brought in
 /var/lib/my-pkg/NAME.list; removing deletes exactly those files. A package
@@ -86,6 +94,13 @@ USE_INSTEAD = "the Software app"
 # /usr/lib/chromium/chromium (the image's starter) runs it when its my-system
 # names this version of my-distro, else the image's Chromium.
 CHROMIUM = "chromium"
+# 1.8.0: the taskbar's Chromium notice and the automatic update
+CHROMIUM_STATUS = os.path.join(".cache", "my-distro", "chromium")   # in the home folder
+CHROMIUM_SEEN = os.path.join(".cache", "my-distro", "chromium-seen")
+CHROMIUM_DONE = os.path.join(DB, "chromium-auto")      # root wrote: the version it installed
+ROOT_CRONTAB = "/etc/cron/crontabs/root"
+CRON_JOB = "/usr/bin/my-pkg chromium-auto"
+UPDATE_CONF = "/etc/my-distro/update.conf"
 CHROMIUM_KIND = "chromium"
 CHROMIUM_BASE = "/usr/lib/chromium/my-version"
 CHROMIUM_UPDATES = "/usr/lib/chromium-update"
@@ -901,6 +916,7 @@ def list_porcelain(idx, inst):
     say("@chromium=%s" % chromium_base())
     say("@chromium_running=%s" % chromium_running())
     say("@chromium_update=%s" % (offer["version"] if offer else ""))
+    say("@chromium_auto=%d" % auto_chromium_on())     # 1.8.0
     seen = set()
     for pkg in (idx["packages"] if idx else []):
         have = inst.get(pkg["name"])
@@ -1039,10 +1055,63 @@ def cmd_after_update(args):
         return install(plan(avail, idx, inst, asked=False), idx)
 
 
+def home_file(rel):
+    return os.path.join(os.path.expanduser("~"), rel)
+
+
+def write_chromium_status(version):
+    """What the taskbar reads: "available = VERSION", or an empty file."""
+    path = home_file(CHROMIUM_STATUS)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            if version:
+                f.write("available = %s\n" % version)
+        os.replace(path + ".new", path)
+    except OSError:
+        pass
+
+
+def notify(title, text):
+    try:
+        subprocess.run(["my-notify", "-i", "web-browser", title, text],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def chromium_installed_notice():
+    """The automatic update (root, chromium-auto) wrote the version it
+    installed to CHROMIUM_DONE: say so once for this user."""
+    done = read_line(CHROMIUM_DONE)
+    if not done or done == read_line(home_file(CHROMIUM_SEEN)):
+        return
+    try:
+        os.makedirs(os.path.dirname(home_file(CHROMIUM_SEEN)), exist_ok=True)
+        with open(home_file(CHROMIUM_SEEN), "w") as f:
+            f.write(done + "\n")
+    except OSError:
+        return
+    notify("Chromium %s is installed" % done, "Restart Chromium to use it.")
+
+
 def cmd_chromium(args):
     """Which Chromium starts, and whether the package list (the last one
-    downloaded; --refresh: download it first) has a newer one: exit code 10."""
-    idx = refresh(quiet=True) if "--refresh" in args else load_index()
+    downloaded; --refresh: download it first) has a newer one: exit code 10.
+    --notify: also write what the taskbar shows, and say once that the
+    automatic update installed one (without --refresh it reads the saved
+    list only: no network)."""
+    try:
+        idx = refresh(quiet=True) if "--refresh" in args else load_index()
+    except Failed:
+        if "--notify" not in args:
+            raise
+        idx = load_index()                       # offline: what we have
+    if "--notify" in args:
+        offer = chromium_offer(idx)
+        write_chromium_status(offer["version"] if offer else "")
+        chromium_installed_notice()
+        return 10 if offer else 0
     base, running, cur = chromium_base(), chromium_running(), chromium_current()
     if not base:
         say("This system has no Chromium of its own.")
@@ -1060,15 +1129,124 @@ def cmd_chromium(args):
     return 0
 
 
+# --- Automatic Chromium updates (1.8.0) -------------------------------------------------
+
+def auto_chromium_on():
+    return read_conf(CONF_FILE, {"auto_chromium": "no"}).get("auto_chromium", "no").lower() \
+        in ("yes", "on", "true", "1")
+
+
+def set_conf_value(key, value):
+    """key = value in pkg.conf (the other lines stay)."""
+    try:
+        with open(CONF_FILE) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    out, done = [], False
+    for line in lines:
+        if not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key and "=" in line:
+            if not done:
+                out.append("%s = %s" % (key, value))
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append("%s = %s" % (key, value))
+    tmp = CONF_FILE + ".new"
+    with open(tmp, "w") as f:
+        f.write("\n".join(out) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, CONF_FILE)
+
+
+def cron_hours():
+    """The schedule of the system update check (update.conf), as a cron step"""
+    try:
+        h = float(read_conf(UPDATE_CONF, {"check_every_hours": "6"})["check_every_hours"])
+    except ValueError:
+        h = 6
+    return max(1, min(24, int(h)))
+
+
+def set_cron(on):
+    """Root's crontab: the lines of the automatic update are added or
+    removed (the others stay). crond reads the change by itself."""
+    try:
+        with open(ROOT_CRONTAB) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    lines = [l for l in lines if CRON_JOB not in l]
+    if on:
+        lines.append("17 */%d * * * %s >/dev/null 2>&1" % (cron_hours(), CRON_JOB))
+        lines.append("@reboot sleep 180; %s >/dev/null 2>&1" % CRON_JOB)   # (a computer that is often off)
+    os.makedirs(os.path.dirname(ROOT_CRONTAB), mode=0o700, exist_ok=True)
+    tmp = ROOT_CRONTAB + ".new"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines) + "\n" if lines else "")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, ROOT_CRONTAB)
+
+
+def cmd_auto_chromium(args):
+    if args[:1] == ["status"]:
+        say("auto_chromium = %s" % ("yes" if auto_chromium_on() else "no"))
+        return 0
+    if args[:1] not in (["on"], ["off"]):
+        say("usage: my-pkg auto-chromium on | off | status")
+        return 1
+    if not need_root("Changing this", USE_INSTEAD):
+        return 1
+    on = args[0] == "on"
+    set_conf_value("auto_chromium", "yes" if on else "no")
+    set_cron(on)
+    say("Chromium updates are installed automatically now." if on else
+        "Chromium updates are not installed automatically any more.")
+    return 0
+
+
+def cmd_chromium_auto(args):
+    """Run by root's crontab: with the setting on, download the list and
+    install the Chromium update if there is one; then note the version in
+    CHROMIUM_DONE (my-pkg chromium --notify tells the user: restart Chromium)."""
+    if not need_root("The automatic Chromium update", USE_INSTEAD):
+        return 1
+    if not auto_chromium_on():
+        return 0
+    with lock():
+        try:
+            idx = refresh(quiet=True)
+        except Failed as e:
+            say(str(e))
+            return 1
+        offer = chromium_offer(idx)
+        if not offer:
+            return 0
+        say("Installing Chromium %s" % offer["version"])
+        if install(plan([CHROMIUM], idx, installed()), idx) != 0:
+            return 1
+    try:
+        with open(CHROMIUM_DONE + ".new", "w") as f:
+            f.write(offer["version"] + "\n")
+        os.chmod(CHROMIUM_DONE + ".new", 0o644)
+        os.replace(CHROMIUM_DONE + ".new", CHROMIUM_DONE)
+    except OSError:
+        pass
+    return 0
+
+
 def main():
     args = sys.argv[1:]
-    cmds = {"refresh": cmd_refresh, "search": cmd_search, "info": cmd_info,
+    cmds = {"auto-chromium": cmd_auto_chromium, "chromium-auto": cmd_chromium_auto,
+            "refresh": cmd_refresh, "search": cmd_search, "info": cmd_info,
             "list": cmd_list, "install": cmd_install, "remove": cmd_remove,
             "upgrade": cmd_upgrade, "after-update": cmd_after_update,
             "chromium": cmd_chromium}
     if not args or args[0] not in cmds:
         say("usage: my-pkg refresh | search WORDS | info PKG | list [--installed] |\n"
-            "              install PKG... | remove PKG... | upgrade | chromium")
+            "              install PKG... | remove PKG... | upgrade | chromium |\n"
+            "              auto-chromium on|off|status")
         return 1
     try:
         return cmds[args[0]](args[1:])

@@ -15,6 +15,8 @@
  *                                                     settings, see my-backup)
  *   my-admin --pkg install|remove|upgrade [--with-dependents] NAME...
  *                            my-pkg with that command (the Software app)
+ *   my-admin --pkg auto-chromium on|off
+ *                            the automatic Chromium update (1.8.0)
  *   my-admin --sharing ARGS  /usr/lib/my-distro/sharing ARGS (Sharing window)
  *   my-admin --firmware ARGS /usr/lib/my-distro/firmware ARGS (Firmware
  *                            updates in System update)
@@ -180,6 +182,15 @@ static int pkg_args(int argc, char **argv, char **args)
 
 	if (argc < 3 || argc - 2 > MAX_PKG)
 		return 0;
+	if (strcmp(argv[2], "auto-chromium") == 0) {      /* 1.8.0: on | off */
+		if (argc != 4 || (strcmp(argv[3], "on") && strcmp(argv[3], "off")))
+			return 0;
+		args[n++] = "my-pkg";
+		args[n++] = argv[2];
+		args[n++] = argv[3];
+		args[n] = NULL;
+		return 1;
+	}
 	if (strcmp(argv[2], "install") && strcmp(argv[2], "remove") && strcmp(argv[2], "upgrade"))
 		return 0;
 	args[n++] = "my-pkg";
