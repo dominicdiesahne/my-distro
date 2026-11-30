@@ -21,7 +21,9 @@
  *   - (1.6.0) in Chromium, the links and fields Tab goes to. 1.7.0: the
  *     page's text too, with the same keys as in a terminal, while Chromium
  *     is the active window (see "Web pages" below), and the title of a
- *     page that has loaded. Turned on while Chromium is open, the reader
+ *     page that has loaded. 1.8.0: keys that jump to the next heading,
+ *     link, form field, landmark or table and move through a table's
+ *     cells ("Jumping through a page"). Turned on while Chromium is open, the reader
  *     starts Chromium again (with its tabs): only then does it show its
  *     pages to AT-SPI.
  * Outside terminals and web pages it has no "read the whole window" or
@@ -239,7 +241,8 @@ static void describe(AtspiAccessible *a)
  * focus moving (Tab, a click) moves the reading line to where it went; a
  * newly loaded page starts at its top. In a text field the keys are left
  * to Chromium (they select text there). The list is made again when the
- * page changed. */
+ * page changed. (1.8.0: and keys that jump through the page, see "Jumping
+ * through a page" below; a heading's line says its level.) */
 
 #define MAX_NODES 20000          /* objects looked at per page (a big page is slow) */
 #define MAX_LINES 5000
@@ -258,8 +261,31 @@ static int nodes;
 static AtspiAccessible *last_doc;    /* the page the focus was in last */
 static AtspiAccessible *moved_to;    /* where the focus went since the last key */
 static int focus_editable;           /* the focus is in a text field */
+static int line_fresh;               /* (1.8.0) the page is new: nothing read yet,
+                                      * jumping starts before its first line */
+
+/* (1.8.0) What the jump keys go to, in the order of the page: headings,
+ * links, form fields, landmarks, tables (see "Jumping through a page") */
+enum { NAV_HEADING, NAV_LINK, NAV_FIELD, NAV_LANDMARK, NAV_TABLE, NAV_KINDS };
+
+struct item {
+	int kind;
+	int line;                       /* the line it is in (or the next one) */
+	AtspiAccessible *at;
+};
+
+static GArray *items;                /* of struct item */
+static GHashTable *item_of;          /* those objects -> their item + 1 */
+static int item_at = -1;             /* the item jumped to last, */
+static int item_line = -1;           /* the reading line then (it counts while that is) */
 
 #define LINE(i) ((struct line *)g_ptr_array_index(lines, (i)))
+#define ITEM(i) (&g_array_index(items, struct item, (i)))
+
+static void clear_item(gpointer p)
+{
+	g_object_unref(((struct item *)p)->at);
+}
 
 static void free_line(gpointer p)
 {
@@ -299,14 +325,43 @@ static int is_control(AtspiRole r)
 	}
 }
 
+/* (1.8.0) ARIA landmarks: Chromium names them in the attribute
+ * "xml-roles" (and gives most the role LANDMARK); what is said for them */
+static const char *const landmarks[][2] = {
+	{ "banner", N_("banner") }, { "complementary", N_("complementary") },
+	{ "contentinfo", N_("content information") }, { "main", N_("main") },
+	{ "navigation", N_("navigation") }, { "region", N_("region") },
+	{ "search", N_("search") }, { "form", N_("form") },
+};
+#define LM_REGION 5
+#define LM_FORM   7
+
+/* The landmark in the attributes ATTRS (the first word of "xml-roles"), or -1 */
+static int landmark_of(GHashTable *attrs)
+{
+	const char *x = attrs ? g_hash_table_lookup(attrs, "xml-roles") : NULL;
+	size_t n;
+
+	if (!x)
+		return -1;
+	n = strcspn(x, " ");
+	for (size_t i = 0; i < G_N_ELEMENTS(landmarks); i++)
+		if (strlen(landmarks[i][0]) == n && !strncmp(x, landmarks[i][0], n))
+			return (int)i;
+	return -1;
+}
+
 /* Does A start a line of its own? Chromium says how the page shows it
- * (the "display" attribute: block, inline, ...); without that, its role. */
-static int is_block(AtspiAccessible *a, AtspiRole r)
+ * (the "display" attribute: block, inline, ...); without that, its role.
+ * (1.8.0) *XROLE: the landmark its attributes name, or -1 (they are looked
+ * at here anyway) */
+static int is_block(AtspiAccessible *a, AtspiRole r, int *xrole)
 {
 	GHashTable *attrs;
 	const char *display;
 	int block = -1;
 
+	*xrole = -1;
 	switch (r) {
 	case ATSPI_ROLE_LINK:
 	case ATSPI_ROLE_IMAGE:
@@ -321,6 +376,8 @@ static int is_block(AtspiAccessible *a, AtspiRole r)
 	case ATSPI_ROLE_TABLE_CELL:
 	case ATSPI_ROLE_TABLE_COLUMN_HEADER:
 	case ATSPI_ROLE_TABLE_ROW_HEADER:
+	case ATSPI_ROLE_COLUMN_HEADER:
+	case ATSPI_ROLE_ROW_HEADER:
 	case ATSPI_ROLE_DOCUMENT_WEB:
 	case ATSPI_ROLE_DOCUMENT_FRAME:
 	case ATSPI_ROLE_INTERNAL_FRAME:
@@ -337,6 +394,7 @@ static int is_block(AtspiAccessible *a, AtspiRole r)
 	if (attrs) {
 		if ((display = g_hash_table_lookup(attrs, "display")))
 			block = strncmp(display, "inline", 6) != 0 && strcmp(display, "contents") != 0;
+		*xrole = landmark_of(attrs);
 		g_hash_table_unref(attrs);
 	}
 	return block >= 0 ? block : 1;
@@ -363,6 +421,44 @@ static char *squeeze(const char *s)
 	return g_string_free(r, FALSE);
 }
 
+/* (1.8.0) A heading's level (Chromium's attribute "level", or the tag h1
+ * to h6), or 0 */
+static int heading_level(AtspiAccessible *a)
+{
+	GHashTable *attrs = atspi_accessible_get_attributes(a, NULL);
+	const char *v;
+	int level = 0;
+
+	if (attrs) {
+		if ((v = g_hash_table_lookup(attrs, "level")))
+			level = atoi(v);
+		else if ((v = g_hash_table_lookup(attrs, "tag")) && (v[0] == 'h' || v[0] == 'H') &&
+		         v[1] >= '1' && v[1] <= '6' && !v[2])
+			level = v[1] - '0';
+		g_hash_table_unref(attrs);
+	}
+	return level > 0 && level < 10 ? level : 0;
+}
+
+/* "Prices, heading, level 2" (1.8.0: with the level) */
+static char *heading_text(const char *text, AtspiAccessible *h)
+{
+	char *rname = atspi_accessible_get_localized_role_name(h, NULL);
+	int level = heading_level(h);
+	GString *s = g_string_new(text);
+
+	if (rname && *rname)
+		g_string_append_printf(s, "%s%s", s->len ? ", " : "", rname);
+	if (level) {
+		char *lv = g_strdup_printf(_("level %d"), level);
+
+		g_string_append_printf(s, "%s%s", s->len ? ", " : "", lv);
+		g_free(lv);
+	}
+	g_free(rname);
+	return g_string_free(s, FALSE);
+}
+
 /* The text collected so far becomes a line (of block AT) */
 static void flush(GString *cur, AtspiAccessible *at)
 {
@@ -376,16 +472,12 @@ static void flush(GString *cur, AtspiAccessible *at)
 		g_free(t);
 		return;
 	}
-	/* "Prices, heading" */
+	/* "Prices, heading, level 2" */
 	if (atspi_accessible_get_role(at, NULL) == ATSPI_ROLE_HEADING) {
-		char *rname = atspi_accessible_get_localized_role_name(at, NULL), *h;
+		char *h = heading_text(t, at);
 
-		if (rname && *rname) {
-			h = g_strdup_printf("%s, %s", t, rname);
-			g_free(t);
-			t = h;
-		}
-		g_free(rname);
+		g_free(t);
+		t = h;
 	}
 	{
 		struct line *l = g_new(struct line, 1);
@@ -394,6 +486,56 @@ static void flush(GString *cur, AtspiAccessible *at)
 		l->at = g_object_ref(at);
 		g_ptr_array_add(lines, l);
 	}
+}
+
+/* (1.8.0) Is table A only there to lay the page out (Chromium guesses so:
+ * "layout-guess")? Those are no tables for the reader. */
+static int is_layout_table(AtspiAccessible *a)
+{
+	GHashTable *attrs = atspi_accessible_get_attributes(a, NULL);
+	const char *v;
+	int r = 0;
+
+	if (attrs) {
+		r = (v = g_hash_table_lookup(attrs, "layout-guess")) && !strcmp(v, "true");
+		g_hash_table_unref(attrs);
+	}
+	return r;
+}
+
+static int has_name(AtspiAccessible *a)
+{
+	char *name = atspi_accessible_get_name(a, NULL);
+	int r = name && name[strspn(name, " \t\r\n")];
+
+	g_free(name);
+	return r;
+}
+
+/* (1.8.0) What A is for the jump keys (NAV_...), or -1; XROLE: the landmark
+ * its attributes name (is_block). Regions and forms are landmarks only with
+ * a name, as in ARIA. */
+static int item_kind(AtspiAccessible *a, AtspiRole r, int xrole)
+{
+	switch (r) {
+	case ATSPI_ROLE_HEADING:
+		return NAV_HEADING;
+	case ATSPI_ROLE_LINK:
+		return NAV_LINK;
+	case ATSPI_ROLE_TABLE:
+		return is_layout_table(a) ? -1 : NAV_TABLE;
+	default:
+		break;
+	}
+	if (is_control(r))
+		return NAV_FIELD;
+	if (r == ATSPI_ROLE_FORM && xrole < 0)
+		xrole = LM_FORM;
+	if (xrole == LM_REGION || xrole == LM_FORM)
+		return has_name(a) ? NAV_LANDMARK : -1;
+	if (xrole >= 0 || r == ATSPI_ROLE_LANDMARK)
+		return NAV_LANDMARK;
+	return -1;
 }
 
 static void flat(AtspiAccessible *a, AtspiAccessible *block, GString *cur, int depth);
@@ -449,18 +591,27 @@ static void flat(AtspiAccessible *a, AtspiAccessible *block, GString *cur, int d
 {
 	AtspiRole role;
 	AtspiText *t;
-	int blk;
+	int blk, xrole;
 
 	if (!a || depth > 60 || ++nodes > MAX_NODES || lines->len >= MAX_LINES)
 		return;
 	role = atspi_accessible_get_role(a, NULL);
-	blk = is_block(a, role);
+	blk = is_block(a, role, &xrole);
 	if (blk) {
 		flush(cur, block);
 		block = a;
 	}
-	if (!g_hash_table_contains(line_of, a))
+	if (!g_hash_table_contains(line_of, a)) {
+		int kind = item_kind(a, role, xrole);
+
 		g_hash_table_insert(line_of, g_object_ref(a), GINT_TO_POINTER(lines->len + 1));
+		if (kind >= 0) {
+			struct item it = { kind, (int)lines->len, g_object_ref(a) };
+
+			g_array_append_val(items, it);
+			g_hash_table_insert(item_of, g_object_ref(a), GINT_TO_POINTER(items->len));
+		}
+	}
 	if (is_control(role)) {
 		GString *s = describe_text(a);
 
@@ -526,20 +677,29 @@ static int line_index(AtspiAccessible *a)
 }
 
 /* Makes the lines of page DOC (again), keeping the reading line */
+static AtspiAccessible *tab_table;   /* (1.8.0) the table cell moved to last, see table_move */
+
 static void make_lines(AtspiAccessible *doc)
 {
-	AtspiAccessible *keep = NULL;
+	AtspiAccessible *keep = NULL, *keep_item = NULL;
 	GString *cur = g_string_new(NULL);
 	int i;
 
 	if (doc == lines_doc && line_at < (int)lines->len)
 		keep = g_object_ref(LINE(line_at)->at);
+	if (doc == lines_doc && item_at >= 0 && item_at < (int)items->len && item_line == line_at)
+		keep_item = g_object_ref(ITEM(item_at)->at);
 	if (doc != lines_doc) {
 		set_object(&lines_doc, doc);
 		line_at = 0;
+		line_fresh = 1;
+		set_object(&tab_table, NULL);
 	}
 	g_ptr_array_set_size(lines, 0);
 	g_hash_table_remove_all(line_of);
+	g_array_set_size(items, 0);
+	g_hash_table_remove_all(item_of);
+	item_at = -1;
 	nodes = 0;
 	flat(doc, doc, cur, 0);
 	flush(cur, doc);
@@ -551,6 +711,17 @@ static void make_lines(AtspiAccessible *doc)
 	}
 	if (line_at >= (int)lines->len)
 		line_at = lines->len ? (int)lines->len - 1 : 0;
+	/* (an item with no text of its own: the line after it; none at the end) */
+	for (guint k = 0; k < items->len; k++)
+		if (ITEM(k)->line >= (int)lines->len)
+			ITEM(k)->line = lines->len ? (int)lines->len - 1 : 0;
+	if (keep_item) {
+		gpointer v = g_hash_table_lookup(item_of, keep_item);
+
+		item_at = v ? GPOINTER_TO_INT(v) - 1 : -1;
+		item_line = line_at;
+		g_object_unref(keep_item);
+	}
 	lines_stale = 0;
 }
 
@@ -667,9 +838,21 @@ static int lines_ready(void)
 		make_lines(doc);
 	if (moved_to) {
 		int i = line_index(moved_to);
+		gpointer it = g_hash_table_lookup(item_of, moved_to);
 
-		if (i >= 0)
+		/* (1.8.0) a link or field that got the focus is where jumping
+		 * goes on from; the caret moving in the reading line keeps the
+		 * item jumped to */
+		if (i >= 0 && i != line_at) {
 			line_at = i;
+			line_fresh = 0;
+			item_at = -1;
+		}
+		if (it) {
+			item_at = GPOINTER_TO_INT(it) - 1;
+			item_line = line_at;
+			line_fresh = 0;
+		}
 		set_object(&moved_to, NULL);
 	}
 	return lines->len > 0;
@@ -797,37 +980,599 @@ static void raw_key(int keycode, Time t)
 	hush();
 }
 
-/* One of the reading keys (Ctrl+Shift+...) while Chromium is active */
-static void reading_key(KeySym sym, Time t)
+/* --- Jumping through a page (1.8.0) ---------------------------------------------------- */
+
+/* While Chromium is the active window, besides the reading keys:
+ *
+ *   Ctrl+Shift+H / L / F      the next heading (and its level) / link / form
+ *                             field (text field, button, check box, list...)
+ *   Ctrl+Shift+S              the next landmark ("section": navigation, main,
+ *                             banner, a named region...)
+ *   Ctrl+Shift+X              the next table: its size, caption, first cell
+ *   the same with Alt too     the previous one (Ctrl+Alt+Shift+H ...)
+ *   Ctrl+Alt+Shift+arrows     in a table, the cell left / right / above /
+ *                             below: its text, with the column's header when
+ *                             the column changes and the row's when the row does
+ *
+ * "No next heading" and so on at the end; the reading line stays then. A
+ * jump moves the reading line there (Ctrl+Shift+Down goes on from it); a
+ * link or field gets the keyboard focus too (Enter follows the link). The
+ * reading line coming into a table (any key) says the table's size first.
+ *
+ * The keys: Ctrl+Shift plus a letter, like the reading keys; Alt added goes
+ * back (Shift already being taken). Chromium's own Ctrl+Shift keys are T,
+ * N, W, Q, B, I, J, O, M, A, R, C, D, G (find the previous match), P, V, Z,
+ * Delete, Tab, Page Up/Down; H, L, F, S and X are free, also with a German
+ * keyboard (Y and Z swap places there). Openbox has Ctrl+Alt+arrows and
+ * Shift+Alt+arrows (the desktops), not Ctrl+Alt+Shift+arrows. The letters
+ * are taken also while a text field has the focus (a field jumped to gets
+ * it; Ctrl+Shift+F must go on from there), the arrows only outside text
+ * fields, like the reading keys (they select text in one).
+ *
+ * The page's objects that the keys go to are noted while its lines are made
+ * (flat: items, in the order of the page, each with its line). The item
+ * jumped to last (or a link or field that got the focus) counts while the
+ * reading line is still where that put it: the next one is after it. Else
+ * jumping starts at the reading line, which was read: the
+ * next heading, landmark or table is in a line below it; a link or field in
+ * the reading line itself can be the next one (it wasn't jumped to). */
+static const char *const no_item[NAV_KINDS][2] = {
+	{ N_("No previous heading"), N_("No next heading") },
+	{ N_("No previous link"), N_("No next link") },
+	{ N_("No previous form field"), N_("No next form field") },
+	{ N_("No previous landmark"), N_("No next landmark") },
+	{ N_("No previous table"), N_("No next table") },
+};
+
+static AtspiAccessible *jumped_to;   /* the link or field given the focus by a jump */
+static gint64 jumped_when;
+
+static AtspiAccessible *tab_cell;    /* the table cell moved to last: in tab_table, */
+static int tab_row, tab_col, tab_line = -1;   /* there (in the cells it spans), reading line */
+
+/* Is A (or a parent of it, a few levels up) BOX? */
+static int inside(AtspiAccessible *a, AtspiAccessible *box)
 {
+	AtspiAccessible *p = a ? g_object_ref(a) : NULL;
+	int r = 0;
+
+	for (int depth = 0; p && depth < 12; depth++) {
+		AtspiAccessible *up;
+
+		if (p == box) {
+			r = 1;
+			break;
+		}
+		if (p == lines_doc)
+			break;
+		up = atspi_accessible_get_parent(p, NULL);
+		g_object_unref(p);
+		p = up;
+	}
+	if (p)
+		g_object_unref(p);
+	return r;
+}
+
+/* The first line in A (a table cell), or -1 (it has no text) */
+static int first_line_in(AtspiAccessible *a)
+{
+	gpointer v = a ? g_hash_table_lookup(line_of, a) : NULL;
+	int i = v ? GPOINTER_TO_INT(v) - 1 : -1;
+
+	return i >= 0 && i < (int)lines->len && inside(LINE(i)->at, a) ? i : -1;
+}
+
+/* The text of the lines in A (a table cell, a caption), else its name;
+ * NULL: none */
+static char *text_in(AtspiAccessible *a)
+{
+	GString *s = g_string_new(NULL);
+	int i = first_line_in(a);
+
+	for (int n = 0; i >= 0 && i < (int)lines->len && n < 10 && inside(LINE(i)->at, a); i++, n++)
+		g_string_append_printf(s, "%s%s", s->len ? " " : "", LINE(i)->text);
+	if (!s->len && a) {
+		char *name = atspi_accessible_get_name(a, NULL);
+		char *sq = name ? squeeze(name) : NULL;
+
+		if (sq)
+			g_string_append(s, sq);
+		g_free(sq);
+		g_free(name);
+	}
+	if (!s->len) {
+		g_string_free(s, TRUE);
+		return NULL;
+	}
+	return g_string_free(s, FALSE);
+}
+
+static int is_cell(AtspiRole r)
+{
+	return r == ATSPI_ROLE_TABLE_CELL || r == ATSPI_ROLE_TABLE_COLUMN_HEADER ||
+	       r == ATSPI_ROLE_TABLE_ROW_HEADER || r == ATSPI_ROLE_COLUMN_HEADER ||
+	       r == ATSPI_ROLE_ROW_HEADER;
+}
+
+/* The table line I is in (not one for the layout), or NULL; *CELL (if not
+ * NULL): its cell there, or NULL */
+static AtspiAccessible *table_at_line(int i, AtspiAccessible **cell)
+{
+	AtspiAccessible *p, *table = NULL, *c = NULL;
+
+	if (cell)
+		*cell = NULL;
+	if (i < 0 || i >= (int)lines->len)
+		return NULL;
+	p = g_object_ref(LINE(i)->at);
+	for (int depth = 0; p && depth < 12 && p != lines_doc; depth++) {
+		AtspiRole r = atspi_accessible_get_role(p, NULL);
+		AtspiAccessible *up;
+
+		if (!c && is_cell(r))
+			c = g_object_ref(p);
+		if (r == ATSPI_ROLE_TABLE) {
+			if (!is_layout_table(p))
+				table = g_object_ref(p);
+			break;
+		}
+		up = atspi_accessible_get_parent(p, NULL);
+		g_object_unref(p);
+		p = up;
+	}
+	if (p)
+		g_object_unref(p);
+	if (cell && table)
+		*cell = c;
+	else if (c)
+		g_object_unref(c);
+	return table;
+}
+
+/* "Table, 3 rows, 2 columns, Prices" */
+static char *table_intro(AtspiAccessible *table)
+{
+	AtspiTable *t = atspi_accessible_get_table_iface(table);
+	int rows = t ? atspi_table_get_n_rows(t, NULL) : 0, cols = t ? atspi_table_get_n_columns(t, NULL) : 0;
+	AtspiAccessible *cap = t ? atspi_table_get_caption(t, NULL) : NULL;
+	char *caption = cap ? text_in(cap) : NULL, *rs, *cs, *r;
+
+	rows = MAX(rows, 0);
+	cols = MAX(cols, 0);
+	if (!caption) {
+		char *name = atspi_accessible_get_name(table, NULL);
+
+		if (name && *name)
+			caption = squeeze(name);
+		g_free(name);
+	}
+	rs = g_strdup_printf(ngettext("%d row", "%d rows", rows), rows);
+	cs = g_strdup_printf(ngettext("%d column", "%d columns", cols), cols);
+	r = g_strdup_printf(_("Table, %s, %s"), rs, cs);
+	if (caption && *caption) {
+		char *rc = g_strdup_printf("%s, %s", r, caption);
+
+		g_free(r);
+		r = rc;
+	}
+	g_free(rs);
+	g_free(cs);
+	g_free(caption);
+	if (cap)
+		g_object_unref(cap);
+	if (t)
+		g_object_unref(t);
+	return r;
+}
+
+/* The reading line went from line OLD to line_at: "Table, ... rows, ..."
+ * before TEXT if it came into a table; said */
+static void say_moved(int old, const char *text)
+{
+	AtspiAccessible *now = old != line_at ? table_at_line(line_at, NULL) : NULL;
+	AtspiAccessible *before = now ? table_at_line(old, NULL) : NULL;
+
+	if (now && now != before) {
+		char *intro = table_intro(now), *s = g_strdup_printf("%s. %s", intro, text);
+
+		say(s);
+		g_free(s);
+		g_free(intro);
+	} else {
+		say(text);
+	}
+	if (now)
+		g_object_unref(now);
+	if (before)
+		g_object_unref(before);
+}
+
+/* Where CELL is in table T (its first row and column), 1 if found */
+static int cell_position(AtspiTable *t, AtspiAccessible *cell, int *row, int *col)
+{
+	AtspiTableCell *tc = atspi_accessible_get_table_cell(cell);
+	int rows, cols;
+
+	if (tc) {
+		gint r = -1, c = -1;
+		AtspiAccessible *check;
+
+		atspi_table_cell_get_position(tc, &r, &c, NULL);
+		g_object_unref(tc);
+		/* (older libatspi got the position wrong: checked) */
+		if (r >= 0 && c >= 0 && (check = atspi_table_get_accessible_at(t, r, c, NULL))) {
+			int same = check == cell;
+
+			g_object_unref(check);
+			if (same) {
+				*row = r;
+				*col = c;
+				return 1;
+			}
+		}
+	}
+	/* else look at each cell (row by row: the first place of one that
+	 * spans several) */
+	rows = atspi_table_get_n_rows(t, NULL);
+	cols = atspi_table_get_n_columns(t, NULL);
+	if (rows <= 0 || cols <= 0 || rows * cols > 4000)
+		return 0;
+	for (int r = 0; r < rows; r++)
+		for (int c = 0; c < cols; c++) {
+			AtspiAccessible *a = atspi_table_get_accessible_at(t, r, c, NULL);
+			int same = a == cell;
+
+			if (a)
+				g_object_unref(a);
+			if (same) {
+				*row = r;
+				*col = c;
+				return 1;
+			}
+		}
+	return 0;
+}
+
+static void set_table_cell(AtspiAccessible *table, AtspiAccessible *cell, int row, int col)
+{
+	int i = first_line_in(cell);
+
+	if (i >= 0)
+		line_at = i;              /* (an empty cell has no line: it stays) */
+	set_object(&tab_table, table);
+	set_object(&tab_cell, cell);
+	tab_row = row;
+	tab_col = col;
+	tab_line = line_at;
+	line_fresh = 0;
+}
+
+static void table_jump(AtspiAccessible *table);
+
+/* Ctrl+Alt+Shift+arrows: to the cell DR rows down, DC columns right (one
+ * of them is 0) */
+static void table_move(int dr, int dc)
+{
+	AtspiAccessible *table, *cell = NULL, *next = NULL, *h;
+	AtspiTable *t = NULL;
+	int r, c, r0, c0, rows, cols, nr, nc;
+	const char *edge = NULL;
+	char *txt;
+	GString *s;
+
+	if (tab_table && tab_cell && line_at == tab_line) {
+		/* (where the last move went: a cell spanning several rows or
+		 * columns, an empty cell, which has no line) */
+		table = g_object_ref(tab_table);
+		cell = g_object_ref(tab_cell);
+		r = tab_row;
+		c = tab_col;
+	} else {
+		table = table_at_line(line_at, &cell);
+		r = c = -1;
+	}
+	if (table)
+		t = atspi_accessible_get_table_iface(table);
+	if (t && !cell) {
+		table_jump(table);        /* (in its caption: to its first cell) */
+		goto out;
+	}
+	if (!t || !cell_position(t, cell, &r0, &c0)) {
+		say(_("Not in a table"));
+		goto out;
+	}
+	if (r < r0 || c < c0) {
+		r = r0;
+		c = c0;
+	}
+	rows = atspi_table_get_n_rows(t, NULL);
+	cols = atspi_table_get_n_columns(t, NULL);
+	nr = r;
+	nc = c;
+	if (dc > 0 && (nc = c0 + MAX(1, atspi_table_get_column_extent_at(t, r0, c0, NULL))) >= cols)
+		edge = _("End of row");
+	else if (dc < 0 && (nc = c0 - 1) < 0)
+		edge = _("Beginning of row");
+	else if (dr > 0 && (nr = r0 + MAX(1, atspi_table_get_row_extent_at(t, r0, c0, NULL))) >= rows)
+		edge = _("Bottom of column");
+	else if (dr < 0 && (nr = r0 - 1) < 0)
+		edge = _("Top of column");
+	if (edge) {
+		say(edge);
+		goto out;
+	}
+	next = atspi_table_get_accessible_at(t, nr, nc, NULL);
+	s = g_string_new(NULL);
+	/* the headers (not when it is the header itself) */
+	for (int k = 0; k < 2; k++) {
+		if (k == 0 ? nr == r : nc == c)
+			continue;
+		h = k == 0 ? atspi_table_get_row_header(t, nr, NULL) : atspi_table_get_column_header(t, nc, NULL);
+		if (!h)
+			continue;
+		if (h != next && (txt = text_in(h))) {
+			g_string_append_printf(s, "%s%s", s->len ? ", " : "", txt);
+			g_free(txt);
+		}
+		g_object_unref(h);
+	}
+	txt = next ? text_in(next) : NULL;
+	g_string_append_printf(s, "%s%s", s->len ? ", " : "", txt ? txt : _("blank"));
+	g_free(txt);
+	item_at = -1;
+	if (next)
+		set_table_cell(table, next, nr, nc);
+	say(s->str);
+	g_string_free(s, TRUE);
+out:
+	if (next)
+		g_object_unref(next);
+	if (t)
+		g_object_unref(t);
+	if (cell)
+		g_object_unref(cell);
+	if (table)
+		g_object_unref(table);
+}
+
+/* A table jumped to: its size and caption, and its first cell, where the
+ * reading line goes */
+static void table_jump(AtspiAccessible *table)
+{
+	AtspiTable *t = atspi_accessible_get_table_iface(table);
+	AtspiAccessible *first = t ? atspi_table_get_accessible_at(t, 0, 0, NULL) : NULL;
+	char *intro = table_intro(table), *txt, *s;
+
+	if (first) {
+		set_table_cell(table, first, 0, 0);
+		txt = text_in(first);
+	} else {
+		txt = g_strdup(LINE(line_at)->text);
+	}
+	s = g_strdup_printf("%s. %s", intro, txt ? txt : _("blank"));
+	say(s);
+	g_free(s);
+	g_free(txt);
+	g_free(intro);
+	if (first)
+		g_object_unref(first);
+	if (t)
+		g_object_unref(t);
+}
+
+/* "Site, navigation landmark" */
+static char *landmark_text(AtspiAccessible *a)
+{
+	GHashTable *attrs = atspi_accessible_get_attributes(a, NULL);
+	int x = landmark_of(attrs);
+	char *name = atspi_accessible_get_name(a, NULL), *what, *r;
+
+	if (attrs)
+		g_hash_table_unref(attrs);
+	if (x < 0 && atspi_accessible_get_role(a, NULL) == ATSPI_ROLE_FORM)
+		x = LM_FORM;
+	if (x >= 0)
+		what = g_strdup_printf(_("%s landmark"), _(landmarks[x][1]));
+	else
+		what = atspi_accessible_get_localized_role_name(a, NULL);
+	r = name && *name ? g_strdup_printf("%s, %s", name, what ? what : "") : g_strdup(what ? what : "");
+	g_free(name);
+	g_free(what);
+	return r;
+}
+
+/* A link's text without the U+FFFC of what is in it (a picture without a
+ * name: nothing) */
+static char *link_text(AtspiAccessible *a)
+{
+	AtspiText *t = atspi_accessible_get_text_iface(a);
+	char *txt = t ? atspi_text_get_text(t, 0, 500, NULL) : NULL, *r;
+	GString *s = g_string_new(NULL);
+
+	for (const char *p = txt ? txt : ""; *p; p = g_utf8_next_char(p))
+		if (g_utf8_get_char(p) != 0xfffc)
+			g_string_append_unichar(s, g_utf8_get_char(p));
+	r = squeeze(s->str);
+	g_string_free(s, TRUE);
+	g_free(txt);
+	if (t)
+		g_object_unref(t);
+	return r;
+}
+
+/* What is said for item IT jumped to */
+static char *item_text(struct item *it)
+{
+	switch (it->kind) {
+	case NAV_HEADING:
+		if (LINE(it->line)->at == it->at)
+			return g_strdup(LINE(it->line)->text);   /* "Prices, heading, level 2" */
+		return heading_text("", it->at);
+	case NAV_LINK: {
+		char *name = atspi_accessible_get_name(it->at, NULL);
+		char *rname = atspi_accessible_get_localized_role_name(it->at, NULL), *r;
+
+		if (!name || !name[strspn(name, " \t\r\n")]) {
+			g_free(name);
+			name = link_text(it->at);
+		}
+		r = g_strdup_printf("%s%s%s", name ? name : "", name && *name ? ", " : "", rname ? rname : "");
+		g_free(name);
+		g_free(rname);
+		return r;
+	}
+	case NAV_LANDMARK: {
+		char *what = landmark_text(it->at);
+		char *r = g_strdup_printf("%s. %s", what, LINE(it->line)->text);
+
+		g_free(what);
+		return r;
+	}
+	default: {                        /* a field: "Name, entry, Anna" */
+		GString *s = describe_text(it->at);
+
+		return g_string_free(s, FALSE);
+	}
+	}
+}
+
+/* Gives A (a link, a field) the keyboard focus, if it can have it */
+static void focus_item(AtspiAccessible *a)
+{
+	AtspiComponent *c;
+
+	if (!has_state(a, ATSPI_STATE_FOCUSABLE) || has_state(a, ATSPI_STATE_FOCUSED) ||
+	    !(c = atspi_accessible_get_component_iface(a)))
+		return;
+	/* (what it is was said: on_focus doesn't say it again) */
+	set_object(&jumped_to, a);
+	jumped_when = g_get_monotonic_time();
+	atspi_component_grab_focus(c, NULL);
+	g_object_unref(c);
+}
+
+/* To the next (DIR 1) or previous (-1) item of kind KIND */
+static void jump(int kind, int dir)
+{
+	int n = (int)items->len, cur = -1, found = -1, old = line_at;
+	int at = line_fresh ? -1 : line_at;     /* (a new page: before its first line) */
+	struct item *it;
+	char *text;
+
+	if (!line_fresh && item_at >= 0 && item_at < n && item_line == line_at)
+		cur = item_at;
+	if (dir > 0) {
+		for (int i = cur >= 0 ? cur + 1 : 0; i < n && found < 0; i++)
+			if (ITEM(i)->kind == kind &&
+			    (cur >= 0 || ITEM(i)->line > at ||
+			     (ITEM(i)->line == at && (kind == NAV_LINK || kind == NAV_FIELD))))
+				found = i;
+	} else {
+		for (int i = cur >= 0 ? cur - 1 : n - 1; i >= 0 && found < 0; i--)
+			if (ITEM(i)->kind == kind && (cur >= 0 || ITEM(i)->line < at))
+				found = i;
+	}
+	if (found < 0) {
+		say(_(no_item[kind][dir > 0]));
+		return;
+	}
+	it = ITEM(found);
+	item_at = found;
+	line_at = item_line = it->line;
+	line_fresh = 0;
+	if (kind == NAV_TABLE) {
+		table_jump(it->at);       /* (the reading line: its first cell) */
+		item_line = line_at;
+		return;
+	}
+	text = item_text(it);
+	say_moved(old, text);
+	g_free(text);
+	if (kind == NAV_LINK || kind == NAV_FIELD)
+		focus_item(it->at);
+}
+
+/* One of the reading keys (Ctrl+Shift+..., Ctrl+Alt+Shift+...) while
+ * Chromium is active; STATE: the modifiers */
+static void reading_key(KeySym sym, unsigned int state, Time t)
+{
+	int back = (state & Mod1Mask) != 0, old;
+
 	stop_sayall();
 	if (!lines_ready()) {
 		say(_("Nothing to read"));
 		return;
 	}
+	old = line_at;
 	switch (sym) {
+	case XK_h:
+		jump(NAV_HEADING, back ? -1 : 1);
+		return;
+	case XK_l:
+		jump(NAV_LINK, back ? -1 : 1);
+		return;
+	case XK_f:
+		jump(NAV_FIELD, back ? -1 : 1);
+		return;
+	case XK_s:
+		jump(NAV_LANDMARK, back ? -1 : 1);
+		return;
+	case XK_x:
+		jump(NAV_TABLE, back ? -1 : 1);
+		return;
+	case XK_Left:
+	case XK_Right:
+		table_move(0, sym == XK_Right ? 1 : -1);
+		return;
 	case XK_Up:
+		if (back) {
+			table_move(-1, 0);
+			return;
+		}
 		if (line_at > 0)
 			line_at--;
 		break;
 	case XK_Down:
+		if (back) {
+			table_move(1, 0);
+			return;
+		}
 		if (line_at < (int)lines->len - 1)
 			line_at++;
 		break;
 	case XK_Home:
+		line_fresh = 0;
+		item_at = -1;
 		start_sayall(t);
 		return;
 	default:                          /* End: the reading line again */
 		break;
 	}
-	say(LINE(line_at)->text);
+	line_fresh = 0;
+	if (line_at != old)
+		item_at = -1;
+	say_moved(old, LINE(line_at)->text);
 }
 
 /* The reading keys are taken from the programs (a passive grab on the root
- * window) only while Chromium is the active window and the focus is not in
- * a text field: terminals have the same keys (my-term) */
-static KeySym reading_syms[] = { XK_Up, XK_Down, XK_End, XK_Home };
-static int grabbed;
+ * window) only while Chromium is the active window: terminals have the
+ * same keys (my-term). Those that select text in a text field only while
+ * the focus is not in one (TEXT 0); (1.8.0) the jump letters always. */
+#define CS  (ControlMask | ShiftMask)
+#define CAS (ControlMask | ShiftMask | Mod1Mask)
+static const struct {
+	KeySym sym;
+	unsigned int mods;
+	int text;
+} reading_keys[] = {
+	{ XK_Up, CS, 0 }, { XK_Down, CS, 0 }, { XK_End, CS, 0 }, { XK_Home, CS, 0 },
+	{ XK_h, CS, 1 }, { XK_h, CAS, 1 }, { XK_l, CS, 1 }, { XK_l, CAS, 1 },
+	{ XK_f, CS, 1 }, { XK_f, CAS, 1 }, { XK_s, CS, 1 }, { XK_s, CAS, 1 },
+	{ XK_x, CS, 1 }, { XK_x, CAS, 1 },
+	{ XK_Left, CAS, 0 }, { XK_Right, CAS, 0 }, { XK_Up, CAS, 0 }, { XK_Down, CAS, 0 },
+};
+static int grabbed;                  /* 0: none, 1: those for text fields too, 2: all */
 
 static int ignore_x_error(Display *d, XErrorEvent *e)
 {
@@ -838,21 +1583,23 @@ static int ignore_x_error(Display *d, XErrorEvent *e)
 static void update_grab(void)
 {
 	static const unsigned int locks[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
-	int want = browser_active && !focus_editable;
+	int want = !browser_active ? 0 : focus_editable ? 1 : 2;
 
 	if (want == grabbed || !dpy)
 		return;
-	for (size_t k = 0; k < G_N_ELEMENTS(reading_syms); k++) {
-		KeyCode code = XKeysymToKeycode(dpy, reading_syms[k]);
+	for (size_t k = 0; k < G_N_ELEMENTS(reading_keys); k++) {
+		KeyCode code = XKeysymToKeycode(dpy, reading_keys[k].sym);
+		int should = want == 2 || (want == 1 && reading_keys[k].text);
+		int was = grabbed == 2 || (grabbed == 1 && reading_keys[k].text);
 
-		if (!code)
+		if (!code || should == was)
 			continue;
 		for (size_t l = 0; l < G_N_ELEMENTS(locks); l++) {
-			if (want)
-				XGrabKey(dpy, code, ControlMask | ShiftMask | locks[l], root, False,
+			if (should)
+				XGrabKey(dpy, code, reading_keys[k].mods | locks[l], root, False,
 				         GrabModeAsync, GrabModeAsync);
 			else
-				XUngrabKey(dpy, code, ControlMask | ShiftMask | locks[l], root);
+				XUngrabKey(dpy, code, reading_keys[k].mods | locks[l], root);
 		}
 	}
 	XFlush(dpy);
@@ -935,6 +1682,16 @@ static void on_focus(AtspiEvent *e, void *d)
 			set_object(&moved_to, e->source);
 			g_object_unref(doc);
 		}
+	}
+	if (jumped_to) {
+		/* (1.8.0) a jump gave it the focus and said it already */
+		int fresh = g_get_monotonic_time() - jumped_when < 3 * G_USEC_PER_SEC;
+		int same = e->source == jumped_to;
+
+		if (same || !fresh)
+			set_object(&jumped_to, NULL);
+		if (same && fresh)
+			return;
 	}
 	if (atspi_accessible_get_role(e->source, NULL) == ATSPI_ROLE_DOCUMENT_WEB)
 		say_title(e->source);
@@ -1063,7 +1820,7 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 
 		XNextEvent(dpy, &e);
 		if (e.type == KeyPress) {
-			reading_key(XkbKeycodeToKeysym(dpy, e.xkey.keycode, 0, 0), e.xkey.time);
+			reading_key(XkbKeycodeToKeysym(dpy, e.xkey.keycode, 0, 0), e.xkey.state, e.xkey.time);
 			continue;
 		}
 		if (e.type == GenericEvent && e.xcookie.extension == xi_opcode &&
@@ -1550,6 +2307,9 @@ static int run(void)
 
 	lines = g_ptr_array_new_with_free_func(free_line);
 	line_of = g_hash_table_new_full(g_direct_hash, g_direct_equal, g_object_unref, NULL);
+	items = g_array_new(FALSE, FALSE, sizeof(struct item));
+	g_array_set_clear_func(items, clear_item);
+	item_of = g_hash_table_new_full(g_direct_hash, g_direct_equal, g_object_unref, NULL);
 	if (atspi_init() < 0)
 		fprintf(stderr, "my-reader: no accessibility bus: only window titles\n");
 	atspi_event_listener_register(atspi_event_listener_new(on_focus, NULL, NULL),
