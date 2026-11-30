@@ -429,7 +429,11 @@ vm.shot(SHOTS + '/05d-terminal-reader.png')
 check('reader spoke what the terminal wrote', 'cat /tmp/reader.log', 'readable terminal')
 # 1.5.0: review keys (my-term keeps them from the shell) ...
 vm.type('echo second line\n'); time.sleep(6)
-mark = lambda: vm.run('wc -l < /tmp/reader.log', 30).strip().split()[-1]
+# (the reader log's line count now; vm.run's output ends with an END line
+# and the exit code, so look for the number itself)
+def mark():
+    m = re.search(r'MARK=(\d+)', vm.run('echo MARK=$(wc -l < /tmp/reader.log)', 30))
+    return m.group(1) if m else '0'
 def said_since(m):
     return 'tail -n +%d /tmp/reader.log' % (int(m) + 1)
 m = mark(); vm.keys('ctrl-shift-up'); time.sleep(4)
