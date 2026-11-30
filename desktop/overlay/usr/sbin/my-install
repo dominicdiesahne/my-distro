@@ -6,7 +6,8 @@
 #   1. you pick a disk; it is wiped completely, or (1.4.0) my-distro goes
 #      into its free space next to Windows or another Linux (step 1a; 1.5.0:
 #      on BIOS computers too, and it can make a partition smaller for it;
-#      1.6.0: logical partitions, encrypted on BIOS computers, btrfs)
+#      1.6.0: logical partitions, encrypted on BIOS computers, btrfs;
+#      1.8.0: an MBR with four primary partitions)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -147,7 +148,10 @@ ROOT_N=3
 #     the free space is in the extended partition, else into a free one of
 #     the four partition slots; with none free, the extended partition grows
 #     over free space right after it, and without one, a new extended
-#     partition is made in the last free slot. A GPT disk gets a 1 MB BIOS
+#     partition is made in the last free slot. Four primary partitions and
+#     no extended one (1.8.0): the last of them becomes a logical partition
+#     in a new extended partition over it and the free space after it (see
+#     dos_convert; nothing moves). A GPT disk gets a 1 MB BIOS
 #     boot partition for GRUB if it has none. Encrypted (1.6.0): a 512 MB
 #     FAT boot partition for GRUB, the kernel and the start-up system that
 #     asks for the passphrase (type "ea" on MBR, which Windows leaves alone;
@@ -172,6 +176,12 @@ EXT_N=""                       # an MBR's extended partition: number, first and 
 EXT_START=0
 EXT_END=0
 PLACE=""                       # MBR: where the new partitions go (see dos_place)
+CONV_N=""                      # PLACE=convert (1.8.0): the primary partition that becomes logical,
+CONV_START=0                   # its first sector, size and type, and the first sector
+CONV_SIZE=0                    # of the new extended partition (in the gap before it)
+CONV_TYPE=""
+CONV_EXT=0
+CONV_WIN=""                    # "N yes" / "N no": is partition N Windows'? (checked once)
 SECTOR=$(cat "/sys/block/$NAME/queue/logical_block_size" 2>/dev/null)
 case "$SECTOR" in ''|*[!0-9]*) SECTOR=512 ;; esac
 ALIGN=$((1048576 / SECTOR))    # 1 MiB in sectors
@@ -226,11 +236,142 @@ dos_place() {
 		PLACE=grow
 	elif [ -z "$EXT_N" ] && [ "$free_slots" -ge 1 ]; then
 		PLACE=newext
+	elif [ -z "$EXT_N" ]; then
+		# (1.8.0) four primary partitions, no extended one
+		dos_convert "$1" && PLACE=convert
 	elif [ "$NEED" = 2 ]; then
 		PLACE_WHY="encrypted, it needs two new partitions (a small one for the kernel, the encrypted one), and the MBR has $free_slots free partition slot(s); the free space isn't in or right after its extended partition"
 	else
 		PLACE_WHY="all four partition slots of the MBR are taken, and the free space isn't in or right after its extended partition"
 	fi
+}
+
+# The primary partitions in the dump, by position: "START SIZE N" per line
+prim_list() {
+	printf '%s\n' "$DUMP" | grep "^$P[1-4] : " | tr -d ' ' |
+		sed -n "s#^$P\([1-4]\):start=\([0-9]*\),size=\([0-9]*\),.*#\2 \3 \1#p" | sort -n
+}
+
+# Is partition N Windows' (its start files, bootmgr, or Windows itself)?
+# Windows starts only from a primary partition on a BIOS computer. Mounted
+# read-only once; an NTFS that doesn't mount counts as Windows'.
+is_windows_part() {
+	case "$CONV_WIN" in "$1 yes") return 0 ;; "$1 no") return 1 ;; esac
+	_w=no
+	if [ "$(blkid -p -s TYPE -o value "$P$1" 2>/dev/null)" = ntfs ]; then
+		_w=yes
+		mkdir -p /mnt/win-check
+		if mount -t ntfs3 -o ro "$P$1" /mnt/win-check 2>>"$LOG"; then
+			_w=no
+			for _f in bootmgr BOOTMGR Windows/System32 WINDOWS/system32 Windows/system32 Boot/BCD; do
+				[ -e "/mnt/win-check/$_f" ] && _w=yes
+			done
+			umount /mnt/win-check
+		fi
+	fi
+	CONV_WIN="$1 $_w"
+	[ "$_w" = yes ]
+}
+
+# (1.8.0) Four primary partitions and no extended one, free space starting
+# at sector $1: the last partition (by position) can become the first
+# logical partition of a new extended partition (in its slot) over it and
+# the free space; my-distro's partitions are logical ones after it. Its
+# data doesn't move: only the partition table changes. The extended
+# partition starts in the gap before it, where its boot record (EBR, one
+# sector) goes: 1 MiB-aligned if the gap allows, else the sector just
+# before it. Sets CONV_*; else returns 1 with PLACE_WHY. Refused: no gap
+# (partitions are never moved), the free space not after the last one, and
+# the last one being the active (boot) partition, Windows' (its start files
+# or Windows itself) or a Windows recovery partition, since Windows starts
+# only from primary partitions.
+dos_convert() {
+	CONV_N=""
+	_full="all four partition slots of the MBR are taken and there is no extended partition"
+	_l=$(prim_list | tail -n 1)
+	[ -n "$_l" ] || { PLACE_WHY=$_full; return 1; }
+	set -- "$1" $_l
+	# $2 = its first sector, $3 its size, $4 its number
+	if [ "$1" -le "$2" ]; then
+		PLACE_WHY="$_full; the free space isn't after the last partition ($P$4), the only one that could become a logical partition"
+		return 1
+	fi
+	_t=$(partfield "$4" type)
+	if printf '%s\n' "$DUMP" | grep "^$P$4 : " | grep -q bootable; then
+		PLACE_WHY="$_full; the last partition, $P$4, would have to become a logical partition, but it is the active (boot) partition, which the computer starts from a primary partition only"
+		return 1
+	fi
+	case "$_t" in
+	27)
+		PLACE_WHY="$_full; the last partition, $P$4, would have to become a logical partition, but it is a Windows recovery partition, which works only as a primary one"
+		return 1 ;;
+	esac
+	# the end of the partitions before it (all others are, it is the last)
+	_pe=$(prim_list | sed '$d' | awk 'BEGIN { m = 0 } { e = $1 + $2 - 1; if (e > m) m = e } END { print m }')
+	_x=$(( ($2 - 1) / ALIGN * ALIGN ))
+	[ "$_x" -gt "$_pe" ] || _x=$(($2 - 1))
+	if [ "$_x" -le "$_pe" ]; then
+		PLACE_WHY="$_full; the last partition, $P$4, could become a logical partition, but the partition before it ends right where it starts: there is no free sector in front of it for the extended partition's boot record, and my-install never moves partitions"
+		return 1
+	fi
+	if is_windows_part "$4"; then
+		PLACE_WHY="$_full; the last partition, $P$4, would have to become a logical partition, but it has Windows or its start files (or can't be checked), and Windows starts only from a primary partition"
+		return 1
+	fi
+	CONV_N=$4
+	CONV_START=$2
+	CONV_SIZE=$3
+	CONV_TYPE=$_t
+	CONV_EXT=$_x
+}
+
+# PARTUUID of an MBR partition: the disk's ID and its number (DISKID-NN)
+dos_partuuid() {
+	printf '%s-%02x' "$(printf '%s\n' "$DUMP" | sed -n 's/^label-id: *0x//p' | tr A-F a-f)" "$1"
+}
+
+# (1.8.0) PLACE=convert: one new partition table with the extended
+# partition in CONV_N's slot up to sector $1 and CONV_N's partition as the
+# first logical one (number 5), same start, size and type; the others as
+# they are (the disk's ID stays, so do their PARTUUIDs). One write, no
+# signatures wiped. Checked afterwards.
+dos_convert_write() {
+	_id=$(printf '%s\n' "$DUMP" | sed -n 's/^label-id: *//p')
+	[ -n "$_id" ] || die "could not read the disk's ID"
+	{
+		printf 'label: dos\nlabel-id: %s\nunit: sectors\n\n' "$_id"
+		printf '%s\n' "$DUMP" | grep "^$P[1-4] : " | while read -r _line; do
+			case "$_line" in
+			"$P$CONV_N "*) echo "$P$CONV_N : start=$CONV_EXT, size=$(($1 + 1 - CONV_EXT)), type=5" ;;
+			*) printf '%s\n' "$_line" ;;
+			esac
+		done
+		echo "${P}5 : start=$CONV_START, size=$CONV_SIZE, type=$CONV_TYPE"
+	} >/tmp/my-install-convert.sfdisk
+	{ echo "+ the partition table before:"; printf '%s\n' "$DUMP"
+	  echo "+ sfdisk $DISK, the new one:"; cat /tmp/my-install-convert.sfdisk; } >>"$LOG"
+	sfdisk --no-reread --wipe never --wipe-partitions never "$DISK" </tmp/my-install-convert.sfdisk >>"$LOG" 2>&1 ||
+		die "the partition table could not be changed (it is as before; see the log)"
+	_new=$(sfdisk -d "$DISK" 2>>"$LOG")
+	printf '%s\n' "$_new" | grep "^${P}5 : " | tr -d ' ' | grep -q "^${P}5:start=$CONV_START,size=$CONV_SIZE," ||
+		die "${P}5 is not where $P$CONV_N was; the old partition table is in $LOG"
+}
+
+# (1.8.0) Files of a Linux mounted at $1 that name partition CONV_N by its
+# PARTUUID ($2) or by a device name with its number: /etc/fstab, crypttab,
+# GRUB's menu ($3, relative). Prints "partuuid FILE" or "name FILE" lines.
+conv_scan() {
+	_up=$(printf '%s' "$2" | tr a-f A-F)
+	for _f in /etc/fstab /etc/crypttab $3; do
+		[ -f "$1$_f" ] || continue
+		if grep -q -e "$2" -e "$_up" "$1$_f"; then
+			echo "partuuid $_f"
+		fi
+		if grep -v '^[[:space:]]*#' "$1$_f" |
+		   grep -q -E "/dev/((s|h|v|xv)d[a-z]+|(nvme[0-9]+n[0-9]+|mmcblk[0-9]+)p)$CONV_N([^0-9]|\$)"; then
+			echo "name $_f"
+		fi
+	done
 }
 
 # The free space a partition leaves when it gets GIVE_MB smaller: its first sector
@@ -335,14 +476,11 @@ if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
 		fi
 	elif [ "$LABEL" = dos ]; then
 		dos_ext
-		if [ -z "$EXT_N" ] && [ "$(printf '%s\n' "$DUMP" | grep -c "^$P[1-4] : ")" -ge 4 ]; then
-			why="its partition table (MBR) is full: it has four partitions and no extended one"
-		else
-			first=$(printf '%s\n' "$DUMP" | grep "^$P[0-9]* : " | tr ',' '\n' |
-				sed -n 's/^.*start= *\([0-9]*\).*/\1/p' | sort -n | head -n 1)
-			[ "${first:-0}" -lt "$ALIGN" ] &&
-				why="its first partition starts too close to the beginning of the disk for the boot loader"
-		fi
+		# (four primary partitions and no extended one: 1.8.0, see dos_convert)
+		first=$(printf '%s\n' "$DUMP" | grep "^$P[0-9]* : " | tr ',' '\n' |
+			sed -n 's/^.*start= *\([0-9]*\).*/\1/p' | sort -n | head -n 1)
+		[ "${first:-0}" -lt "$ALIGN" ] &&
+			why="its first partition starts too close to the beginning of the disk for the boot loader"
 	elif [ "$LABEL" = gpt ]; then
 		printf '%s\n' "$DUMP" | grep -q -i 'type=21686148-6449-6E6F-744E-656564454649' || BIOSBOOT=1
 	else
@@ -428,6 +566,8 @@ if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
 fi
 ESP=$P$ESP_N
 ROOT=$P$ROOT_N
+# (erasing the disk: no MBR plan from the offer above)
+[ "$MODE" = beside ] || PLACE=""
 
 # --- 1b. Encryption (optional) ---------------------------------------------------
 
@@ -505,13 +645,76 @@ if [ "$MODE" = beside ] && [ "$ENCRYPT" = 1 ] && [ "$BOOT" = uefi ]; then
 	fi
 fi
 
+# (1.8.0) PLACE=convert: which Linux systems on the disk name the partition
+# that becomes logical by its number (its PARTUUID, DISKID-NN, changes with
+# it, or a device name such as /dev/sda4)? Looked at read-only here; after
+# partitioning the PARTUUID ones get the new one (conv_fix), device names
+# are only shown. -> CONV_FIX ("partuuid N FS FILE"), CONV_NAMES ("name N FS FILE")
+CONV_FIX=""
+CONV_NAMES=""
+conv_check_others() {
+	mkdir -p /mnt/conv-check
+	_old=$(dos_partuuid "$CONV_N")
+	: >/tmp/my-install-convert.refs
+	for _n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
+		_fs=$(blkid -p -s TYPE -o value "$P$_n" 2>/dev/null)
+		case "$_fs" in
+		btrfs) mount -t btrfs -o ro,subvolid=5 "$P$_n" /mnt/conv-check 2>>"$LOG" || continue ;;
+		ext2|ext3|ext4)
+			mount -o ro,noload "$P$_n" /mnt/conv-check 2>>"$LOG" ||
+				mount -o ro "$P$_n" /mnt/conv-check 2>>"$LOG" || continue ;;
+		*) continue ;;
+		esac
+		for _s in "" /@ /root /@rootfs; do
+			[ -d "/mnt/conv-check$_s" ] || continue
+			conv_scan "/mnt/conv-check$_s" "$_old" "/boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg" |
+				while read -r _k _f; do echo "$_k $_n $_fs $_s$_f"; done
+		done >>/tmp/my-install-convert.refs
+		umount /mnt/conv-check
+	done
+	cat /tmp/my-install-convert.refs >>"$LOG"
+	CONV_FIX=$(grep '^partuuid ' /tmp/my-install-convert.refs)
+	CONV_NAMES=$(grep '^name ' /tmp/my-install-convert.refs)
+}
+
+# (1.8.0) After the conversion: those files get the new PARTUUID (a copy of
+# each stays next to it as FILE.before-my-install)
+conv_fix() {
+	_old=$(dos_partuuid "$CONV_N")
+	_oldu=$(printf '%s' "$_old" | tr a-f A-F)
+	_new=$(dos_partuuid 5)
+	mkdir -p /mnt/conv-check
+	printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _f; do
+		[ -n "$_f" ] || continue
+		[ "$_n" = "$CONV_N" ] && _n=5
+		for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$P$_n" ] && break; sleep 1; done
+		if [ "$_fs" = btrfs ]; then
+			mount -t btrfs -o subvolid=5 "$P$_n" /mnt/conv-check 2>>"$LOG"
+		else
+			mount "$P$_n" /mnt/conv-check 2>>"$LOG"
+		fi
+		if [ $? != 0 ]; then
+			echo "      Could not change $_f on $P$_n: change $_old to $_new there yourself"
+			continue
+		fi
+		echo "+ $P$_n: $_f: $_old -> $_new" >>"$LOG"
+		if cp -p "/mnt/conv-check$_f" "/mnt/conv-check$_f.before-my-install" &&
+		   sed -i -e "s/$_old/$_new/g" -e "s/$_oldu/$_new/g" "/mnt/conv-check$_f"; then
+			echo "      $P$_n: $_f uses the new PARTUUID $_new"
+		else
+			echo "      Could not change $_f on $P$_n: change $_old to $_new there yourself"
+		fi
+		umount /mnt/conv-check
+	done
+}
+
 echo
 if [ "$MODE" = beside ] && [ -n "$SHRINK_N" ]; then
 	echo "$P$SHRINK_N ($SHRINK_FS) is made $((GIVE_MB / 1024)) GB smaller; its files stay. my-distro goes"
 	echo "into the space after it. Making a partition smaller can't be undone, and"
 	echo "if the power fails in the middle, its files can be lost: BACK UP"
 	echo "IMPORTANT FILES FIRST. (Windows: shut it down completely first.)"
-elif [ "$MODE" = beside ]; then
+elif [ "$MODE" = beside ] && [ "$PLACE" != convert ]; then
 	echo "my-distro goes into the free space of $DISK. The partitions that are"
 	echo "there stay as they are. (A backup of important files never hurts.)"
 fi
@@ -520,7 +723,29 @@ logical) echo "(my-distro gets logical partitions in the extended partition $P$E
 grow) echo "(The extended partition $P$EXT_N grows over the free space after it; my-distro gets"
       echo " logical partitions in it.)" ;;
 newext) echo "(A new extended partition over the free space, with my-distro's logical partitions.)" ;;
+convert)
+	conv_check_others
+	echo "All four partition slots of the MBR are taken, so $P$CONV_N becomes a logical"
+	echo "partition: a new extended partition (slot $CONV_N) spans it and the free space"
+	echo "after it, and my-distro gets logical partitions after it. Only the partition"
+	echo "table changes, no data moves; still, if the power fails while it is written,"
+	echo "the partitions can be lost: BACK UP IMPORTANT FILES FIRST."
+	echo "$P$CONV_N is called ${P}5 afterwards and its PARTUUID $(dos_partuuid "$CONV_N") becomes"
+	echo "$(dos_partuuid 5); its filesystem UUID and label stay. Systems that find it by those"
+	echo "(most Linux systems; Windows) notice nothing."
+	if [ -n "$CONV_FIX" ]; then
+		echo "These files name it by its PARTUUID; they get the new one (a copy of each"
+		echo "stays next to it as FILE.before-my-install):"
+		printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _f; do echo "  $P$_n ($_fs): $_f"; done
+	fi
+	if [ -n "$CONV_NAMES" ]; then
+		echo "WARNING: these files name it by a device name ending in $CONV_N. Change that to 5"
+		echo "in that system (or better to UUID=...), or it may not start or not find it:"
+		printf '%s\n' "$CONV_NAMES" | while read -r _k _n _fs _f; do echo "  $P$_n ($_fs): $_f"; done
+	fi
+	;;
 esac
+PLACE_OK=$PLACE
 [ "$NEED" = 2 ] && echo "A 512 MB boot partition for the kernel goes next to the encrypted one."
 if [ "$MODE" = beside ] && [ "$BOOT" = uefi ]; then
 	echo "The EFI partition $ESP gets my-distro's start files in EFI/my-distro."
@@ -613,7 +838,24 @@ if [ "$MODE" = beside ]; then
 		dos_ext
 		dos_place "$rs"
 		[ -n "$PLACE" ] || die "$PLACE_WHY"
+		# (1.8.0: a partition becomes logical only as shown above)
+		if [ "$PLACE" != "$PLACE_OK" ] && { [ "$PLACE" = convert ] || [ "$PLACE_OK" = convert ]; }; then
+			die "the partition table is not as planned any more; nothing more was changed"
+		fi
 		case "$PLACE" in
+		convert)
+			# (1.8.0) CONV_N becomes logical partition 5 in a new extended
+			# partition up to the free space's end; then like "logical".
+			# The kernel forgets the old CONV_N first: its start changes.
+			swapoff "$P$CONV_N" 2>/dev/null
+			printf '%s\n' "$DUMP" >/tmp/my-install-dump-before
+			dos_convert_write "$re"
+			partx -d --nr "$CONV_N" "$DISK" >>"$LOG" 2>&1
+			partx -u "$DISK" >>"$LOG" 2>&1 || blockdev --rereadpt "$DISK" >>"$LOG" 2>&1
+			DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
+			dos_ext
+			[ "$EXT_N" = "$CONV_N" ] || die "the new extended partition did not appear"
+			;;
 		grow)
 			echo "+ sfdisk -N $EXT_N $DISK (the extended partition up to sector $re)" >>"$LOG"
 			printf ', %s\n' $((re + 1 - EXT_START)) | sfdisk --no-reread -N "$EXT_N" "$DISK" >>"$LOG" 2>&1 ||
@@ -662,6 +904,9 @@ start=$start, size=$((end - start)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, 
 	ROOT_N=$(sfdisk -d "$DISK" | grep "start= *$start," | sed "s#^$P\([0-9]*\) :.*#\1#")
 	case "$ROOT_N" in ''|*[!0-9]*) die "the new partition did not appear" ;; esac
 	ROOT=$P$ROOT_N
+	# (the partitions as they are now, for the boot menu's other systems;
+	# 1.8.0: a partition that became logical has a new number)
+	DUMP=$(sfdisk -d "$DISK" 2>/dev/null)
 else
 	run sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
 label: gpt
@@ -680,6 +925,10 @@ done
 # 1.7.0: and for udev to finish with the old ones the new partition table
 # removed: an event still queued would otherwise come after the mount below
 udevadm settle --timeout=60 2>>"$LOG"
+
+# (1.8.0) the partition that became logical: files of the other Linux that
+# named it by its old PARTUUID get the new one
+[ "$PLACE" = convert ] && [ -n "$CONV_FIX" ] && conv_fix
 
 # (next to another system the EFI partition is that system's too: kept;
 # 1.6.0: encrypted on BIOS, the new boot partition)
@@ -789,6 +1038,14 @@ if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
 		"Its first 446 bytes are the old boot code (Windows' or another Linux's):" \
 		"  dd if=first-mib-before.bin of=$DISK bs=446 count=1" \
 		"puts it back (then my-distro doesn't start any more)." >"$T/var/lib/my-install/README"
+	# (1.8.0) the partition table before a partition became logical
+	if [ "$PLACE" = convert ]; then
+		run cp /tmp/my-install-dump-before "$T/var/lib/my-install/partitions-before.sfdisk"
+		printf '%s\n' "" "partitions-before.sfdisk: the partition table before $P$CONV_N became the" \
+			"logical partition ${P}5 (and my-distro's partitions were added):" \
+			"  sfdisk $DISK < partitions-before.sfdisk" \
+			"puts it back (then my-distro's partitions are gone)." >>"$T/var/lib/my-install/README"
+	fi
 	run grub-install --target=i386-pc --boot-directory="$GRUB_DIR" "$DISK"
 elif [ "$MODE" != beside ]; then
 	run grub-install --target=i386-pc --boot-directory="$GRUB_DIR" "$DISK"

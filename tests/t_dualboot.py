@@ -25,6 +25,22 @@ SCENARIO (default uefi-free):
              passphrase. Its menu starts Windows and the other Linux.
   uefi-btrfs (1.6.0) UEFI, like uefi-ext4 with btrfs (the system in a
              subvolume "root", like Fedora): btrfs filesystem resize.
+  bios-four-primary  (1.8.0) BIOS, a 20 GB MBR disk with four primary
+             partitions and no extended one: a 100 MB NTFS "System Reserved"
+             (active, bootmgr), Windows' NTFS, an NTFS data partition, then
+             (after a 1 MiB gap) another Linux's ext4 over the rest, whose
+             /etc/fstab and grub.cfg name it by PARTUUID (DISKID-04).
+             my-install makes the ext4 one smaller; it becomes logical
+             partition 5 (same start, its data where it was) in a new
+             extended partition 4 that starts in the gap, my-distro gets
+             logical partition 6; the PARTUUIDs in its files become
+             DISKID-05. Its menu starts Windows and the other Linux.
+  bios-four-primary-crypt  (1.8.0) the same, encrypted: logical 6 (boot)
+             and 7 (LUKS).
+  bios-four-primary-refuse  (1.8.0) four primary partitions without a gap
+             before the last one (12 GB free after it): my-install says it
+             can't (no room for the extended partition's boot record), the
+             test cancels, the disk is as before.
 
 Each: runs my-install on the serial line, checks that the other system's
 partitions stay where they were (made smaller only where asked) and its
@@ -41,12 +57,15 @@ from vm import VM
 ISO = os.path.abspath(sys.argv[1])
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else '/tmp/vm-dualboot'
 SCEN = sys.argv[3] if len(sys.argv) > 3 else 'uefi-free'
-assert SCEN in ('uefi-free', 'bios-ntfs', 'uefi-ext4', 'bios-logical-crypt', 'uefi-btrfs'), SCEN
+assert SCEN in ('uefi-free', 'bios-ntfs', 'uefi-ext4', 'bios-logical-crypt', 'uefi-btrfs',
+                'bios-four-primary', 'bios-four-primary-crypt', 'bios-four-primary-refuse'), SCEN
 os.makedirs(SHOTS, exist_ok=True)
 DISK = '/tmp/vm-dualboot-disk.img'
 VARS = '/tmp/vm-dualboot-vars.fd'
 UEFI = SCEN.startswith('uefi')
 CRYPT = SCEN.endswith('-crypt')
+FOUR = SCEN.startswith('bios-four-primary')      # 1.8.0: four primary partitions
+DISKID = '5eed0004'                              # (its MBR disk ID: PARTUUIDs DISKID-NN)
 PASS = 'dual boot pass 1'
 results = []
 
@@ -65,7 +84,8 @@ def summary():
 
 if os.path.exists(DISK):
     os.remove(DISK)
-subprocess.run(['truncate', '-s', '20G' if SCEN == 'bios-logical-crypt' else '16G', DISK], check=True)
+subprocess.run(['truncate', '-s', '20G' if SCEN == 'bios-logical-crypt' or (FOUR and not SCEN.endswith('-refuse')) else '16G',
+                DISK], check=True)
 if UEFI:
     subprocess.run(['cp', '/usr/share/OVMF/OVMF_VARS_4M.fd', VARS], check=True)
     fw = ['-machine', 'q35', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',
@@ -147,6 +167,36 @@ elif SCEN == 'bios-logical-crypt':
            'for i in 1 2 3 4; do for j in $(seq 24); do cat /tmp/blk; done > /mnt/w/fill$i.bin; done; '
            'rm /mnt/w/fill1.bin /mnt/w/fill2.bin; sync; umount /mnt/w', 1800)
     OTHER, FILES, FSMOUNT = '/dev/vda5', 'home/anna/photo.jpg fill3.bin fill4.bin', 'mount -o ro /dev/vda5 /mnt/w'
+elif FOUR:
+    # four primary partitions, no extended one: Windows' "System Reserved"
+    # (active, bootmgr), Windows (C:), a data partition, another Linux last.
+    # (sizes: the data partition ends 1 MiB before the Linux one starts, as
+    # partitions aligned to 1 MiB often do; -refuse: no gap, and the Linux
+    # one 1 GB with 12 GB free after it)
+    if SCEN.endswith('-refuse'):
+        table = ('start=4401152, size=1GiB, type=7\n'
+                 'start=6498304, size=1GiB, type=83\n')
+    else:
+        table = ('start=4401152, size=1023MiB, type=7\n'
+                 'start=6498304, type=83\n')
+    vm.run('sfdisk /dev/vda <<EOF\nlabel: dos\nlabel-id: 0x%s\nstart=2048, size=100MiB, type=7, bootable\n'
+           'start=206848, size=2GiB, type=7\n%sEOF\n'
+           'sleep 3; mkntfs -Q -L SystemReserved /dev/vda1; mkntfs -Q -L Windows /dev/vda2; mkntfs -Q -L Data /dev/vda3; '
+           'mkfs.ext4 -q -F -L otherlinux /dev/vda4' % (DISKID, table), 300)
+    vm.run('mkdir -p /mnt/w; mount -t ntfs3 /dev/vda1 /mnt/w; echo bootmgr > /mnt/w/bootmgr; umount /mnt/w; '
+           'mount -t ntfs3 /dev/vda2 /mnt/w; mkdir -p /mnt/w/Windows/System32; umount /mnt/w; '
+           'mount /dev/vda4 /mnt/w; mkdir -p /mnt/w/boot/grub /mnt/w/etc /mnt/w/home/anna; '
+           'printf "set timeout=3\\nmenuentry Other { linux /boot/vmlinuz root=PARTUUID=%s-04 ro }\\n" > /mnt/w/boot/grub/grub.cfg; '
+           'echo "PARTUUID=%s-04 / ext4 defaults 0 1" > /mnt/w/etc/fstab; '
+           'echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
+           'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; sync; umount /mnt/w' % (DISKID, DISKID), 300)
+    if SCEN.endswith('-refuse'):
+        FILES = 'home/anna/photo.jpg'
+    else:
+        vm.run('mount /dev/vda4 /mnt/w; for i in 1 2 3 4; do for j in $(seq 24); do cat /tmp/blk; done > /mnt/w/fill$i.bin; done; '
+               'rm /mnt/w/fill1.bin /mnt/w/fill2.bin; sync; umount /mnt/w', 1800)
+        FILES = 'home/anna/photo.jpg fill3.bin fill4.bin'
+    OTHER, FSMOUNT = '/dev/vda4', 'mount -o ro /dev/vda4 /mnt/w'
 elif SCEN == 'uefi-btrfs':
     # another Linux like Fedora: its EFI files, btrfs over the rest with the
     # system in the subvolume "root"
@@ -189,6 +239,24 @@ vm.send('/usr/sbin/my-install\n')
 vm.expect(r'Number \(1-\d\): ', 300); vm.send('1\n')
 out = vm.expect(r'Which\? Number \(1-\d\): |Type 1 to continue: ', 1200)
 print(out[-2500:], flush=True)
+if SCEN == 'bios-four-primary-refuse':
+    # (1.8.0) no sector free before the last partition: not next to it, it
+    # says why and offers only to erase; cancelled, the disk is as before
+    results.append(('the installer says why it can\'t (no room for the boot record)',
+                    'no free sector in front of it' in out and 'Type 1 to continue: ' in out))
+    vm.send('no\n')
+    out = vm.expect(r'Cancelled, nothing was changed\.', 60)
+    results.append(('cancelled', True))
+    vm.send('\n'); time.sleep(3)
+    after = check('the disk is as before', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
+                  '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT, FILES), 'SUMS', 600)
+    parts2 = re.findall(r'(/dev/vda\d+) : start=\s*(\d+), size=\s*(\d+)', after, re.M)
+    results.append(('... the same partitions, the same files',
+                    parts2 == parts and re.findall(r'\b[0-9a-f]{16}\b', after.split('SUMS')[-1]) == sums and len(sums) == 1))
+    check('... the ext4 checks clean', 'e2fsck -f -n /dev/vda4 >/tmp/fsck.log 2>&1; echo RC=$?', 'RC=0')
+    vm.send('poweroff -f\n'); time.sleep(10)
+    vm.quit(); summary()
+    sys.exit(0 if all(ok for _, ok in results) else 1)
 if SCEN == 'uefi-free':
     ok = 'Which? Number (1-2)' in out and 'in its free space' in out
     results.append(('the installer offers "next to it" (12 GB free)', ok))
@@ -212,8 +280,16 @@ if CRYPT:
     vm.expect('Passphrase again: ', 60); vm.send(PASS + '\n')
 else:
     vm.send('no\n')
-out = vm.expect('Type yes to continue: ', 60)
+out = vm.expect('Type yes to continue: ', 120)
 print(out[-1200:], flush=True)
+if FOUR:
+    # (1.8.0) the plan: vda4 becomes logical vda5, its PARTUUID changes, the
+    # other Linux's files that use it are listed, the backup warning
+    results.append(('the confirmation says /dev/vda4 becomes the logical /dev/vda5, BACK UP',
+                    '/dev/vda4 becomes a logical' in out and 'called /dev/vda5' in out and 'BACK UP' in out))
+    results.append(('... and lists the files with its PARTUUID (fstab, grub.cfg)',
+                    '%s-04 becomes' % DISKID in out and '/dev/vda4 (ext4): /etc/fstab' in out
+                    and '/dev/vda4 (ext4): /boot/grub/grub.cfg' in out))
 vm.send('yes\n')
 out = vm.expect(r'(Press Enter to close this window\.)', 5400)
 print(out[-2500:], flush=True)
@@ -222,14 +298,21 @@ results.append(('the boot menu got the other system',
                 ('Boot menu: otherlinux' in out) if SCEN in ('uefi-ext4', 'uefi-btrfs') else ('Boot menu: Windows' in out)))
 if SCEN == 'bios-logical-crypt':
     results.append(('... and the other Linux (its own GRUB menu)', 'Boot menu: Other Linux 12' in out))
+if FOUR:
+    # (the converted partition by its new number)
+    results.append(('... and the other Linux, as /dev/vda5', 'Boot menu: Other Linux 12 (/dev/vda5)' in out))
+    results.append(('... its files got the new PARTUUID', '/etc/fstab uses the new PARTUUID %s-05' % DISKID in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 if 'Done. my-distro is installed' not in out:
     # (where it went wrong: the log's first error, mounts, the kernel's messages)
     print(vm.run(r'grep -n -m1 -B15 -A3 "No such\|rror\|failed" /tmp/my-install.log; '
                  'grep target /proc/mounts; ls -la /mnt; free -m; dmesg | tail -25', 60), flush=True)
+# (1.8.0, four primary: the other system's partition is the logical vda5 now)
+OTHER2 = '/dev/vda5' if FOUR else OTHER
+FSMOUNT2 = FSMOUNT.replace(OTHER, OTHER2)
 after = check('the partitions after', 'sfdisk -d /dev/vda | grep "^/dev"; echo SUMS; '
-              '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT, FILES), 'SUMS', 1200)
+              '%s && (cd /mnt/w && sha256sum %s | cut -c1-16); umount /mnt/w' % (FSMOUNT2, FILES), 'SUMS', 1200)
 sums2 = re.findall(r'\b[0-9a-f]{16}\b', after.split('SUMS')[-1])
 parts2 = re.findall(r'(/dev/vda\d+) : start=\s*(\d+), size=\s*(\d+)', after, re.M)
 print('partitions after', parts2, 'sums', sums2, flush=True)
@@ -240,14 +323,25 @@ if SCEN == 'uefi-free':
     results.append(('the other system\'s partitions are as before, one more for my-distro', ok))
 else:
     s0, z0 = before_d[OTHER]
-    s1, z1 = after_d.get(OTHER, (0, 0))
+    s1, z1 = after_d.get(OTHER2, (0, 0))
     # (9 GB, rounded to whole MiB: up to 1 MiB more)
     shrunk = s1 == s0 and GIVE * 2097152 <= z0 - z1 < GIVE * 2097152 + 2048
     others = all(after_d.get(p) == v for p, v in before_d.items() if p != OTHER)
-    new = [p for p in after_d if p not in before_d]
-    results.append(('%s starts where it did and is %d GB smaller' % (OTHER, GIVE), shrunk))
+    new = [p for p in after_d if p not in before_d and p != OTHER2]
+    results.append(('%s starts where %s did and is %d GB smaller' % (OTHER2, OTHER, GIVE), shrunk))
     results.append(('... the other partitions are as before, my-distro after it',
                     others and bool(new) and all(after_d[p][0] >= s1 + z1 for p in new)))
+    if FOUR:
+        # vda4: the new extended partition, from the gap before vda5 (after
+        # vda3) over vda5 and my-distro's logical partitions 6 (and 7)
+        es, ez = after_d.get('/dev/vda4', (0, 0))
+        v3 = before_d['/dev/vda3']
+        results.append(('/dev/vda4 is an extended partition from the gap before %s, %s inside it' % (OTHER2, ' '.join(new)),
+                        re.search(r'^/dev/vda4 : .*type=5\b', after, re.M) is not None and
+                        v3[0] + v3[1] <= es < s0 and
+                        all(es < after_d[p][0] and after_d[p][0] + after_d[p][1] <= es + ez for p in [OTHER2] + new)))
+        results.append(('my-distro\'s logical partitions: %s' % ' '.join(new),
+                        sorted(new) == (['/dev/vda6', '/dev/vda7'] if CRYPT else ['/dev/vda6'])))
     if SCEN == 'bios-logical-crypt':
         ext = before_d['/dev/vda2']
         results.append(('two new logical partitions inside the extended one (%s)' % ' '.join(new),
@@ -281,6 +375,32 @@ elif SCEN == 'bios-logical-crypt':
           'mkdir -p /mnt/r; mount /dev/mapper/t /mnt/r; ls -l /mnt/r/var/lib/my-install/; umount /mnt/r; cryptsetup close t'
           % (PASS, root), 'first-mib-before.bin')
     check('GRUB is in the disk\'s first sector now', 'dd if=/dev/vda bs=512 count=1 2>/dev/null | strings | head -5', 'GRUB')
+elif FOUR:
+    check('... and the ext4 (now /dev/vda5) checks clean',
+          'e2fsck -f -n /dev/vda5 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
+    check('... its PARTUUID is %s-05 now' % DISKID, 'blkid -p -s PART_ENTRY_UUID -o value /dev/vda5', '%s-05' % DISKID)
+    check('... its fstab and grub.cfg use it, the old ones are kept',
+          'mount -o ro /dev/vda5 /mnt/w; cat /mnt/w/etc/fstab /mnt/w/boot/grub/grub.cfg; '
+          'grep -c %s-04 /mnt/w/etc/fstab.before-my-install /mnt/w/boot/grub/grub.cfg.before-my-install; '
+          'grep -q %s-04 /mnt/w/etc/fstab /mnt/w/boot/grub/grub.cfg || echo NO-OLD""-PARTUUID; umount /mnt/w'
+          % (DISKID, DISKID),
+          lambda b: b.count('PARTUUID=%s-05' % DISKID) == 2 and 'NO-OLD-PARTUUID' in b
+          and 'fstab.before-my-install:1' in b and 'grub.cfg.before-my-install:1' in b)
+    check('the Windows partitions are still primary, vda1 still active',
+          'sfdisk -d /dev/vda | grep "^/dev/vda[123] "', lambda b: b.count('type=7') == 3 and 'bootable' in b)
+    if CRYPT:
+        boot, root = newp
+        check('the boot partition: type ea, FAT', 'sfdisk -d /dev/vda | grep "^%s "; blkid -p -s TYPE -o value %s' % (boot, boot),
+              'vfat')
+        check('the system partition is encrypted (LUKS)', 'cryptsetup isLuks %s && echo LU""KS' % root, 'LUKS')
+        mnt = 'printf %%s "%s" | cryptsetup open --key-file=- %s t; mkdir -p /mnt/r; mount /dev/mapper/t /mnt/r' % (PASS, root)
+        umnt = 'umount /mnt/r; cryptsetup close t'
+    else:
+        mnt, umnt = 'mkdir -p /mnt/r; mount %s /mnt/r' % newp[-1], 'umount /mnt/r'
+    check('the old first MiB and the old partition table are kept on the new system',
+          '%s; ls -l /mnt/r/var/lib/my-install/; grep "^/dev/vda4 " /mnt/r/var/lib/my-install/partitions-before.sfdisk; %s'
+          % (mnt, umnt), lambda b: 'first-mib-before.bin' in b and re.search(r'/dev/vda4 : .*type=83', b) is not None)
+    check('GRUB is in the disk\'s first sector now', 'dd if=/dev/vda bs=512 count=1 2>/dev/null | strings | head -5', 'GRUB')
 if SCEN == 'uefi-free':
     check('... its start files are untouched, my-distro\'s are in EFI/my-distro',
           'mount /dev/vda1 /mnt/e; cmp /mnt/e/EFI/Microsoft/Boot/bootmgfw.efi /mnt/e/EFI/BOOT/BOOTX64.EFI && echo WINDOWS-INTACT; '
@@ -292,7 +412,7 @@ elif SCEN in ('uefi-ext4', 'uefi-btrfs'):
 if UEFI:
     check('a firmware boot entry for my-distro', 'efibootmgr', 'my-distro')
 # (the installed system's console on the serial line too, test only)
-newp = sorted((p for p in after_d if p not in before_d), key=lambda p: int(p[8:]))
+newp = sorted((p for p in after_d if p not in before_d and p != OTHER2), key=lambda p: int(p[8:]))
 cfg = '/mnt/r/grub/grub.cfg' if CRYPT else '/mnt/r/boot/grub/grub.cfg'
 vm.run('mkdir -p /mnt/r; mount %s /mnt/r; '
        "sed -i 's/console=tty1 quiet/console=tty1 console=ttyS0,115200/' %s; "
@@ -334,6 +454,14 @@ try:
         check('... and the other Linux (its GRUB menu)',
               'd=$(/usr/lib/my-distro/esp-mount); grep -A7 \'menuentry "Other Linux 12\' $d/grub/grub.cfg',
               'configfile /boot/grub/grub.cfg')
+    elif FOUR:
+        g = '$(/usr/lib/my-distro/esp-mount)/grub/grub.cfg' if CRYPT else '/boot/grub/grub.cfg'
+        check('its boot menu also starts Windows (from its partition)',
+              'grep -A7 \'menuentry "Windows"\' %s' % g, 'chainloader +1')
+        check('... and the other Linux, now /dev/vda5 (its GRUB menu)',
+              'grep -A7 \'menuentry "Other Linux 12 (/dev/vda5)"\' %s' % g, 'configfile /boot/grub/grub.cfg')
+        check('the other Linux\'s partition is the logical vda5 here too', 'cat /proc/partitions; blkid -p -s LABEL -o value /dev/vda5',
+              'otherlinux')
     else:
         check('its boot menu also starts the other Linux', 'grep -A7 \'menuentry "otherlinux"\' /boot/grub/grub.cfg',
               'chainloader /EFI/otherlinux/shimx64.efi')
