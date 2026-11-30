@@ -170,7 +170,7 @@ try:
         else:
             vm = boot('new-bios', common)
         p = tag + ': '
-        check(vm, p + 'starts, version 1.6.0', 'cat /etc/my-distro/version', '1.6.0')
+        check(vm, p + 'starts, version 1.7.0', 'cat /etc/my-distro/version', '1.7.0')
         check(vm, p + 'my files survive', 'cat /root/keepme.txt /home/tester/keepme.txt; cat /etc/hostname', 'mine\nmine\ntestbox')
         check(vm, p + 'installed-fixups ran (installer entries gone)',
               'ls /usr/share/applications/my-install.desktop 2>&1; grep -c my-install /etc/my-panel/menu', 'No such file')
@@ -181,7 +181,7 @@ try:
             body = vm.run('mount /dev/vda2 /mnt/e; sha256sum /mnt/e/my-distro/bzImage /boot/bzImage | cut -c1-64 | sort -u | wc -l; umount /mnt/e', 60)
             results.append((p + 'ESP kernel is the same file as /boot/bzImage', '\n1' in body.replace('\r', '')))
         new = subprocess.run(['sha256sum', NEWKERNEL], capture_output=True, text=True).stdout.split()[0]
-        check(vm, p + 'kernel is the new 1.6.0 kernel', 'sha256sum /boot/bzImage', new[:64])
+        check(vm, p + 'kernel is the new 1.7.0 kernel', 'sha256sum /boot/bzImage', new[:64])
         check(vm, p + 'running kernel is not the old one', 'uname -r', '6.')
         check(vm, p + 'EFI partition: layout after the update',
               'mount /dev/vda2 /mnt/e 2>/dev/null; ls /mnt/e/EFI/BOOT/; umount /mnt/e', 'BOOTX64.EFI')
@@ -230,7 +230,7 @@ try:
             # boot through shim (Secure Boot off): the box must still start
             fresh_vars()
             vm = boot('new-shim', uefi + common)
-            check(vm, 'starts through shim -> GRUB -> kernel', 'cat /etc/my-distro/version; ls -d /sys/firmware/efi', '1.6.0')
+            check(vm, 'starts through shim -> GRUB -> kernel', 'cat /etc/my-distro/version; ls -d /sys/firmware/efi', '1.7.0')
             check(vm, 'my files still there through shim', 'cat /root/keepme.txt', 'mine')
         poweroff(vm)
 finally:
