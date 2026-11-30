@@ -202,13 +202,31 @@ def cmd_check(args, quiet=False):
     return 10 if newer else 0
 
 
+def chromium_check(refresh):
+    """1.8.0: the taskbar's Chromium notice. my-pkg writes
+    ~/.cache/my-distro/chromium ("available = VERSION" or nothing) and tells
+    once when the automatic update installed a Chromium. refresh: download
+    the package list first (the same schedule as the system update check);
+    else only what is saved is read (no network)."""
+    cmd = [MY_PKG, "chromium", "--notify"] + (["--refresh"] if refresh else [])
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def cmd_watch(args):
-    hours = float(read_conf().get("check_every_hours", "6") or 6)
+    hours = max(float(read_conf().get("check_every_hours", "6") or 6), 0.25)
     clear_old_status(installed_version())        # right after an update
     time.sleep(60)                               # let the network come up first
     while True:
         cmd_check([], quiet=True)
-        time.sleep(max(hours, 0.25) * 3600)
+        chromium_check(True)
+        # Until the next check, look every 5 minutes at what is saved: the
+        # automatic Chromium update (root's cron job) may have installed one
+        for _ in range(max(1, int(hours * 12))):
+            time.sleep(300)
+            chromium_check(False)
 
 
 # --- install ---------------------------------------------------------------------

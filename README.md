@@ -1052,6 +1052,31 @@ Chromium. After a system update it is installed again for the new version,
 or removed when the new image's Chromium is as new. On the live system it
 stays in RAM (about 300 MB).
 
+**The taskbar tells you (1.8.0).** `my-update watch` (started at every
+login, the same loop and schedule as the system update check,
+`check_every_hours` in `/etc/my-distro/update.conf`) also runs
+`my-pkg chromium --refresh --notify`: it downloads the signed package list
+and writes `~/.cache/my-distro/chromium` (`available = VERSION`, empty when
+there is nothing newer). The taskbar then shows **Chromium update available:
+VERSION** next to the system update button; a click opens the Software app
+with its **Update Chromium** button (it asks for the administrator password
+through `my-admin`, as for every install there). Offline, the last saved
+list is used.
+
+**Automatic updates (1.8.0, off by default).** The Software app has the box
+**Install Chromium updates automatically** (administrator password once;
+in a terminal, as root: `my-pkg auto-chromium on|off|status`). It sets
+`auto_chromium = yes` in `/etc/my-distro/pkg.conf` and adds two lines to
+root's crontab (`/etc/cron/crontabs/root`): `my-pkg chromium-auto` every
+`check_every_hours` hours and three minutes after every start. Root's
+`chromium-auto` downloads the list and, when there is a newer Chromium,
+installs it the usual checked way, then notes the version in
+`/var/lib/my-pkg/chromium-auto`; `my-update watch` (it looks every five
+minutes at what is saved) then says **Chromium VERSION is installed:
+Restart Chromium to use it** once. Switching it off removes the two lines.
+Nothing happens while it is off, and nothing is installed when the list
+offers no newer Chromium.
+
 Publishing one for a release (as the maintainer):
 
 ```bash
@@ -1272,9 +1297,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   menu is untested.
 - Chromium is Debian 13's build: its security fixes come as a Chromium
   update in the Software app (1.7.0) once it has been published for your
-  version (`make chromium-update`); you install it, it doesn't install
-  itself, and the taskbar doesn't say so. It has no Widevine, so DRM video
-  (Netflix and the like) doesn't play.
+  version (`make chromium-update`). The taskbar tells you when one is out
+  (1.8.0); it installs itself only when you switch on **Install Chromium
+  updates automatically** in the Software app (off by default), and a
+  running Chromium keeps its old version until you restart it. It has no
+  Widevine, so DRM video (Netflix and the like) doesn't play.
 - Only x86-64. Tested in VirtualBox and QEMU; the drivers for real PCs are
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
 - OpenVPN: scripts and plugins are not supported, on purpose (they would

@@ -50,7 +50,8 @@ static const char *cat_order[] = { "Office", "Graphics", "Internet", "Programmin
 
 static GPtrArray *pkgs;               /* struct pkg *, from my-pkg list --porcelain */
 static GtkWidget *win, *cats, *list, *search, *status, *bar, *notice, *upgrade_btn;
-static GtkWidget *chromium_bar, *chromium_label;
+static GtkWidget *chromium_bar, *chromium_label, *chromium_auto_btn;
+static int chromium_auto, syncing;    /* @chromium_auto: updates install by themselves */
 static char chromium_base[64], chromium_now[64], chromium_new[64];  /* @chromium... */
 static char shown_cat[64] = "";       /* "" = all, "*" = installed, else a category */
 static char *password;                /* the root password, once it was right */
@@ -97,6 +98,7 @@ static void load_list(void)
 	char *out = NULL, **lines, sys[32] = "", idx[32] = "";
 
 	chromium_base[0] = chromium_now[0] = chromium_new[0] = '\0';
+	chromium_auto = 0;
 	if (pkgs)
 		g_ptr_array_free(pkgs, TRUE);
 	pkgs = g_ptr_array_new_with_free_func(free_pkg);
@@ -120,6 +122,8 @@ static void load_list(void)
 				g_strlcpy(chromium_now, lines[i] + 18, sizeof chromium_now);
 			else if (g_str_has_prefix(lines[i], "@chromium_update="))
 				g_strlcpy(chromium_new, lines[i] + 17, sizeof chromium_new);
+			else if (g_str_has_prefix(lines[i], "@chromium_auto="))
+				chromium_auto = lines[i][15] == '1';
 			continue;
 		}
 		f = g_strsplit(lines[i], "\t", 9);
@@ -159,6 +163,12 @@ static void load_list(void)
 	} else {
 		gtk_widget_hide(notice);
 	}
+
+	/* "Install Chromium updates automatically": only on an image with Chromium */
+	syncing = 1;
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chromium_auto_btn), chromium_auto);
+	syncing = 0;
+	gtk_widget_set_visible(chromium_auto_btn, chromium_base[0] != '\0');
 
 	/* A newer Chromium than the one that runs */
 	if (chromium_new[0]) {
@@ -495,6 +505,23 @@ static void on_upgrade(GtkButton *b, gpointer d)
 		run_action(args);
 }
 
+/* The setting (off by default): my-pkg auto-chromium on|off as root, like
+ * every action here. Cancelled or not started: the box goes back. */
+static void on_chromium_auto(GtkToggleButton *b, gpointer d)
+{
+	char *args[] = { "auto-chromium", gtk_toggle_button_get_active(b) ? "on" : "off", NULL };
+
+	(void)d;
+	if (syncing)
+		return;
+	run_action(args);
+	if (!busy) {
+		syncing = 1;
+		gtk_toggle_button_set_active(b, chromium_auto);
+		syncing = 0;
+	}
+}
+
 static void on_chromium(GtkButton *b, gpointer d)
 {
 	struct pkg *k = find(CHROMIUM);
@@ -789,6 +816,11 @@ int main(int argc, char **argv)
 	gtk_widget_set_no_show_all(chromium_bar, TRUE);
 	gtk_widget_hide(chromium_bar);
 	gtk_box_pack_start(GTK_BOX(right), chromium_bar, FALSE, FALSE, 0);
+
+	chromium_auto_btn = gtk_check_button_new_with_label(_("Install Chromium updates automatically"));
+	g_signal_connect(chromium_auto_btn, "toggled", G_CALLBACK(on_chromium_auto), NULL);
+	gtk_widget_set_no_show_all(chromium_auto_btn, TRUE);
+	gtk_box_pack_start(GTK_BOX(right), chromium_auto_btn, FALSE, FALSE, 0);
 
 	list = gtk_list_box_new();
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);

@@ -185,6 +185,55 @@ try:
           '; ls /usr/lib/chromium-update 2>&1', 'Chromium ' + base_up)
     check('... nothing of it left',
           'echo N=$(ls /usr/lib/chromium-update /var/lib/my-pkg/chromium.list 2>&1 | grep -c "No such")', 'N=2')
+
+    # 1.8.0: the taskbar's Chromium notice and the automatic update. The panel
+    # only reads ~/.cache/my-distro/chromium, which "my-pkg chromium --notify"
+    # writes (my-update watch runs it on its schedule); the automatic update is
+    # "my-pkg chromium-auto", run by root's crontab when the setting is on.
+    # The GUI itself (taskbar button, Software app box) is not driven here.
+    status = '~/.cache/my-distro/chromium'
+    serve_index([fake_chromium(base)])           # the list offers nothing newer
+    check('no update: the setting is off by default', 'my-pkg list --porcelain | grep "^@chromium_auto"',
+          '@chromium_auto=0')
+    check('no update: the panel is told nothing',
+          as_user('my-pkg chromium --refresh --notify; echo RC=$?; echo SIZE=$(wc -c < %s)' % status), 'RC=0')
+    check('... the status file is empty', as_user('echo SIZE=$(wc -c < %s)' % status), 'SIZE=0')
+    check('the setting needs root: a normal user can not turn it on', as_user('my-pkg auto-chromium on'), 'needs root')
+    check('turn the automatic update on (root)', 'my-pkg auto-chromium on', 'automatically now')
+    check('... it is in pkg.conf, the Software app sees it',
+          'grep "^auto_chromium" /etc/my-distro/pkg.conf; my-pkg list --porcelain | grep "^@chromium_auto"',
+          '@chromium_auto=1')
+    check('... and root\'s crontab runs it (every few hours, and after a start)',
+          'grep -c "my-pkg chromium-auto" /etc/cron/crontabs/root', '2')
+    check('no update: the automatic update installs nothing',
+          'my-pkg chromium-auto; echo RC=$?; ls /usr/lib/chromium-update 2>&1; ls /var/lib/my-pkg/chromium-auto 2>&1',
+          'RC=0')
+    check('... nothing was installed, nothing noted',
+          'echo N=$(ls /usr/lib/chromium-update /var/lib/my-pkg/chromium-auto 2>&1 | grep -c "No such")', 'N=2')
+    check('... the image\'s Chromium still runs', as_user('chromium --version'), 'Chromium ' + base_up)
+    serve_index([fake_chromium('999.0.0.5-1~test1')])
+    check('an update: the panel is told (exit code 10, "available = VERSION")',
+          as_user('my-pkg chromium --refresh --notify; echo RC=$?; cat %s' % status),
+          'available = 999.0.0.5-1~test1')
+    check('... exit code 10', as_user('my-pkg chromium --notify; echo RC=$?'), 'RC=10')
+    check('... nothing installed by that (a user can not)', as_user('chromium --version'), 'Chromium ' + base_up)
+    check('automatic update on: it installs the update (as root, from the crontab\'s command)',
+          'my-pkg chromium-auto; echo RC=$?; cat /var/lib/my-pkg/chromium-auto', 'RC=0')
+    check('... Chromium runs the new version', as_user('chromium --version'), 'Chromium 999.0.0.5')
+    check('... noted for the user\'s notice ("restart Chromium")',
+          'cat /var/lib/my-pkg/chromium-auto', '999.0.0.5-1~test1')
+    check('... the user is told once, the update is not offered any more',
+          as_user('my-pkg chromium --notify; echo RC=$?; cat ~/.cache/my-distro/chromium-seen; '
+                  'echo SIZE=$(wc -c < %s)' % status), 'SIZE=0')
+    check('... (seen, RC=0)', as_user('cat ~/.cache/my-distro/chromium-seen; my-pkg chromium --notify; echo RC=$?'),
+          '999.0.0.5-1~test1')
+    # Off again: a newer one is not installed
+    check('turn it off: cron lines gone, setting no', 'my-pkg auto-chromium off; grep -c "my-pkg chromium-auto" '
+          '/etc/cron/crontabs/root; my-pkg list --porcelain | grep "^@chromium_auto"', '@chromium_auto=0')
+    serve_index([fake_chromium('999.0.0.6-1~test1')])
+    check('off: the automatic update does nothing', 'my-pkg chromium-auto; echo RC=$?; ' + as_user('chromium --version'),
+          'Chromium 999.0.0.5')
+    vm.run('my-pkg remove chromium >/dev/null 2>&1; rm -f /var/lib/my-pkg/chromium-auto', 120)
     serve_index()                                # the release's list again
 
     # 10. a C compiler
