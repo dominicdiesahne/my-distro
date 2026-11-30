@@ -742,8 +742,26 @@ in their place:
 | Ctrl+Shift+Up / Down | the line above / below |
 | Ctrl+Shift+End | the reading line again |
 | Ctrl+Shift+Home | everything from the reading line on; any key stops it |
+| Ctrl+Shift+H | (1.8.0) the next heading, with its level ("Prices, heading, level 2") |
+| Ctrl+Shift+L | the next link (it gets the keyboard focus: Enter follows it) |
+| Ctrl+Shift+F | the next form field: text field, button, check box, list, slider (it gets the focus) |
+| Ctrl+Shift+S | the next landmark ("section": navigation, main, banner, a named region...) and its first line |
+| Ctrl+Shift+X | the next table: its size and caption, and its first cell |
+| Ctrl+Alt+Shift+H / L / F / S / X | the previous heading / link / form field / landmark / table |
+| Ctrl+Alt+Shift+Left / Right / Up / Down | in a table, the cell left / right / above / below; with the column's header when the column changes, the row's header when the row changes |
 
-Tab or a click moves the reading line there; a new page starts at its top.
+Tab or a click moves the reading line there; a new page starts at its top
+(the jump keys then start before its first line). A jump moves the reading
+line to what it went to, so Ctrl+Shift+Down goes on from there; at the end
+it says "No next heading" (and so on) and the reading line stays. The
+reading line coming into a table says the table's size first; at a table's
+edge the cell keys say "End of row", "Bottom of column" and so on. The keys
+are Ctrl+Shift plus a letter, like the others, with Alt added for going
+back; none of them is one of Chromium's (it has Ctrl+Shift+T, N, W, Q, B, I,
+J, O, M, A, R, C, D, G, P, V, Z, Delete, Tab) or Openbox's
+(Ctrl+Alt+arrows, Shift+Alt+arrows). The letters also work while a text
+field has the focus (a field you jumped to does), the arrows and the
+reading keys only outside one.
 Chromium tells AT-SPI what is on its pages only when it was started so
 (`--force-renderer-accessibility`, which the `chromium` starter adds while
 the reader runs). So when you switch the reader on while Chromium is open,
@@ -1341,8 +1359,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
 - The screen reader is small (see [Screen reader](#screen-reader)): in
-  Chromium it reads a page line by line (paragraphs, headings, list items),
-  with no jumping by heading, link or landmark and no table navigation; a
+  Chromium it reads a page line by line (paragraphs, headings, list items)
+  and (1.8.0) jumps by heading, link, form field, landmark and table and
+  moves through a table's cells, but it has no jumps by list, image or
+  heading level, no list of a page's headings or links and no "focus
+  mode" of its own (in a text field Chromium has the reading keys); a
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), one in a sandbox has to be reopened by
   hand. In full-screen terminal programs it says what a key changed, which
