@@ -487,17 +487,25 @@ if printf '%s\n' "$DUMP" | grep -q "^$P[0-9]* : "; then
 		why="its partition table is neither GPT nor MBR"
 	fi
 	largest_free
+	unusable=""
 	if [ -z "$why" ] && [ "$LABEL" = dos ] && [ "$FREE_MB" -ge "$BESIDE_MIN_MB" ]; then
 		dos_place "$FREE_START"
-		[ -n "$PLACE" ] || { echo; echo "(The free space can't take a partition: $PLACE_WHY.)"; FREE_MB=0; }
+		[ -n "$PLACE" ] || { echo; echo "(The free space can't take a partition: $PLACE_WHY.)"; unusable=$((FREE_MB / 1024)); FREE_MB=0; }
 	fi
 	if [ -z "$why" ] && [ "$FREE_MB" -lt "$BESIDE_MIN_MB" ]; then
 		echo
-		echo "There are only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)."
+		# (1.8.0: free space that can't take a partition is not called 0 GB)
+		if [ -n "$unusable" ]; then
+			have="its $unusable GB of free space can't take a partition (see above)"
+			echo "The $unusable GB of free space can't be used (see above)."
+		else
+			have="it has only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)"
+			echo "There are only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed)."
+		fi
 		echo "Looking for a partition that can be made smaller..."
 		find_shrinkable
 		[ -n "$CANDS" ] ||
-			why="it has only $((FREE_MB / 1024)) GB of free space in one piece (8 GB are needed), and no partition can be made smaller by 8 GB"
+			why="$have, and no partition can be made smaller by 8 GB"
 	fi
 	echo
 	echo "  1) Erase the whole disk and install my-distro alone"
