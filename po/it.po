@@ -2085,3 +2085,103 @@ msgstr "Chiudi il browser web e riaprilo, così il lettore dello schermo può le
 
 msgid "Nothing to read"
 msgstr "Niente da leggere"
+
+#, c-format
+msgid "level %d"
+msgstr "livello %d"
+
+msgid "banner"
+msgstr "banner"
+
+msgid "complementary"
+msgstr "complementare"
+
+msgid "content information"
+msgstr "informazioni sul contenuto"
+
+msgid "main"
+msgstr "principale"
+
+msgid "navigation"
+msgstr "navigazione"
+
+msgid "region"
+msgstr "regione"
+
+msgid "search"
+msgstr "ricerca"
+
+msgid "form"
+msgstr "modulo"
+
+#, c-format
+msgid "%s landmark"
+msgstr "punto di riferimento %s"
+
+msgid "No previous heading"
+msgstr "Nessuna intestazione precedente"
+
+msgid "No next heading"
+msgstr "Nessuna intestazione successiva"
+
+msgid "No previous link"
+msgstr "Nessun collegamento precedente"
+
+msgid "No next link"
+msgstr "Nessun collegamento successivo"
+
+msgid "No previous form field"
+msgstr "Nessun campo del modulo precedente"
+
+msgid "No next form field"
+msgstr "Nessun campo del modulo successivo"
+
+msgid "No previous landmark"
+msgstr "Nessun punto di riferimento precedente"
+
+msgid "No next landmark"
+msgstr "Nessun punto di riferimento successivo"
+
+msgid "No previous table"
+msgstr "Nessuna tabella precedente"
+
+msgid "No next table"
+msgstr "Nessuna tabella successiva"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tabella, %s, %s"
+
+msgid "Not in a table"
+msgstr "Non in una tabella"
+
+msgid "End of row"
+msgstr "Fine della riga"
+
+msgid "Beginning of row"
+msgstr "Inizio della riga"
+
+msgid "Bottom of column"
+msgstr "Fondo della colonna"
+
+msgid "Top of column"
+msgstr "Cima della colonna"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Aggiornamento di Chromium disponibile: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Installa automaticamente gli aggiornamenti di Chromium"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d riga"
+msgstr[1] "%d righe"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d colonna"
+msgstr[1] "%d colonne"

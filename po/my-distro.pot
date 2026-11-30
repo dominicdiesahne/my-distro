@@ -2234,3 +2234,103 @@ msgstr ""
 
 msgid "Nothing to read"
 msgstr ""
+
+#, c-format
+msgid "level %d"
+msgstr ""
+
+msgid "banner"
+msgstr ""
+
+msgid "complementary"
+msgstr ""
+
+msgid "content information"
+msgstr ""
+
+msgid "main"
+msgstr ""
+
+msgid "navigation"
+msgstr ""
+
+msgid "region"
+msgstr ""
+
+msgid "search"
+msgstr ""
+
+msgid "form"
+msgstr ""
+
+#, c-format
+msgid "%s landmark"
+msgstr ""
+
+msgid "No previous heading"
+msgstr ""
+
+msgid "No next heading"
+msgstr ""
+
+msgid "No previous link"
+msgstr ""
+
+msgid "No next link"
+msgstr ""
+
+msgid "No previous form field"
+msgstr ""
+
+msgid "No next form field"
+msgstr ""
+
+msgid "No previous landmark"
+msgstr ""
+
+msgid "No next landmark"
+msgstr ""
+
+msgid "No previous table"
+msgstr ""
+
+msgid "No next table"
+msgstr ""
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr ""
+
+msgid "Not in a table"
+msgstr ""
+
+msgid "End of row"
+msgstr ""
+
+msgid "Beginning of row"
+msgstr ""
+
+msgid "Bottom of column"
+msgstr ""
+
+msgid "Top of column"
+msgstr ""
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr ""
+
+msgid "Install Chromium updates automatically"
+msgstr ""
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] ""
+msgstr[1] ""
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] ""
+msgstr[1] ""

@@ -2085,3 +2085,103 @@ msgstr "Cierra el navegador web y ábrelo de nuevo para que el lector de pantall
 
 msgid "Nothing to read"
 msgstr "Nada que leer"
+
+#, c-format
+msgid "level %d"
+msgstr "nivel %d"
+
+msgid "banner"
+msgstr "banner"
+
+msgid "complementary"
+msgstr "complementario"
+
+msgid "content information"
+msgstr "información de contenido"
+
+msgid "main"
+msgstr "principal"
+
+msgid "navigation"
+msgstr "navegación"
+
+msgid "region"
+msgstr "región"
+
+msgid "search"
+msgstr "búsqueda"
+
+msgid "form"
+msgstr "formulario"
+
+#, c-format
+msgid "%s landmark"
+msgstr "punto de referencia %s"
+
+msgid "No previous heading"
+msgstr "No hay encabezado anterior"
+
+msgid "No next heading"
+msgstr "No hay encabezado siguiente"
+
+msgid "No previous link"
+msgstr "No hay enlace anterior"
+
+msgid "No next link"
+msgstr "No hay enlace siguiente"
+
+msgid "No previous form field"
+msgstr "No hay campo de formulario anterior"
+
+msgid "No next form field"
+msgstr "No hay campo de formulario siguiente"
+
+msgid "No previous landmark"
+msgstr "No hay punto de referencia anterior"
+
+msgid "No next landmark"
+msgstr "No hay punto de referencia siguiente"
+
+msgid "No previous table"
+msgstr "No hay tabla anterior"
+
+msgid "No next table"
+msgstr "No hay tabla siguiente"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tabla, %s, %s"
+
+msgid "Not in a table"
+msgstr "No está en una tabla"
+
+msgid "End of row"
+msgstr "Fin de la fila"
+
+msgid "Beginning of row"
+msgstr "Principio de la fila"
+
+msgid "Bottom of column"
+msgstr "Final de la columna"
+
+msgid "Top of column"
+msgstr "Principio de la columna"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Actualización de Chromium disponible: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Instalar automáticamente las actualizaciones de Chromium"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d fila"
+msgstr[1] "%d filas"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d columna"
+msgstr[1] "%d columnas"

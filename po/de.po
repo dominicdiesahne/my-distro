@@ -2086,3 +2086,103 @@ msgstr "Schließe den Webbrowser und öffne ihn wieder, damit der Bildschirmlese
 
 msgid "Nothing to read"
 msgstr "Nichts zu lesen"
+
+#, c-format
+msgid "level %d"
+msgstr "Ebene %d"
+
+msgid "banner"
+msgstr "Banner"
+
+msgid "complementary"
+msgstr "ergänzend"
+
+msgid "content information"
+msgstr "Inhaltsinformation"
+
+msgid "main"
+msgstr "Hauptbereich"
+
+msgid "navigation"
+msgstr "Navigation"
+
+msgid "region"
+msgstr "Bereich"
+
+msgid "search"
+msgstr "Suche"
+
+msgid "form"
+msgstr "Formular"
+
+#, c-format
+msgid "%s landmark"
+msgstr "Orientierungspunkt %s"
+
+msgid "No previous heading"
+msgstr "Keine vorherige Überschrift"
+
+msgid "No next heading"
+msgstr "Keine nächste Überschrift"
+
+msgid "No previous link"
+msgstr "Kein vorheriger Link"
+
+msgid "No next link"
+msgstr "Kein nächster Link"
+
+msgid "No previous form field"
+msgstr "Kein vorheriges Formularfeld"
+
+msgid "No next form field"
+msgstr "Kein nächstes Formularfeld"
+
+msgid "No previous landmark"
+msgstr "Kein vorheriger Orientierungspunkt"
+
+msgid "No next landmark"
+msgstr "Kein nächster Orientierungspunkt"
+
+msgid "No previous table"
+msgstr "Keine vorherige Tabelle"
+
+msgid "No next table"
+msgstr "Keine nächste Tabelle"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tabelle, %s, %s"
+
+msgid "Not in a table"
+msgstr "Nicht in einer Tabelle"
+
+msgid "End of row"
+msgstr "Ende der Zeile"
+
+msgid "Beginning of row"
+msgstr "Anfang der Zeile"
+
+msgid "Bottom of column"
+msgstr "Ende der Spalte"
+
+msgid "Top of column"
+msgstr "Anfang der Spalte"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Chromium-Update verfügbar: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Chromium-Updates automatisch installieren"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d Zeile"
+msgstr[1] "%d Zeilen"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d Spalte"
+msgstr[1] "%d Spalten"

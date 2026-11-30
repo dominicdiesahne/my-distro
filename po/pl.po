@@ -2087,3 +2087,105 @@ msgstr "Zamknij przeglądarkę i otwórz ją ponownie, aby czytnik ekranu mógł
 
 msgid "Nothing to read"
 msgstr "Nic do przeczytania"
+
+#, c-format
+msgid "level %d"
+msgstr "poziom %d"
+
+msgid "banner"
+msgstr "baner"
+
+msgid "complementary"
+msgstr "uzupełniający"
+
+msgid "content information"
+msgstr "informacje o treści"
+
+msgid "main"
+msgstr "główny"
+
+msgid "navigation"
+msgstr "nawigacja"
+
+msgid "region"
+msgstr "region"
+
+msgid "search"
+msgstr "wyszukiwanie"
+
+msgid "form"
+msgstr "formularz"
+
+#, c-format
+msgid "%s landmark"
+msgstr "punkt orientacyjny %s"
+
+msgid "No previous heading"
+msgstr "Brak poprzedniego nagłówka"
+
+msgid "No next heading"
+msgstr "Brak następnego nagłówka"
+
+msgid "No previous link"
+msgstr "Brak poprzedniego linku"
+
+msgid "No next link"
+msgstr "Brak następnego linku"
+
+msgid "No previous form field"
+msgstr "Brak poprzedniego pola formularza"
+
+msgid "No next form field"
+msgstr "Brak następnego pola formularza"
+
+msgid "No previous landmark"
+msgstr "Brak poprzedniego punktu orientacyjnego"
+
+msgid "No next landmark"
+msgstr "Brak następnego punktu orientacyjnego"
+
+msgid "No previous table"
+msgstr "Brak poprzedniej tabeli"
+
+msgid "No next table"
+msgstr "Brak następnej tabeli"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tabela, %s, %s"
+
+msgid "Not in a table"
+msgstr "Poza tabelą"
+
+msgid "End of row"
+msgstr "Koniec wiersza"
+
+msgid "Beginning of row"
+msgstr "Początek wiersza"
+
+msgid "Bottom of column"
+msgstr "Dół kolumny"
+
+msgid "Top of column"
+msgstr "Góra kolumny"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Dostępna aktualizacja Chromium: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Automatycznie instaluj aktualizacje Chromium"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d wiersz"
+msgstr[1] "%d wiersze"
+msgstr[2] "%d wierszy"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d kolumna"
+msgstr[1] "%d kolumny"
+msgstr[2] "%d kolumn"

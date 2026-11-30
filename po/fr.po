@@ -2085,3 +2085,103 @@ msgstr "Fermez le navigateur web et rouvrez-le pour que le lecteur d’écran pu
 
 msgid "Nothing to read"
 msgstr "Rien à lire"
+
+#, c-format
+msgid "level %d"
+msgstr "niveau %d"
+
+msgid "banner"
+msgstr "bannière"
+
+msgid "complementary"
+msgstr "complémentaire"
+
+msgid "content information"
+msgstr "informations sur le contenu"
+
+msgid "main"
+msgstr "principal"
+
+msgid "navigation"
+msgstr "navigation"
+
+msgid "region"
+msgstr "région"
+
+msgid "search"
+msgstr "recherche"
+
+msgid "form"
+msgstr "formulaire"
+
+#, c-format
+msgid "%s landmark"
+msgstr "repère %s"
+
+msgid "No previous heading"
+msgstr "Pas de titre précédent"
+
+msgid "No next heading"
+msgstr "Pas de titre suivant"
+
+msgid "No previous link"
+msgstr "Pas de lien précédent"
+
+msgid "No next link"
+msgstr "Pas de lien suivant"
+
+msgid "No previous form field"
+msgstr "Pas de champ de formulaire précédent"
+
+msgid "No next form field"
+msgstr "Pas de champ de formulaire suivant"
+
+msgid "No previous landmark"
+msgstr "Pas de repère précédent"
+
+msgid "No next landmark"
+msgstr "Pas de repère suivant"
+
+msgid "No previous table"
+msgstr "Pas de tableau précédent"
+
+msgid "No next table"
+msgstr "Pas de tableau suivant"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tableau, %s, %s"
+
+msgid "Not in a table"
+msgstr "Pas dans un tableau"
+
+msgid "End of row"
+msgstr "Fin de la ligne"
+
+msgid "Beginning of row"
+msgstr "Début de la ligne"
+
+msgid "Bottom of column"
+msgstr "Bas de la colonne"
+
+msgid "Top of column"
+msgstr "Haut de la colonne"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Mise à jour de Chromium disponible : %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Installer automatiquement les mises à jour de Chromium"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d ligne"
+msgstr[1] "%d lignes"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d colonne"
+msgstr[1] "%d colonnes"

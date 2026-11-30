@@ -2087,3 +2087,105 @@ msgstr "Închide browserul web și deschide-l din nou, ca cititorul de ecran să
 
 msgid "Nothing to read"
 msgstr "Nimic de citit"
+
+#, c-format
+msgid "level %d"
+msgstr "nivelul %d"
+
+msgid "banner"
+msgstr "banner"
+
+msgid "complementary"
+msgstr "complementar"
+
+msgid "content information"
+msgstr "informații despre conținut"
+
+msgid "main"
+msgstr "principal"
+
+msgid "navigation"
+msgstr "navigare"
+
+msgid "region"
+msgstr "regiune"
+
+msgid "search"
+msgstr "căutare"
+
+msgid "form"
+msgstr "formular"
+
+#, c-format
+msgid "%s landmark"
+msgstr "reper %s"
+
+msgid "No previous heading"
+msgstr "Niciun titlu anterior"
+
+msgid "No next heading"
+msgstr "Niciun titlu următor"
+
+msgid "No previous link"
+msgstr "Niciun link anterior"
+
+msgid "No next link"
+msgstr "Niciun link următor"
+
+msgid "No previous form field"
+msgstr "Niciun câmp de formular anterior"
+
+msgid "No next form field"
+msgstr "Niciun câmp de formular următor"
+
+msgid "No previous landmark"
+msgstr "Niciun reper anterior"
+
+msgid "No next landmark"
+msgstr "Niciun reper următor"
+
+msgid "No previous table"
+msgstr "Niciun tabel anterior"
+
+msgid "No next table"
+msgstr "Niciun tabel următor"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tabel, %s, %s"
+
+msgid "Not in a table"
+msgstr "Nu este într-un tabel"
+
+msgid "End of row"
+msgstr "Sfârșitul rândului"
+
+msgid "Beginning of row"
+msgstr "Începutul rândului"
+
+msgid "Bottom of column"
+msgstr "Partea de jos a coloanei"
+
+msgid "Top of column"
+msgstr "Partea de sus a coloanei"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Actualizare Chromium disponibilă: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Instalează automat actualizările Chromium"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d rând"
+msgstr[1] "%d rânduri"
+msgstr[2] "%d de rânduri"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d coloană"
+msgstr[1] "%d coloane"
+msgstr[2] "%d de coloane"

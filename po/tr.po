@@ -2085,3 +2085,103 @@ msgstr "Ekran okuyucunun okuyabilmesi için web tarayıcısını kapatıp yenide
 
 msgid "Nothing to read"
 msgstr "Okunacak bir şey yok"
+
+#, c-format
+msgid "level %d"
+msgstr "düzey %d"
+
+msgid "banner"
+msgstr "afiş"
+
+msgid "complementary"
+msgstr "tamamlayıcı"
+
+msgid "content information"
+msgstr "içerik bilgisi"
+
+msgid "main"
+msgstr "ana"
+
+msgid "navigation"
+msgstr "gezinme"
+
+msgid "region"
+msgstr "bölge"
+
+msgid "search"
+msgstr "arama"
+
+msgid "form"
+msgstr "form"
+
+#, c-format
+msgid "%s landmark"
+msgstr "%s yer işareti"
+
+msgid "No previous heading"
+msgstr "Önceki başlık yok"
+
+msgid "No next heading"
+msgstr "Sonraki başlık yok"
+
+msgid "No previous link"
+msgstr "Önceki bağlantı yok"
+
+msgid "No next link"
+msgstr "Sonraki bağlantı yok"
+
+msgid "No previous form field"
+msgstr "Önceki form alanı yok"
+
+msgid "No next form field"
+msgstr "Sonraki form alanı yok"
+
+msgid "No previous landmark"
+msgstr "Önceki yer işareti yok"
+
+msgid "No next landmark"
+msgstr "Sonraki yer işareti yok"
+
+msgid "No previous table"
+msgstr "Önceki tablo yok"
+
+msgid "No next table"
+msgstr "Sonraki tablo yok"
+
+#, c-format
+msgid "Table, %s, %s"
+msgstr "Tablo, %s, %s"
+
+msgid "Not in a table"
+msgstr "Tabloda değil"
+
+msgid "End of row"
+msgstr "Satır sonu"
+
+msgid "Beginning of row"
+msgstr "Satır başı"
+
+msgid "Bottom of column"
+msgstr "Sütunun altı"
+
+msgid "Top of column"
+msgstr "Sütunun üstü"
+
+#, c-format
+msgid "Chromium update available: %s"
+msgstr "Chromium güncellemesi var: %s"
+
+msgid "Install Chromium updates automatically"
+msgstr "Chromium güncellemelerini otomatik yükle"
+
+#, c-format
+msgid "%d row"
+msgid_plural "%d rows"
+msgstr[0] "%d satır"
+msgstr[1] "%d satır"
+
+#, c-format
+msgid "%d column"
+msgid_plural "%d columns"
+msgstr[0] "%d sütun"
+msgstr[1] "%d sütun"
