@@ -794,6 +794,26 @@ starts a guarded program the same way, with its own limits on top of your
 permissions. System updates move the `.NAME.real` files of 1.5.0 and 1.6.0
 into `.my-guard`.
 
+1.8.0: a guarded script also closes the real programs it starts by their
+path, when it names them in a line `# my-guard-also: PATH...` (a `*` stands
+for any folder). The web browser's starter `/usr/bin/chromium` names
+`/usr/lib/chromium/chromium.bin` and the `chromium.bin` of the Chromium
+updates. `my-guard` moves each into `.my-guard` next to its files (the
+program 0755: Chromium's own sandbox needs to read its program; nobody can
+get into the folder to read it) and leaves a file at its place that nobody
+may start, so `/usr/lib/chromium/chromium.bin` says "Permission denied";
+`/var/lib/my-guard/closed` lists them. `my-guard-exec` accepts only real
+guards (my-guard's mark), opens the closed programs a script names as it
+starts the script and hands them over as open files (`MY_GUARD_ALSO`), in
+the sandbox too; `/usr/lib/chromium/chromium` starts Chromium from there.
+`libmy-guard-exe.so` (`login/my-guard-exe.c`, linked into `chromium.bin`
+by `install-tree`) lets Chromium find its files next to its old place
+(`/proc/self/exe` without `.my-guard`) and start its zygote and helpers
+again. Started any other way (Chromium's own restart, a shortcut),
+`/usr/lib/chromium/chromium` goes through `/usr/bin/chromium`, with your
+permissions. The Software app closes a Chromium update before it switches
+to it; after a system update `my-guard` closes those 1.7.0 installed.
+
 Sound without the microphone (1.3.0): PipeWire listens on a third socket,
 `pipewire-0-play` (`/usr/share/pipewire/pipewire.conf.d/50-my-play.conf`),
 and marks its clients `pipewire.access = "my-play"`, which a client can't
@@ -1047,7 +1067,8 @@ in one step, so an interrupted download or install leaves the Chromium you
 had, and the version before stays until the next update.
 `/usr/lib/chromium/chromium` (a small starter) runs the update only when
 it was installed for the running version of my-distro; permissions and the
-screen reader work as before. **Remove** goes back to the image's
+screen reader work as before (1.8.0: its `chromium.bin` is closed like the
+image's before the switch, see [Permissions](#permissions)). **Remove** goes back to the image's
 Chromium. After a system update it is installed again for the new version,
 or removed when the new image's Chromium is as new. On the live system it
 stays in RAM (about 300 MB).
@@ -1144,6 +1165,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2) |
 | `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter, `chromium-launcher` (image or update, 1.7.0), `install-tree` |
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
+| `login/my-guard-exe.c` | `libmy-guard-exe.so` (1.8.0): a program my-guard closed (`chromium.bin`) finds its files next to its old place and starts itself again |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
@@ -1294,10 +1316,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   started (1.7.0: also past the guard). They limit the programs you start,
   not you: a program running with your rights can still change your
   permissions, or start a program that is already running in its sandbox
-  again through `/proc`. A program that is a script (the web browser,
-  `/usr/bin/chromium`) only guards itself, not the files it starts
-  (`/usr/lib/chromium/chromium`). Guarded programs make no crash reports
-  and can't be debugged without root, as nobody may read them.
+  again through `/proc`. A program that is a script guards itself and the
+  real programs it names (`# my-guard-also:`; 1.8.0: the web browser's
+  `chromium.bin`), not other files it starts. While Chromium runs, its
+  user can start another copy of it past the permissions through
+  `/proc/PID/exe`: Chromium's own sandbox needs its program to be readable,
+  and that opens this too. The other guarded programs make no crash
+  reports and can't be debugged without root, as nobody may read them.
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.

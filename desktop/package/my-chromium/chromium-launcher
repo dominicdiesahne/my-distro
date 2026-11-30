@@ -10,12 +10,64 @@
 # system update the image's Chromium starts until my-pkg has installed the
 # update for the new version (or removed it, when the image's is as new).
 # my-pkg switches "current" in one step, so this sees the old or the new one.
+#
+# 1.8.0: chromium.bin starts only with your permissions (Settings,
+# Permissions). my-guard closed it: it is in the folder .my-guard next to
+# its files, which only my-guard-exec may open, and a file nobody may start
+# is at its place. /usr/bin/chromium is guarded and names both chromium.bin
+# (# my-guard-also:), so my-guard-exec opens them as it starts that script
+# and hands them over as open files: MY_GUARD_ALSO="PATH=N ...". This starts
+# one from /proc/self/fd/N. Chromium then finds its files next to its place
+# through libmy-guard-exe.so (linked into chromium.bin by install-tree).
+# Started some other way (no MY_GUARD_ALSO: Chromium's own restart, a
+# shortcut that names this file) it goes through /usr/bin/chromium, so the
+# permissions apply there too. A chromium.bin that isn't closed (my-guard
+# hasn't seen it yet) starts by its path, as before.
 u=/usr/lib/chromium-update/current
-if [ -x "$u/chromium.bin" ] && [ -f "$u/my-system" ] && [ -f /etc/my-distro/version ]; then
-	read -r s < "$u/my-system" || true
+img=/usr/lib/chromium/chromium.bin
+
+# fd PATH: the open file my-guard-exec handed over for PATH (its number)
+fd() {
+	for _w in $MY_GUARD_ALSO; do
+		case $_w in
+		"$1="*) _n=${_w##*=}; [ -e "/proc/self/fd/$_n" ] && echo "$_n" && return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# for_system DIR: was the Chromium update in DIR installed for this version?
+for_system() {
+	[ -f "$1/my-system" ] && [ -f /etc/my-distro/version ] || return 1
+	read -r s < "$1/my-system" || true
 	read -r v < /etc/my-distro/version || true
-	if [ -n "$s" ] && [ "$s" = "$v" ]; then
-		exec -a "$0" "$u/chromium.bin" "$@"
-	fi
+	[ -n "$s" ] && [ "$s" = "$v" ]
+}
+
+run() {
+	unset MY_GUARD_ALSO MY_CHROMIUM_AGAIN
+	exec -a "$0" "$@"
+}
+
+# The update: from its open file (its folder as it really is: "current"
+# may have been switched since it was opened), or by its path
+if n=$(fd "$u/chromium.bin"); then
+	f=$(readlink "/proc/self/fd/$n")
+	for_system "${f%/.my-guard/chromium.bin*}" && run "/proc/self/fd/$n" "$@"
+elif [ -x "$u/chromium.bin" ] && for_system "$u"; then
+	run "$u/chromium.bin" "$@"
 fi
-exec -a "$0" /usr/lib/chromium/chromium.bin "$@"
+# The image's
+if n=$(fd "$img"); then
+	run "/proc/self/fd/$n" "$@"
+elif [ -x "$img" ]; then
+	run "$img" "$@"
+fi
+# Not through the guard: through it, with the permissions
+if [ -z "${MY_GUARD_ALSO+set}" ] && [ -z "$MY_CHROMIUM_AGAIN" ] &&
+   grep -qs '^# my-run guard' /usr/bin/chromium; then
+	export MY_CHROMIUM_AGAIN=1
+	exec /usr/bin/chromium "$@"
+fi
+echo "chromium: Permission denied: start Chromium with chromium (/usr/bin/chromium)" >&2
+exit 126
