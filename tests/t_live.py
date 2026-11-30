@@ -736,7 +736,9 @@ check('... the starter behind it, started directly, goes through the guard',
       as_user('/usr/lib/chromium/chromium --version'), 'Chromium 156')
 # with permissions that take something from it: the starter in my-run's
 # sandbox, chromium.bin from its open file there, Chromium's sandbox inside
-vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=read" '
+# (home=downloads: a home of its own it can write; with home=read Chromium
+# can't make its profile, also not headless's temporary one)
+vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=downloads" '
                '>> ~/.config/my-distro/permissions'), 30)
 check('with restricted permissions Chromium shows a page (headless, in its sandbox)',
       as_user('chromium --headless --disable-gpu --dump-dom data:text/html,RESTRICTED-PAGE 2>/tmp/chr-perm.log | '
