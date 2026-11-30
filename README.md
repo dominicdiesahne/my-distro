@@ -121,7 +121,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   on BIOS PCs too (MBR or GPT disks; GRUB in the disk's first sector starts
   Windows from its partition and another Linux through its own menu), and
   when there isn't enough free space it **makes an NTFS or ext4 partition
-  smaller** for it (`ntfsresize`, `resize2fs`; only its end moves).
+  smaller** for it (`ntfsresize`, `resize2fs`; only its end moves). 1.8.0:
+  also on an MBR disk with four primary partitions (the last one becomes a
+  logical partition; nothing moves).
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -445,7 +447,24 @@ an MBR disk (1.6.0) my-distro goes into a logical partition when the free
 space is inside the extended partition, else into a free one of the four
 partition slots; with all four taken, the extended partition grows over
 free space right after it, and with no extended partition and one slot
-left, a new extended partition is made there. Either way my-distro's boot
+left, a new extended partition is made there. Four primary partitions and
+no extended one (1.8.0): when the free space (or the space a partition is
+made smaller for) lies right after the last partition, that partition
+becomes a logical one: a new extended partition in its slot spans it and
+the free space, and my-distro's logical partitions follow it. Only the
+partition table changes, in one write; no data moves. The extended
+partition's boot record needs one free sector in front of the partition
+(1 MiB-aligned partitions usually leave a gap there); without it, or when
+the last partition is the active one, Windows' (its start files or Windows
+itself) or a Windows recovery partition (Windows starts only from primary
+partitions), the installer says so and changes nothing. The partition gets
+the next number (`sda4` becomes `sda5`) and with it a new PARTUUID (an MBR's
+PARTUUID is the disk ID and the number); its filesystem UUID stays. The
+confirmation shows this plan and the other Linux systems' `/etc/fstab`,
+`crypttab` and GRUB menus that name it by its old PARTUUID (they get the
+new one, the old file stays as `FILE.before-my-install`) or by a device
+name (shown as a warning, to change there). The old partition table is kept
+as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
 Linux through its own GRUB menu, on ext4 or btrfs).
 Too little free space (1.5.0): it lists the NTFS, ext4 and (1.6.0) btrfs
@@ -1242,6 +1261,10 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-ntfs   # BIOS, MBR: ma
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-ext4   # UEFI: makes another Linux's ext4 smaller
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-logical-crypt   # BIOS, MBR: logical partitions, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s uefi-btrfs   # UEFI: makes another Linux's btrfs smaller
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS, MBR, four primary: the last becomes logical
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
+python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
+bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1264,8 +1287,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 
 ## Limitations
 
-- Next to another system: not on an MBR disk with four primary
-  partitions and no extended one; btrfs over several disks, XFS (it can't
+- Next to another system on an MBR disk with four primary partitions and
+  no extended one (1.8.0): only after the last partition, and only if a
+  sector before it is free and it isn't the active, Windows' or a recovery
+  partition (partitions are never moved); another system that names that
+  partition by its device name (`/dev/sda4`, `(hd0,4)`) has to be changed
+  by hand. btrfs over several disks, XFS (it can't
   shrink) and BitLocker partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
