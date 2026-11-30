@@ -270,7 +270,10 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   manager; `smb://SERVER/SHARE` typed into the file manager's address bar
   or clicked as a link opens there too. Its window lists the servers of the
   network (1.4.0: Samba servers and NAS by mDNS, Windows PCs by WS-Discovery;
-  1.5.0: old servers that only speak NetBIOS,
+  1.5.0: old servers that only speak NetBIOS; 1.8.0: on a network bigger
+  than /22 up to 1024 addresses are asked, the servers found before first
+  (`~/.cache/my-distro/servers`), then the computers in the ARP table, then
+  the addresses nearest to this computer's own,
   `/usr/lib/my-distro/find-servers`); a click puts one into the address and
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
@@ -1234,6 +1237,7 @@ takes several minutes) and checks it over the serial line, with
 screenshots of the desktop:
 
 ```bash
+python3 tests/t_findservers.py              # find-servers address choice (host only, no VM)
 python3 tests/t_live.py /tmp/shots          # the live system: 0.9.6 and 0.9.7 features
 python3 tests/t_install.py plain            # install, boot (BIOS and UEFI), hibernate, resume
 python3 tests/t_install.py crypt            # the same, encrypted
@@ -1310,9 +1314,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - Shares are mounted with `mount.cifs` (Network share): `smb://` in the
   file manager mounts the whole share in `/media` instead of browsing it
   the gvfs way (too big); Network share lists a server's shared folders
-  only over SMB 2/3 (not servers with only SMB 1). Its server list asks each address only on
-  networks up to /22 (1024 addresses); on bigger ones it finds NetBIOS-only
-  servers that answer the broadcast.
+  only over SMB 2/3 (not servers with only SMB 1). Its server list asks each address on
+  networks up to /22 (1024 addresses); on bigger ones it asks only about
+  1024 (servers found before, the ARP table, the addresses nearest to this
+  computer's own), so a NetBIOS-only server farther away is found only if
+  it answers the broadcast or was seen before.
 
 ## License
 

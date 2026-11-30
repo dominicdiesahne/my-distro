@@ -794,6 +794,17 @@ check('find-servers finds the NAS (mDNS) and the Windows PC (WS-Discovery)',
       as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'WINPC=10.0.2.200')
 check('... both', as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'Test NAS=10.0.2.15')
 check('... and the NetBIOS-only server', as_user('/usr/lib/my-distro/find-servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
+# 1.8.0: pretending the network is a /16 (a test hook): the nearest addresses
+# are asked, and the servers found are remembered in ~/.cache/my-distro
+check('find-servers on a pretend /16 asks the nearest first', as_user(
+      'rm -f ~/.cache/my-distro/servers; MY_FIND_ARP=/dev/null MY_FIND_IFACE=10.0.2.15/16 /usr/lib/my-distro/find-servers --targets | head -2 | tr "\\n" " "'), '10.0.2.16 10.0.2.14')
+check('... and still finds the NetBIOS-only server', as_user(
+      'MY_FIND_IFACE=10.0.2.15/16 /usr/lib/my-distro/find-servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
+check('... and remembers the servers it found', as_user('cat ~/.cache/my-distro/servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
+check('... a remembered far-away address comes first', as_user(
+      'printf "FARNAS\\t10.0.200.7\\n" >> ~/.cache/my-distro/servers; '
+      'MY_FIND_IFACE=10.0.2.15/16 /usr/lib/my-distro/find-servers --targets | head -8 | tr "\\n" " "'), '10.0.200.7')
+vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
 vm.shot(SHOTS + '/08d-share-servers.png')

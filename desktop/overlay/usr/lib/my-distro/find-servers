@@ -14,13 +14,24 @@ four seconds:
     UDP 137) to the network's broadcast address and to each address of a
     small network (up to /22); a computer whose names include a file
     server (suffix 0x20) is listed under that name
+  - (1.8.0) on a network bigger than /22 the same question goes to up to
+    1024 addresses per network: first the servers found before (kept in
+    ~/.cache/my-distro/servers), then the computers in the ARP table
+    (/proc/net/arp), then the addresses nearest to this computer's own,
+    outward (so the /22 around it first)
 
 usage: find-servers [SECONDS]
+       find-servers --targets    (test hook: print the addresses it would ask;
+                                  MY_FIND_IFACE=10.1.0.9/16,... MY_FIND_ARP=file
+                                  MY_FIND_CACHE=file replace the real ones)
 """
-import ipaddress, re, socket, struct, subprocess, sys, threading, time, uuid
+import ipaddress, os, re, socket, struct, subprocess, sys, threading, time, uuid
 import urllib.request
 
-WAIT = float(sys.argv[1]) if len(sys.argv) > 1 else 3.0
+ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
+WAIT = float(ARGS[0]) if ARGS else 3.0
+BUDGET = 1024                                # addresses asked per network
+CACHE = os.environ.get('MY_FIND_CACHE') or os.path.expanduser('~/.cache/my-distro/servers')
 found = {}                                   # address -> name
 lock = threading.Lock()
 
@@ -127,6 +138,8 @@ def wsd():
 
 def networks():
     """The IPv4 interfaces (address/prefix) but the loopback, from ip"""
+    if os.environ.get('MY_FIND_IFACE'):      # (test hook)
+        return [ipaddress.IPv4Interface(a) for a in os.environ['MY_FIND_IFACE'].split(',')]
     try:
         out = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True,
                              text=True, timeout=3).stdout
@@ -143,6 +156,94 @@ def networks():
         if not iface.ip.is_loopback:
             nets.append(iface)
     return nets
+
+
+def remembered():
+    """The addresses of servers found before (the user's cache), newest first"""
+    out = []
+    try:
+        for line in open(CACHE, encoding='utf-8', errors='replace'):
+            f = line.rstrip('\n').split('\t')
+            if len(f) == 2:
+                try:
+                    out.append(ipaddress.IPv4Address(f[1]))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out[:256]
+
+
+def remember():
+    """Keep what was found (first), and the older ones up to 64 in all"""
+    try:
+        old = [l.rstrip('\n').split('\t') for l in open(CACHE, encoding='utf-8', errors='replace')]
+    except OSError:
+        old = []
+    with lock:
+        new = [[n, a] for a, n in found.items()]
+    rows = new + [o for o in old if len(o) == 2 and o[1] not in found]
+    rows = [r for r in rows if '\t' not in r[0] and '\n' not in r[0]][:64]
+    try:
+        os.makedirs(os.path.dirname(CACHE), mode=0o700, exist_ok=True)
+        with open(CACHE, 'w', encoding='utf-8') as f:
+            f.write(''.join('%s\t%s\n' % (n, a) for n, a in rows))
+    except OSError:
+        pass
+
+
+def arp_neighbours():
+    """The addresses in the ARP table (computers this one talked to lately)"""
+    out = []
+    try:
+        path = os.environ.get('MY_FIND_ARP') or '/proc/net/arp'
+        lines = open(path, encoding='ascii', errors='replace').read().splitlines()
+    except OSError:
+        return out
+    for line in lines[1:]:
+        f = line.split()
+        # IP address, HW type, Flags, HW address, Mask, Device (flag 0x2: complete)
+        try:
+            if len(f) >= 4 and f[3] != '00:00:00:00:00:00' and int(f[2], 16) & 2:
+                out.append(ipaddress.IPv4Address(f[0]))
+        except ValueError:
+            pass
+    return out
+
+
+def addresses_to_ask(ifaces, known=(), neighbours=(), budget=BUDGET):
+    """The unicast addresses to ask, most promising first. A network up to /22:
+    all its addresses. A bigger one: the known servers and the ARP table
+    first, then the addresses nearest to the computer's own (outward), in all
+    at most `budget` per network. Never the computer's own addresses."""
+    out, seen = [], {i.ip for i in ifaces}
+    for net in dict.fromkeys(i.network for i in ifaces):
+        centre = int(next(i.ip for i in ifaces if i.network == net))
+        first, last = int(net.network_address) + 1, int(net.broadcast_address) - 1
+        count = 0
+        for a in list(known) + list(neighbours):          # first: where something was
+            if a in net and a not in seen and first <= int(a) <= last:
+                seen.add(a)
+                out.append(a)
+                count += 1
+        if net.prefixlen >= 22:
+            for h in net.hosts():
+                if h not in seen:
+                    seen.add(h)
+                    out.append(h)
+            continue
+        # nearest first: 1 above, 1 below, 2 above, 2 below ...
+        d = 1
+        while count < budget and (centre + d <= last or centre - d >= first):
+            for v in (centre + d, centre - d):
+                if first <= v <= last and count < budget:
+                    a = ipaddress.IPv4Address(v)
+                    if a not in seen:
+                        seen.add(a)
+                        out.append(a)
+                        count += 1
+            d += 1
+    return out
 
 
 def nbstat_request(broadcast):
@@ -202,9 +303,8 @@ def netbios():
     own = [str(i.ip) for i in ifaces]
     targets = [(str(n.broadcast_address), nbstat_request(True)) for n in nets]
     targets += [(a, nbstat_request(False)) for a in own]
-    for net in nets:
-        if net.prefixlen >= 22:              # small enough to ask each address
-            targets += [(str(h), nbstat_request(False)) for h in net.hosts() if str(h) not in own]
+    targets += [(str(a), nbstat_request(False)) for a in
+                addresses_to_ask(ifaces, remembered(), arp_neighbours())]
     # a full send buffer (questions waiting for ARP answers that never come)
     # blocks the next question until a few seconds have passed: wait, but
     # answer what came meanwhile, and stop asking after WAIT
@@ -232,11 +332,21 @@ def netbios():
             add(name, ip)
 
 
-jobs = [threading.Thread(target=f, daemon=True) for f in (mdns, wsd, netbios)]
-for j in jobs:
-    j.start()
-for j in jobs:
-    j.join(WAIT + 4)
-with lock:
-    for addr, name in sorted(found.items(), key=lambda i: i[1].lower()):
-        print('%s\t%s' % (name, addr))
+def main():
+    if '--targets' in sys.argv:
+        for a in addresses_to_ask(networks(), remembered(), arp_neighbours()):
+            print(a)
+        return
+    jobs = [threading.Thread(target=f, daemon=True) for f in (mdns, wsd, netbios)]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        j.join(WAIT + 4)
+    remember()
+    with lock:
+        for addr, name in sorted(found.items(), key=lambda i: i[1].lower()):
+            print('%s\t%s' % (name, addr))
+
+
+if __name__ == '__main__':
+    main()
