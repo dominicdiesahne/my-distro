@@ -738,9 +738,22 @@ static int new_key_down(void)
 	return hit;
 }
 
+static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d);
+
 static gboolean sayall_next(gpointer d)
 {
+	guint me = sayall_timer;
+
 	(void)d;
+	/* X events Xlib has already read (XQueryKeymap and other requests read
+	 * what is waiting): the X socket's watch doesn't see those, so look at
+	 * them here (the raw key that stops reading may be one of them) */
+	sayall_timer = 0;
+	if (dpy && XPending(dpy))
+		on_x(NULL, 0, NULL);
+	if (!sayall_on || sayall_timer)   /* stopped, or started again (a new timer) */
+		return G_SOURCE_REMOVE;
+	sayall_timer = me;
 	if (new_key_down()) {
 		sayall_timer = 0;
 		stop_sayall();

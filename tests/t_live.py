@@ -744,7 +744,8 @@ for _ in range(8):
     vm.keys('ctrl-shift-up'); time.sleep(2)
 time.sleep(4)
 m = mark(); vm.keys('ctrl-shift-home'); time.sleep(3); vm.keys('esc'); time.sleep(20)
-check('... a key stops reading all', 'echo N=$(' + said_since(m) + ' | grep -c "Hotel paragraph")', 'N=0')
+check('... a key stops reading all', 'echo N=$(' + said_since(m) + ' | grep -c "Hotel paragraph"); ' +
+      said_since(m) + ' | tail -12', 'N=0')
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
