@@ -675,6 +675,23 @@ READ = base64.b64encode(b'<!doctype html><html><head><title>Reading page</title>
                         b'<p>Foxtrot paragraph six.</p><p>Golf paragraph seven.</p><p>Hotel paragraph eight.</p>'
                         b'</body></html>').decode()
 vm.run('echo %s | base64 -d > /tmp/read.html; chmod 644 /tmp/read.html' % READ, 30)
+# 1.8.0: a page for the reader's jump keys: headings of three levels,
+# links, form fields, two landmarks (nav, main) and a table with column and
+# row headers
+NAV = base64.b64encode(b'<!doctype html><html><head><title>Navigation page</title></head><body>'
+                       b'<nav aria-label="Site"><a href="#n1">Home link</a> <a href="#n2">News link</a></nav>'
+                       b'<main><h1>Main title</h1><p>Intro text paragraph.</p>'
+                       b'<h2>Section two heading</h2><p>Text with <a href="#p">inline link</a> here.</p>'
+                       b'<h3>Deep heading three</h3>'
+                       b'<form><p><label>Name <input type="text" name="n"></label></p>'
+                       b'<p><label><input type="checkbox" name="c"> Agree box</label></p>'
+                       b'<p><button type="button">Send button</button></p></form>'
+                       b'<h2>Prices table</h2><table><caption>Fruit prices</caption>'
+                       b'<tr><th scope="col">Fruit</th><th scope="col">Price</th><th scope="col">Stock</th></tr>'
+                       b'<tr><th scope="row">Apple</th><td>1 euro</td><td>in stock</td></tr>'
+                       b'<tr><th scope="row">Pear</th><td>2 euro</td><td>sold out</td></tr></table>'
+                       b'<p>Last paragraph.</p></main></body></html>').decode()
+vm.run('echo %s | base64 -d > /tmp/nav.html; chmod 644 /tmp/nav.html' % NAV, 30)
 check('Chromium is the web browser, guarded like the other Start menu programs',
       'head -3 /usr/bin/chromium; ls -l /usr/bin/.my-guard/chromium; grep chromium /etc/my-panel/menu',
       'exec /usr/bin/my-run /usr/bin/chromium')
@@ -765,6 +782,75 @@ time.sleep(4)
 m = mark(); vm.keys('ctrl-shift-home'); time.sleep(3); vm.keys('esc'); time.sleep(20)
 check('... a key stops reading all', 'echo N=$(' + said_since(m) + ' | grep -c "Hotel paragraph"); ' +
       said_since(m) + ' | tail -12', 'N=0')
+# 1.8.0: the jump keys, on the navigation page in a new Chromium (the reader
+# keeps running): Ctrl+Shift+H/L/F/S/X the next heading, link, form field,
+# landmark, table, with Alt the previous one; Ctrl+Alt+Shift+arrows move
+# through a table. A new page starts before its first line (the nav's links).
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; rm -rf /tmp/chr-profile', 60)
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/nav.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+vm.shot(SHOTS + '/11d-chromium-navigation-page.png')
+check('the navigation page is open', 'wget -qO- http://127.0.0.1:9222/json/list', 'Navigation page')
+def nav(keys, name, want, wait=5):
+    """press KEYS, check that the reader said WANT; returns the mark before"""
+    m = mark(); vm.keys(keys); time.sleep(wait)
+    check(name, said_since(m), want)
+    return m
+m = nav('ctrl-shift-h', 'Ctrl+Shift+H: the first heading', 'Main title')
+check('... with its level', said_since(m), 'level 1')
+nav('ctrl-shift-h', '... the next heading, level 2', 'Section two heading')
+nav('ctrl-shift-down', 'Ctrl+Shift+Down goes on from the heading jumped to', 'Text with inline link')
+nav('ctrl-alt-shift-h', 'Ctrl+Alt+Shift+H: the previous heading', 'Section two heading')
+nav('ctrl-shift-h', '... next again: level 3', 'Deep heading three')
+nav('ctrl-shift-h', '... and the next', 'Prices table')
+nav('ctrl-shift-h', 'no heading after the last: "No next heading"', 'No next heading')
+nav('ctrl-shift-end', '... the reading line stayed at the last heading', 'Prices table')
+nav('ctrl-alt-shift-l', 'Ctrl+Alt+Shift+L: the previous link', 'inline link')
+nav('ctrl-alt-shift-l', '... the one before it', 'News link')
+nav('ctrl-alt-shift-l', '... and the first', 'Home link')
+nav('ctrl-alt-shift-l', '"No previous link" before the first', 'No previous link')
+nav('ctrl-shift-down', 'the reading line moved to the link (Ctrl+Shift+Down: the line after it)', 'Main title')
+nav('ctrl-shift-f', 'Ctrl+Shift+F: the next form field (a text field)', 'Name')
+nav('ctrl-shift-f', '... from the text field (it has the focus now) the next one: the check box', 'Agree box')
+nav('ctrl-shift-f', '... the button', 'Send button')
+nav('ctrl-shift-f', '"No next form field" after the last', 'No next form field')
+nav('ctrl-alt-shift-f', 'Ctrl+Alt+Shift+F: the previous form field', 'Agree box')
+m = nav('ctrl-alt-shift-s', 'Ctrl+Alt+Shift+S: the previous landmark (main)', 'main landmark')
+check('... its first line read after it', said_since(m), 'Main title')
+nav('ctrl-alt-shift-s', '... the one before: the navigation, with its name', 'Site, navigation landmark')
+nav('ctrl-alt-shift-s', '"No previous landmark" before the first', 'No previous landmark')
+nav('ctrl-shift-s', 'Ctrl+Shift+S: the next landmark', 'main landmark')
+m = nav('ctrl-shift-x', 'Ctrl+Shift+X: the next table says its size', '3 rows, 3 columns')
+check('... its caption and its first cell', said_since(m), 'Fruit prices. Fruit')
+nav('ctrl-alt-shift-right', 'Ctrl+Alt+Shift+Right: the cell to the right', 'Price')
+nav('ctrl-alt-shift-down', 'Ctrl+Alt+Shift+Down: the cell below, with the row header', 'Apple, 1 euro')
+nav('ctrl-alt-shift-right', '... right: with the column header', 'Stock, in stock')
+nav('ctrl-alt-shift-right', '"End of row" at the last column', 'End of row')
+nav('ctrl-alt-shift-down', '... down again', 'Pear, sold out')
+nav('ctrl-alt-shift-down', '"Bottom of column" at the last row', 'Bottom of column')
+nav('ctrl-alt-shift-left', 'Ctrl+Alt+Shift+Left: the cell to the left, with its column header', 'Price, 2 euro')
+nav('ctrl-alt-shift-up', 'Ctrl+Alt+Shift+Up: the cell above, with its row header', 'Apple, 1 euro')
+nav('ctrl-shift-end', 'the reading line moved with the table keys', '1 euro')
+nav('ctrl-shift-down', '... Ctrl+Shift+Down goes on from that cell', 'in stock')
+for _ in range(4):
+    vm.keys('ctrl-shift-down'); time.sleep(2)
+nav('ctrl-shift-end', 'out of the table, on its last line', 'Last paragraph.')
+nav('ctrl-alt-shift-left', 'the table keys outside a table: "Not in a table"', 'Not in a table')
+nav('ctrl-alt-shift-x', 'Ctrl+Alt+Shift+X: the previous table', '3 rows, 3 columns')
+nav('ctrl-alt-shift-x', '"No previous table" before the first', 'No previous table')
+nav('ctrl-shift-up', 'Ctrl+Shift+Up from the first cell: the caption', 'Fruit prices')
+nav('ctrl-shift-up', '... out of the table: the heading before it', 'Prices table')
+nav('ctrl-shift-down', 'Ctrl+Shift+Down into the table says the table first', 'Table, 3 rows, 3 columns')
+nav('ctrl-alt-shift-h', 'jumping back from the table: the heading before it', 'Prices table')
+m = mark(); vm.keys('ctrl-shift-home'); time.sleep(40)
+check('Ctrl+Shift+Home after jumping still reads all from there: the table', said_since(m), 'Pear')
+check('... to the end of the page', said_since(m), 'Last paragraph.')
+# a link jumped to has the keyboard focus: Enter follows it
+nav('ctrl-alt-shift-l', 'from the end, the previous link', 'inline link')
+nav('ctrl-alt-shift-l', '... and the one before', 'News link')
+vm.keys('ret'); time.sleep(6)
+check('Enter follows the link jumped to (it has the focus)', 'wget -qO- http://127.0.0.1:9222/json/list', 'nav.html#n2')
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
