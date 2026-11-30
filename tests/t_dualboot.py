@@ -318,6 +318,8 @@ parts2 = re.findall(r'(/dev/vda\d+) : start=\s*(\d+), size=\s*(\d+)', after, re.
 print('partitions after', parts2, 'sums', sums2, flush=True)
 before_d = {p: (int(s), int(z)) for p, s, z in parts}
 after_d = {p: (int(s), int(z)) for p, s, z in parts2}
+# my-distro's new partitions, by number
+newp = sorted((p for p in after_d if p not in before_d and p != OTHER2), key=lambda p: int(p[8:]))
 if SCEN == 'uefi-free':
     ok = all(after_d.get(p) == v for p, v in before_d.items()) and len(after_d) == len(before_d) + 1
     results.append(('the other system\'s partitions are as before, one more for my-distro', ok))
@@ -412,7 +414,6 @@ elif SCEN in ('uefi-ext4', 'uefi-btrfs'):
 if UEFI:
     check('a firmware boot entry for my-distro', 'efibootmgr', 'my-distro')
 # (the installed system's console on the serial line too, test only)
-newp = sorted((p for p in after_d if p not in before_d and p != OTHER2), key=lambda p: int(p[8:]))
 cfg = '/mnt/r/grub/grub.cfg' if CRYPT else '/mnt/r/boot/grub/grub.cfg'
 vm.run('mkdir -p /mnt/r; mount %s /mnt/r; '
        "sed -i 's/console=tty1 quiet/console=tty1 console=ttyS0,115200/' %s; "

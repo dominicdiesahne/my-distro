@@ -691,7 +691,11 @@ NAV = base64.b64encode(b'<!doctype html><html><head><title>Navigation page</titl
                        b'<tr><th scope="row">Apple</th><td>1 euro</td><td>in stock</td></tr>'
                        b'<tr><th scope="row">Pear</th><td>2 euro</td><td>sold out</td></tr></table>'
                        b'<p>Last paragraph.</p></main></body></html>').decode()
-vm.run('echo %s | base64 -d > /tmp/nav.html; chmod 644 /tmp/nav.html' % NAV, 30)
+# (in pieces: BusyBox ash's line editing holds about 1 KB)
+vm.run('rm -f /tmp/nav.b64', 30)
+for i in range(0, len(NAV), 600):
+    vm.run('printf %s ' + NAV[i:i + 600] + ' >> /tmp/nav.b64', 30)
+vm.run('base64 -d /tmp/nav.b64 > /tmp/nav.html; chmod 644 /tmp/nav.html', 30)
 check('Chromium is the web browser, guarded like the other Start menu programs',
       'head -3 /usr/bin/chromium; ls -l /usr/bin/.my-guard/chromium; grep chromium /etc/my-panel/menu',
       'exec /usr/bin/my-run /usr/bin/chromium')
