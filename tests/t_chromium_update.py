@@ -12,7 +12,11 @@ in a temporary folder; nothing is downloaded, the real system is not touched.
 - my-pkg: install next to the image's Chromium, switch, keep one before,
   refuse a broken or strange package and leave everything as it was, go back
   (remove), after a system update: again for the new system, or removed
-The VM test (tests/t_pkg.py) does it on the real system."""
+- (1.8.0) chromium.bin closed: the starter takes the open files my-guard-exec
+  hands over (MY_GUARD_ALSO), my-guard closes what /usr/bin/chromium names
+  (my-guard ROOT on a test tree), my-pkg closes an update before switching
+The VM tests (tests/t_pkg.py, t_live.py) do it on the real system, with a
+normal user (here the test owns every file: modes are checked instead)."""
 import hashlib, importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tarfile
 import tempfile, time
 
@@ -90,6 +94,166 @@ check('starter: version file without a newline', start() == 'UPDATE --version', 
 os.remove(L + '/upd/current')
 os.symlink('gone', L + '/upd/current')
 check('starter: "current" leads nowhere -> the image\'s', start() == 'BASE --version', start())
+
+# 1.8.0: chromium.bin closed by my-guard (in .my-guard, a file nobody may
+# start at its place); my-guard-exec hands the closed ones over as open files
+# (MY_GUARD_ALSO="PATH=N ...", only a path, O_PATH). The test owns all
+# files, so it can't see "Permission denied" (the VM tests and the root
+# check of the report do); it checks the starter's choices and the modes.
+CLOSED = b'# my-guard closed: chromium.bin is in the folder .my-guard here.\n'
+with open(L + '/guard', 'w') as f:                        # stands for /usr/bin/chromium
+    f.write('#!/bin/sh\n# my-run guard: test\necho "VIA-GUARD AGAIN=$MY_CHROMIUM_AGAIN $*"\n')
+os.chmod(L + '/guard', 0o755)
+with open(L + '/chromium', 'w') as f:
+    f.write(text.replace('/usr/bin/chromium', L + '/guard'))
+os.makedirs(L + '/upd/v2')
+for d, word in ((L + '/base', 'BASE-CLOSED'), (L + '/upd/v1', 'UPDATE1-CLOSED'), (L + '/upd/v2', 'UPDATE2-CLOSED')):
+    os.makedirs(d + '/.my-guard', exist_ok=True)
+    with open(d + '/.my-guard/chromium.bin', 'w') as f:
+        f.write('#!/bin/sh\necho %s "$0" "$@" "ALSO=${MY_GUARD_ALSO-unset}"\n' % word)
+    os.chmod(d + '/.my-guard/chromium.bin', 0o755)
+    with open(d + '/chromium.bin', 'wb') as f:
+        f.write(CLOSED)
+    os.chmod(d + '/chromium.bin', 0o644)
+    os.chmod(d + '/.my-guard', 0o710)
+for v in ('v1', 'v2'):
+    with open(L + '/upd/%s/my-system' % v, 'w') as f:
+        f.write('1.7.0\n')
+os.remove(L + '/upd/current')
+os.symlink('v1', L + '/upd/current')
+
+
+def start_guarded(also=True, env=None, current_after=None):
+    """The starter as my-guard-exec starts it: the closed programs open"""
+    fds, words = [], []
+    if also:
+        for path in (L + '/base/chromium.bin', L + '/upd/current/chromium.bin'):
+            real = os.path.join(os.path.dirname(os.path.realpath(path)), '.my-guard', 'chromium.bin')
+            try:
+                fd = os.open(real, os.O_PATH)
+            except OSError:
+                continue
+            fds.append(fd)
+            words.append('%s=%d' % (path, fd))
+    if current_after:                                    # switched after it was opened
+        os.remove(L + '/upd/current')
+        os.symlink(current_after, L + '/upd/current')
+    e = {k: v for k, v in os.environ.items() if k not in ('MY_GUARD_ALSO', 'MY_CHROMIUM_AGAIN')}
+    if also is not None:
+        e['MY_GUARD_ALSO'] = ' '.join(words)
+    e.update(env or {})
+    try:
+        return subprocess.run(SH + [L + '/chromium', '--version'], stdout=subprocess.PIPE, pass_fds=fds,
+                              stderr=subprocess.STDOUT, text=True, env=e).stdout.strip()
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+# (a script's $0 is the file the kernel hands its interpreter: here the open
+# file; a program like Chromium keeps the starter's name, exec -a)
+out = start_guarded()
+check('closed: through the guard the update starts from its open file',
+      out.startswith('UPDATE1-CLOSED /proc/self/fd/') and ' --version ' in out, out)
+check('... MY_GUARD_ALSO is not passed on to Chromium', out.endswith('ALSO=unset'), out)
+with open(L + '/upd/v1/my-system', 'w') as f:
+    f.write('1.6.0\n')
+out = start_guarded()
+check('closed: an update for another system -> the image\'s, from its open file',
+      out.startswith('BASE-CLOSED /proc/self/fd/') and ' --version ' in out, out)
+out = start_guarded(current_after='v2')
+check('closed: "current" switched after it was opened: the folder of the open file decides (v1: not for 1.7.0)',
+      out.startswith('BASE-CLOSED'), out)
+os.remove(L + '/upd/current')
+os.symlink('v1', L + '/upd/current')
+with open(L + '/upd/v1/my-system', 'w') as f:
+    f.write('1.7.0\n')
+out = start_guarded(current_after='v2')
+check('... (v1 for this system: v1, the one that was opened)', out.startswith('UPDATE1-CLOSED'), out)
+out = start_guarded(also=False)
+check('closed: through the guard, but nothing could be opened -> Permission denied, no loop',
+      'Permission denied' in out and 'VIA-GUARD' not in out, out)
+out = start_guarded(also=None)
+check('closed: started not through the guard (no MY_GUARD_ALSO) -> through the guard',
+      out.startswith('VIA-GUARD AGAIN=1 --version'), out)
+out = start_guarded(also=None, env={'MY_CHROMIUM_AGAIN': '1'})
+check('... but only once (no loop)', 'Permission denied' in out and 'VIA-GUARD' not in out, out)
+fd = os.open(L + '/base/chromium.bin', os.O_RDONLY)            # (the closed file, as a user could open it)
+e = dict(os.environ, MY_GUARD_ALSO='%s=%d' % (L + '/base/chromium.bin', fd))
+r = subprocess.run(SH + [L + '/chromium', '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   text=True, env=e, pass_fds=[fd])
+os.close(fd)
+check('closed: a MY_GUARD_ALSO made up from outside starts only what it names (the closed file: refused)',
+      'BASE' not in r.stdout and r.returncode != 0, r.stdout)
+
+# my-guard itself (usr/sbin/my-guard ROOT, as post-build.sh runs it): it
+# guards /usr/bin/chromium and closes what its "# my-guard-also:" line names
+G = T + '/guardroot'
+for d in ('etc/my-panel', 'usr/bin', 'usr/lib/chromium', 'usr/lib/chromium-update/v9', 'usr/libexec', 'var/lib'):
+    os.makedirs(os.path.join(G, d))
+with open(G + '/etc/my-panel/menu', 'w') as f:
+    f.write('Web browser|chromium|web-browser\n')
+import grp  # noqa: E402
+MYGROUP = grp.getgrgid(os.getgid()).gr_name
+with open(G + '/etc/group', 'w') as f:
+    f.write('my-guard:x:%d:\n' % os.getgid())
+shutil.copy(os.path.join(DESKTOP, 'package', 'my-chromium', 'chromium'), G + '/usr/bin/chromium')
+for p in ('usr/lib/chromium/chromium.bin', 'usr/lib/chromium-update/v9/chromium.bin'):
+    with open(os.path.join(G, p), 'wb') as f:
+        f.write(b'\x7fELF fake browser')
+    os.chmod(os.path.join(G, p), 0o755)
+with open(G + '/usr/lib/chromium/resources.pak', 'w') as f:
+    f.write('pak')
+os.symlink('v9', G + '/usr/lib/chromium-update/current')
+MY_GUARD = os.path.join(DESKTOP, 'overlay', 'usr', 'sbin', 'my-guard')
+
+
+def run_guard():
+    return subprocess.run(['sh', MY_GUARD, G], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+r = run_guard()
+mode = lambda p: oct(os.lstat(os.path.join(G, p)).st_mode & 0o7777)  # noqa: E731
+first = lambda p: open(os.path.join(G, p), 'rb').read(17)  # noqa: E731
+check('my-guard runs', r.returncode == 0, r.stdout)
+check('my-guard: /usr/bin/chromium guarded, the starter in .my-guard',
+      'my-run guard' in open(G + '/usr/bin/chromium').read() and
+      '# my-guard-also:' in open(G + '/usr/bin/.my-guard/chromium').read())
+check('my-guard: the image\'s chromium.bin closed: .my-guard 0710, the program 0755, its place 0644',
+      mode('usr/lib/chromium/.my-guard') == '0o710' and mode('usr/lib/chromium/.my-guard/chromium.bin') == '0o755' and
+      mode('usr/lib/chromium/chromium.bin') == '0o644' and first('usr/lib/chromium/chromium.bin') == b'# my-guard closed'
+      and first('usr/lib/chromium/.my-guard/chromium.bin').startswith(b'\x7fELF'),
+      [mode('usr/lib/chromium/.my-guard'), mode('usr/lib/chromium/chromium.bin')])
+check('... its other files stay where they are', os.path.isfile(G + '/usr/lib/chromium/resources.pak'))
+check('my-guard: the update\'s closed too (through the *)',
+      first('usr/lib/chromium-update/v9/chromium.bin') == b'# my-guard closed' and
+      mode('usr/lib/chromium-update/v9/.my-guard/chromium.bin') == '0o755')
+closed = open(G + '/var/lib/my-guard/closed').read().split()
+check('my-guard: the list of closed programs (paths on the system)',
+      closed == ['/usr/lib/chromium/chromium.bin', '/usr/lib/chromium-update/v9/chromium.bin'], closed)
+r = run_guard()
+check('my-guard again: nothing changes', r.returncode == 0 and
+      first('usr/lib/chromium/.my-guard/chromium.bin').startswith(b'\x7fELF') and
+      open(G + '/var/lib/my-guard/closed').read().split() == closed, r.stdout)
+with open(G + '/usr/lib/chromium/chromium.bin', 'wb') as f:          # an update put a new one there
+    f.write(b'\x7fELF newer browser')
+os.chmod(G + '/usr/lib/chromium/chromium.bin', 0o755)
+run_guard()
+check('my-guard: a new chromium.bin at its place is closed again (the new one)',
+      open(G + '/usr/lib/chromium/.my-guard/chromium.bin', 'rb').read() == b'\x7fELF newer browser' and
+      first('usr/lib/chromium/chromium.bin') == b'# my-guard closed')
+shutil.rmtree(G + '/usr/lib/chromium-update')
+run_guard()
+check('my-guard: the update removed: off the list',
+      open(G + '/var/lib/my-guard/closed').read().split() == ['/usr/lib/chromium/chromium.bin'])
+with open(G + '/usr/bin/.my-guard/chromium') as f:
+    starter = f.read()
+with open(G + '/usr/bin/.my-guard/chromium', 'w') as f:
+    f.write(starter.replace('# my-guard-also:', '# (no longer)'))
+run_guard()
+check('my-guard: no guarded script names it any more: back at its place, as it was',
+      open(G + '/usr/lib/chromium/chromium.bin', 'rb').read() == b'\x7fELF newer browser' and
+      mode('usr/lib/chromium/chromium.bin') == '0o755' and not os.path.exists(G + '/usr/lib/chromium/.my-guard'))
 
 # --- make-packages.py chromium -----------------------------------------------------------
 
@@ -246,6 +410,7 @@ mp.installed_version = lambda: SYSTEM[0]
 mp.base_files = lambda: set()
 mp.need_root = lambda *a: True
 mp.is_live = lambda: False
+mp.GUARD_GROUP = MYGROUP                     # (1.8.0: the closing, with a group of ours)
 
 
 def index(*pkgs, system=None):
@@ -311,6 +476,16 @@ check('... its list has its files and "current"', mp.CHROMIUM_UPDATES + '/curren
       mp.CHROMIUM_UPDATES + '/157.0.1.2-1_deb13u1/chromium.bin' in files, files)
 check('... no leftovers (.new, .old, current.new)',
       sorted(os.listdir(mp.CHROMIUM_UPDATES)) == ['157.0.1.2-1_deb13u1', 'current'], os.listdir(mp.CHROMIUM_UPDATES))
+V157 = mp.CHROMIUM_UPDATES + '/157.0.1.2-1_deb13u1'
+st_dir, st_prog = os.stat(V157 + '/.my-guard'), os.stat(V157 + '/.my-guard/chromium.bin')
+check('... closed (1.8.0): chromium.bin in .my-guard (0710, the group my-guard), the program 0755',
+      oct(st_dir.st_mode & 0o7777) == '0o710' and st_dir.st_gid == os.getgid() and
+      oct(st_prog.st_mode & 0o7777) == '0o755' and b'Chromium 157' in open(V157 + '/.my-guard/chromium.bin', 'rb').read(),
+      (oct(st_dir.st_mode), oct(st_prog.st_mode)))
+check('... at its place a file nobody may start (0644, my-guard\'s mark)',
+      oct(os.stat(V157 + '/chromium.bin').st_mode & 0o7777) == '0o644' and
+      open(V157 + '/chromium.bin', 'rb').read().startswith(b'# my-guard closed: chromium.bin is in the folder .my-guard'))
+check('... in its list', V157 + '/.my-guard/chromium.bin' in files, files)
 
 V158, V159 = '158.0.1.1-1~deb13u1', '159.0.2.2-1~deb13u1'
 p158, p159 = chromium_pkg(V158), chromium_pkg(V159)
@@ -344,7 +519,9 @@ msg = failed(mp.install_chromium, entry(V160, pother), pother, set(), 1, 1)
 check('a Chromium that says another version is refused', 'does not start' in msg and current() == mp.safe(V159), msg)
 for bad, why in (([('usr/bin/evil', b'#!/bin/sh\n')], 'a file outside its folder'),
                  ([('usr/lib/chromium-update/' + mp.safe(V160) + '/x', ('link', '/etc/shadow'))], 'a link out'),
-                 ([('usr/lib/chromium-update/' + mp.safe(V160) + '/x', ('link', '../../../../etc'))], 'a link up')):
+                 ([('usr/lib/chromium-update/' + mp.safe(V160) + '/x', ('link', '../../../../etc'))], 'a link up'),
+                 ([('usr/lib/chromium-update/' + mp.safe(V160) + '/.my-guard/chromium.bin', b'#!/bin/sh\n')],
+                  'a .my-guard folder of its own')):
     pbad = chromium_pkg(V160, extra=bad)
     msg = failed(mp.install_chromium, entry(V160, pbad), pbad, set(), 1, 1)
     check('a package with %s is refused before anything is unpacked' % why,

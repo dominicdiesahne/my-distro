@@ -150,6 +150,14 @@ try:
           'mkdir -p /var/lib/my-pkg; echo "Guard test|gtest --version|text-x-generic" >> /var/lib/my-pkg/menu; '
           'adduser -D gtuser; ls /usr/bin/.gtest.real; tail -1 /usr/bin/gtest; sync',
           'exec /usr/bin/my-run /usr/bin/gtest "$@"', 60)
+    # 1.8.0: a Chromium update as 1.7.0 installed it (my-pkg): its chromium.bin
+    # open to everyone (made for another system here, so the new system won't
+    # use it). After the update my-guard (installed-fixups) closes it.
+    check(vm, 'old system: a Chromium update the 1.7.0 way (chromium.bin open)',
+          'U=/usr/lib/chromium-update/999.0.0.1-1_old; mkdir -p $U; '
+          'printf "#!/bin/sh\\necho Chromium 999.0.0.1 old build\\n" > $U/chromium.bin; chmod 755 $U/chromium.bin; '
+          'echo 1.6.9 > $U/my-system; ln -sfn 999.0.0.1-1_old /usr/lib/chromium-update/current; '
+          'su gtuser -c "$U/chromium.bin"; sync', 'Chromium 999.0.0.1 old build', 60)
     if mode == 'crypt':
         oldhash = check(vm, 'old ESP kernel hash',
                         'mount /dev/vda2 /mnt/e; sha256sum /mnt/e/my-distro/bzImage; umount /mnt/e', ' ')
@@ -211,6 +219,18 @@ try:
                   'su gtuser -c "/usr/bin/mpv --version" | head -1; ls -l /usr/bin/.my-guard/mpv', '-rwx--x--x')
             check(vm, 'guards: the old .NAME.real kept for rollback',
                   'ls /.my-update/previous/usr/bin/.gtest.real', '.gtest.real', absent='No such file')
+            # 1.8.0: chromium.bin closed, the image's (the update package has it
+            # so) and the one of the Chromium update 1.7.0 left (my-guard)
+            check(vm, 'chromium.bin closed: the image\'s and the old Chromium update\'s',
+                  'for f in /usr/lib/chromium/chromium.bin /usr/lib/chromium-update/*/chromium.bin; do '
+                  'head -c 17 $f; echo; done; ls -ld /usr/lib/chromium-update/999.0.0.1-1_old/.my-guard | '
+                  'awk \'{ print $1, $3, $4 }\'',
+                  '# my-guard closed\n# my-guard closed\ndrwx--x--- root my-guard')
+            check(vm, 'chromium.bin: started directly by a user, Permission denied',
+                  'su gtuser -c "/usr/lib/chromium/chromium.bin --version; '
+                  '/usr/lib/chromium-update/999.0.0.1-1_old/chromium.bin" 2>&1 | grep -c "Permission denied"', '2')
+            check(vm, 'Chromium starts through its guard (the image\'s: the old update is for another system)',
+                  'su gtuser -c "chromium --version"', 'Chromium 1')
             check(vm, 'my-secureboot status (before prepare)', 'my-secureboot status', 'installation = grub')
             # --- 5. my-secureboot prepare on the updated system ---------------------------
             vm.send('my-secureboot prepare\n')
