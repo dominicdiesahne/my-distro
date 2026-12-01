@@ -20,19 +20,45 @@ four seconds:
     (/proc/net/arp), then the addresses nearest to this computer's own,
     outward (so the /22 around it first)
 
+  (1.9.0) --background: the rest of a big network, after the quick first
+    pass. Network share starts it while its window is open: it walks the
+    addresses of each network from /16 up to /22 (exclusive) in ascending
+    order (a network bigger than /16 = 65536 addresses is left alone; the
+    nearest ones the quick pass asked are asked again, which does no harm),
+    50 per second (25 every half second, sent without blocking while the
+    answers are read, at low priority: 65534 addresses take about 22
+    minutes), and puts every server it finds into the cache at once (the
+    next quick pass asks them first) and prints it as NAME<tab>ADDRESS (the
+    window reads these lines as they come, so it shows it at once). The
+    place reached is kept in ~/.cache/my-distro/scan-progress, so the next
+    start goes on there; a finished network is walked again after 7 days.
+    One at a time (lock file ~/.cache/my-distro/scan.lock). It ends when the
+    program that started it is gone (Network share closed, session over) or
+    nothing is left to ask.
+
 usage: find-servers [SECONDS]
+       find-servers --background (walk the rest of a big network, see above;
+                                  test hooks: MY_FIND_BG_LOG=file writes the
+                                  addresses there and sends nothing,
+                                  MY_FIND_BG_RATE=n per second,
+                                  MY_FIND_BG_LIMIT=n stops after n addresses)
        find-servers --targets    (test hook: print the addresses it would ask;
                                   MY_FIND_IFACE=10.1.0.9/16,... MY_FIND_ARP=file
                                   MY_FIND_CACHE=file replace the real ones)
 """
-import ipaddress, os, re, socket, struct, subprocess, sys, threading, time, uuid
+import fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, threading, time, uuid
 import urllib.request
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
 WAIT = float(ARGS[0]) if ARGS else 3.0
 BUDGET = 1024                                # addresses asked per network
 CACHE = os.environ.get('MY_FIND_CACHE') or os.path.expanduser('~/.cache/my-distro/servers')
-found = {}                                   # address -> name
+BG_RATE = 50                                 # background: addresses per second
+BG_CHUNK = 25                                # ... sent together, every CHUNK/RATE seconds
+BG_MIN_PREFIX = 16                           # background: nothing bigger than /16
+BG_AGAIN = 7 * 86400                         # background: a finished network again after
+ANNOUNCE = False                             # background: print each new server at once
+found = {}                                # address -> name
 lock = threading.Lock()
 
 
@@ -286,7 +312,7 @@ def nbstat_server(data):
     return None
 
 
-def netbios():
+def nb_socket():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -298,6 +324,11 @@ def netbios():
         s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)   # for ARP)
     except OSError:
         pass
+    return s
+
+
+def netbios():
+    s = nb_socket()
     ifaces = networks()
     nets = list(dict.fromkeys(i.network for i in ifaces))
     own = [str(i.ip) for i in ifaces]
@@ -332,7 +363,150 @@ def netbios():
             add(name, ip)
 
 
+def state_dir():
+    return os.path.dirname(CACHE) or '.'
+
+
+def load_progress():
+    try:
+        d = json.load(open(os.path.join(state_dir(), 'scan-progress'), encoding='utf-8'))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_progress(d):
+    try:
+        os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+        path = os.path.join(state_dir(), 'scan-progress')
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+        os.replace(path + '.tmp', path)
+    except OSError:
+        pass
+
+
+def background_targets(ifaces):
+    """(network, [addresses, ascending]) for each network from /16 up to /22
+    (exclusive): the ones the quick pass asks only in part. Not the
+    computer's own addresses (so the list stays the same between starts)."""
+    own = {i.ip for i in ifaces}
+    return [(net, [h for h in net.hosts() if h not in own])
+            for net in dict.fromkeys(i.network for i in ifaces)
+            if BG_MIN_PREFIX <= net.prefixlen < 22]
+
+
+def background_walk(send, pause, ifaces, rate=BG_RATE, chunk=BG_CHUNK,
+                    alive=lambda: True, clock=time.time, limit=None):
+    """Ask the addresses of background_targets in chunks: send(addr) returns
+    False when the send buffer is full (non-blocking: wait and try again);
+    pause(seconds) waits (and handles the answers), len(chunk)/rate seconds
+    after each chunk. Progress is stored after each chunk. `limit`: stop
+    after that many addresses (tests). Returns how many were asked."""
+    progress, sent = load_progress(), 0
+    for net, addrs in background_targets(ifaces):
+        key = str(net)
+        st = progress.get(key) if isinstance(progress.get(key), dict) else {}
+        done = st.get('done', 0) if isinstance(st.get('done', 0), int) else 0
+        if done >= len(addrs) and clock() - st.get('time', 0) < BG_AGAIN:
+            continue                         # walked lately
+        i = done if 0 < done < len(addrs) else 0
+        while i < len(addrs):
+            if not alive() or (limit is not None and sent >= limit):
+                return sent
+            part, tries = addrs[i:i + chunk], 0
+            if limit is not None:
+                part = part[:limit - sent]
+            for a in part:
+                while not send(str(a)) and tries < 100:
+                    tries += 1
+                    pause(0.1)
+            sent += len(part)
+            i += len(part)
+            pause(len(part) / float(rate))
+            progress[key] = {'done': i, 'time': int(clock())}
+            save_progress(progress)
+    return sent
+
+
+def handle_answer(data, ip, port, own):
+    """A node status answer in the background walk: a file server is put into
+    the cache at once (the window and the next quick pass see it)"""
+    if port != 137 or ip in own or ip.startswith('127.'):
+        return False
+    name = nbstat_server(data)
+    if not name:
+        return False
+    new = ip not in found
+    add(name, ip)
+    remember()
+    if new and ANNOUNCE:                     # (the window reads these lines as they come)
+        try:
+            print('%s\t%s' % (name, ip), flush=True)
+        except OSError:
+            os._exit(0)                      # (the window is gone)
+    return True
+
+
+def background(limit=None):
+    global ANNOUNCE
+    log = os.environ.get('MY_FIND_BG_LOG')   # (test hook: write the addresses here, send nothing)
+    rate = float(os.environ.get('MY_FIND_BG_RATE') or BG_RATE)
+    try:
+        os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+        lockf = open(os.path.join(state_dir(), 'scan.lock'), 'w')
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return                               # another one is walking (or no place to keep it)
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    ANNOUNCE = True
+    ifaces, parent = networks(), os.getppid()
+    s = None if log else nb_socket()
+    own = {str(i.ip) for i in ifaces}
+    req = nbstat_request(False)
+
+    def send(a):
+        if log:
+            open(log, 'a').write(a + '\n')
+            return True
+        try:
+            s.sendto(req, (a, 137))
+        except BlockingIOError:
+            return False
+        except OSError:
+            pass
+        return True
+
+    def pause(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            if not s:
+                time.sleep(end - time.time())
+                return
+            s.settimeout(max(0.001, min(end - time.time(), 0.1)))
+            try:
+                data, (ip, port) = s.recvfrom(4096)
+            except (socket.timeout, BlockingIOError):
+                continue
+            except OSError:
+                return
+            handle_answer(data, ip, port, own)
+
+    if s:
+        s.setblocking(False)                 # (sends never block; the reads set their own timeout)
+    background_walk(send, pause, ifaces, rate, max(1, int(BG_CHUNK * rate / BG_RATE)),
+                    alive=lambda: os.getppid() == parent, limit=limit)
+    if s:
+        pause(3)                             # (the last answers)
+
+
 def main():
+    if '--background' in sys.argv:
+        background(int(os.environ['MY_FIND_BG_LIMIT']) if os.environ.get('MY_FIND_BG_LIMIT') else None)
+        return
     if '--targets' in sys.argv:
         for a in addresses_to_ask(networks(), remembered(), arp_neighbours()):
             print(a)
