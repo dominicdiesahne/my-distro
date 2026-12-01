@@ -250,7 +250,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   asks for the passphrase at every start, in the desktop's keyboard layout.
 - **Crash reports**: when a program crashes, a notification says so; *System
   logs*, *Crashes* shows which program, the signal and a backtrace (gdb).
-  Core dumps are not kept, the log stays under ~512 KB.
+  Core dumps are not kept, the log stays under ~512 KB. 1.9.0: guarded
+  programs (see [Permissions](#permissions)) report their crashes
+  too, under their own name, with a backtrace without the values of
+  function arguments; set-user-ID programs report which program, signal
+  and user, without a backtrace. Neither gives anyone a core dump.
 - **Developer tools**: gdb, strace, ltrace, perf; KVM in the kernel, so
   virtual machines run at full speed if you add QEMU. In the Software app:
   a C compiler (Tiny C Compiler: `tcc hello.c -o hello`), Node.js and
@@ -834,6 +838,30 @@ starts a guarded program the same way, with its own limits on top of your
 permissions. System updates move the `.NAME.real` files of 1.5.0 and 1.6.0
 into `.my-guard`.
 
+Crash reports of guarded programs (1.9.0): a program its user may not read
+is "not dumpable" for the kernel, so its user can't attach a debugger to it
+or read its memory through `/proc` (that is what keeps it from being
+copied while it runs). Until 1.8.0 that also meant no crash report: with
+`fs.suid_dumpable = 0` the kernel dropped its core dump before running the
+crash script. Now `fs.suid_dumpable = 2` (`/etc/sysctl.d/50-my-distro.conf`):
+the kernel hands such a core dump only to the crash script, as root, over
+the pipe of `kernel.core_pattern` (with 2 the kernel writes no core file
+where a user could reach it, only to a pipe or a full path, as root), and
+the process stays out of its user's reach as before (no ptrace,
+`/proc/PID` is root's). The core pattern also passes the dump mode (`%d`).
+`/usr/lib/my-distro/crash` writes the report under the program's name (the
+kernel calls it by the number of the open file it was started from) when
+the program's file is in a `.my-guard` folder of root's, with a gdb
+backtrace whose function arguments are left out (`set print frame-arguments
+none`: they are values from memory its user may not read), and deletes the
+core dump; for other processes like that (set-user-ID, set-group-ID, file
+capabilities, a daemon that changed its user) it writes which program,
+signal, user and command line, no backtrace, and doesn't keep their core
+dump even for gdb. The user never gets a core file: it holds the program's
+data and some of its pages (its ELF header, changed pages), which is what
+the guard keeps from them. Debugging stays for root: `sudo gdb -p PID`, or
+the program started in gdb as root.
+
 1.8.0: a guarded script also closes the real programs it starts by their
 path, when it names them in a line `# my-guard-also: PATH...` (a `*` stands
 for any folder). The web browser's starter `/usr/bin/chromium` names
@@ -1334,6 +1362,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS,
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
+bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1400,8 +1429,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   `chromium.bin`), not other files it starts. While Chromium runs, its
   user can start another copy of it past the permissions through
   `/proc/PID/exe`: Chromium's own sandbox needs its program to be readable,
-  and that opens this too. The other guarded programs make no crash
-  reports and can't be debugged without root, as nobody may read them.
+  and that opens this too. The other guarded programs can't be debugged
+  without root, as nobody may read them; their crash reports (1.9.0) have
+  a backtrace without function arguments and no core dump. A guarded
+  program that crashes after an update replaced it while it ran gets a
+  report without a backtrace.
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.

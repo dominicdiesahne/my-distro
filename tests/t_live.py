@@ -73,6 +73,10 @@ check('CJK and emoji fonts', "fc-list | grep -i -E 'emoji|zen ?hei' | cut -c1-90
 check('S46power cpu line', 'cat /var/log/power.log', 'cpu:')
 check('hibernation in kernel (no Secure Boot here)', 'cat /sys/power/state', 'disk')
 check('core_pattern', 'cat /proc/sys/kernel/core_pattern', 'my-distro/crash')
+# 1.9.0: with the dump mode (%d); processes their user may not read hand
+# their core dump to it too (2), never to a file
+check('core_pattern passes the dump mode, fs.suid_dumpable is 2',
+      'echo "$(cat /proc/sys/kernel/core_pattern) DUMPABLE=$(cat /proc/sys/fs/suid_dumpable)"', '%e %d DUMPABLE=2')
 CRASH = 'su dominic -c \'python3 -c "import os, signal; os.kill(os.getpid(), signal.SIGSEGV)"\''
 vm.run(CRASH + '; sleep 15', 120)
 check('crash report written', 'cat /var/crash/crashes.log', 'crashed')
@@ -532,6 +536,36 @@ check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', M
 check('... and it is the program from .my-guard (my-guard-exec\'s open file)',
       MPV_P + 'readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv')
 check('... the user can\'t copy it through /proc/PID/exe', MPV_EXE, 'Permission denied')
+
+# 1.9.0: a guarded program that crashes makes a crash report (until 1.8.0 the
+# kernel skipped its core dump: fs.suid_dumpable = 0 and a program its user
+# may not read). Root sends it SIGSEGV; the report (/var/crash/crashes.log,
+# which the user reads) is under its name, says it is guarded and has no
+# function arguments in its backtrace (if gdb made one: it needs 1 GB free
+# in /var/crash, which the live system may not have); no core file is left,
+# the program stays unreadable.
+def guarded_crash(where):
+    out = vm.run(MPV_P + 'echo CRASH-P=$p; n0=$(cat /var/crash/crashes.log 2>/dev/null | grep -c "  mpv crashed  "); '
+                 '[ -n "$p" ] && kill -SEGV $p; i=0; '
+                 'while [ $i -lt 90 ] && [ "$(cat /var/crash/crashes.log 2>/dev/null | grep -c "  mpv crashed  ")" -le "$n0" ]; '
+                 'do sleep 1; i=$((i + 1)); done; echo WAITED=$i', 150)
+    print('crash of the guarded mpv (%s):' % where, VM.body(out).strip()[-200:], flush=True)
+    out = vm.run('su dominic -c "tail -n 120 /var/crash/crashes.log" | '
+                 'awk \'/^=== / { b = "" } { b = b $0 "\\n" } /^=== .*  mpv crashed  / { last = 1 } '
+                 '/^$/ && last { r = b; last = 0 } END { printf "%s", r }\'; echo END-OF-REPORT', 30)
+    body = VM.body(out)
+    results.append(('a crash of the guarded mpv (%s) makes a report its user reads: under its name, '
+                    '"guarded: started through /usr/bin/mpv", program in .my-guard' % where,
+                    'mpv crashed' in body and 'guarded: started through /usr/bin/mpv ' in body and
+                    'program: /usr/bin/.my-guard/mpv' in body and 'user:    dominic' in body, body.strip()[-600:]))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + '\n    ' + body.strip()[-600:], flush=True)
+    bt = re.findall(r'^#\d+ .*$', body, re.M)
+    args = [l for l in bt if re.search(r'\(\w+=', l)]
+    results.append(('... its backtrace (%d frames) shows no function arguments' % len(bt), not args,
+                    '\n'.join(args[:5]) or ('backtrace: %d frames' % len(bt))))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + ('' if bt else ' (gdb made none)'), flush=True)
+
+guarded_crash('in its sandbox')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
@@ -539,6 +573,18 @@ check('... without its line it runs as it is', MPV_NS, 'SAME-MOUNTS')
 check('... named /usr/bin/mpv, the program from .my-guard',
       MPV_P + 'tr "\\0" " " < /proc/$p/cmdline; echo; readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv')
 check('... nor then through /proc/PID/exe', MPV_EXE, 'Permission denied')
+# (1.9.0: with fs.suid_dumpable = 2 it stays out of its user's reach while it
+# runs: /proc/PID is root's, its memory map and memory can't be read)
+check('... nor its memory (/proc/PID/maps, /proc/PID/mem)',
+      MPV_P + 'su dominic -c "head -c 1 /proc/$p/maps; head -c 1 /proc/$p/mem" 2>&1 | grep -c "Permission denied"', '2')
+check('... its /proc/PID belongs to root', MPV_P + 'ls -ld /proc/$p | awk \'{ print "OWNER=" $3 }\'', 'OWNER=root')
+guarded_crash('without a sandbox')
+check('... the log stays readable for everyone (0644)',
+      'ls -l /var/crash/crashes.log | cut -c 1-10', '-rw-r--r--')
+check('... no core file in /var/crash', 'ls /var/crash | grep -c "^core" || true', '0')
+check('... and the user still can\'t read or copy the guarded program',
+      'su dominic -c "cat /usr/bin/.my-guard/mpv >/dev/null; cp /usr/bin/.my-guard/mpv /tmp/mpv-copy4" 2>&1 | '
+      'grep -c "Permission denied"', '2')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 check('the Start menu still starts it (my-run --menu)', as_user('my-run --menu "mpv --version" | head -1'), 'mplayer2')
 check('... by name and by full path, with and without a line',

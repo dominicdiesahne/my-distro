@@ -1,7 +1,7 @@
 #!/bin/sh
-# crash PID UID SIGNAL TIME NAME: the kernel runs this when a program
-# crashes (kernel.core_pattern in /etc/sysctl.d/50-my-distro.conf), as root,
-# with the program's memory image (core dump) on standard input.
+# crash PID UID SIGNAL TIME NAME [MODE]: the kernel runs this when a
+# program crashes (kernel.core_pattern in /etc/sysctl.d/50-my-distro.conf),
+# as root, with the program's memory image (core dump) on standard input.
 #
 # It writes a short report to /var/crash/crashes.log (System logs app,
 # "Crashes"): which program, signal, user, command line and, with gdb, a
@@ -11,8 +11,27 @@
 # appears on the desktop of the user it happened to (or whoever is logged
 # in, for system programs). Keep a core dump for yourself: ulimit -c
 # unlimited does nothing here; run the program in gdb instead.
+#
+# 1.9.0: programs their user may not read. MODE is the process's dump mode
+# (%d): 1 normal, 2 a process the kernel keeps out of its user's reach
+# because its program file is unreadable to them (a guarded program in
+# .my-guard, 0711), or it is set-user-ID or set-group-ID, has file
+# capabilities or changed its user itself. Until 1.8.0 those made no report:
+# with fs.suid_dumpable = 0 the kernel skips their core dump before it would
+# run this. With fs.suid_dumpable = 2 it hands them to us too, and they stay
+# out of their user's reach while they run (no ptrace, /proc/PID is
+# root's). Here:
+#   - a guarded program (its file is in a .my-guard folder of root's): a
+#     report under its guard's name, with a backtrace without the values of
+#     function arguments (they come from memory the user may not read); the
+#     core dump goes to gdb as root only and is deleted, as for any program
+#   - any other such process (set-user-ID and the like run with rights their
+#     user doesn't have): program, signal, user and command line only, no
+#     backtrace; its core dump isn't even written to the disk.
+# Nobody but this script ever gets the core dump. Debugging them stays for
+# root: sudo gdb -p PID, or start the program in gdb as root.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-pid=$1 uid=$2 sig=$3 when=$4 name=$5
+pid=$1 uid=$2 sig=$3 when=$4 name=$5 mode=${6:-1}
 D=/var/crash
 LOG=$D/crashes.log
 MAX=524288
@@ -25,6 +44,25 @@ chmod 755 "$D"
 exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
 cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c 1-300)
 user=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
+
+# (1.9.0) A process its user may not read (MODE other than 1) is a guarded
+# program if its file is in a folder .my-guard of root's and is the very
+# file the process runs (never a set-user-ID or set-group-ID one). It is
+# named after that file: it was started from /proc/self/fd/N, so the
+# kernel's name for it is N.
+kind=normal
+if [ "$mode" != 1 ]; then
+	kind=closed
+	dir=${exe%/*}
+	case $exe in
+	/*/.my-guard/?*)
+		if [ "${dir##*/}" = .my-guard ] && [ -O "$dir" ] && [ "$exe" -ef "/proc/$pid/exe" ] &&
+		   [ ! -u "$exe" ] && [ ! -g "$exe" ]; then
+			kind=guarded
+			name=${exe##*/}
+		fi ;;
+	esac
+fi
 case "$sig" in
 4) signame="SIGILL, illegal instruction" ;;
 5) signame="SIGTRAP" ;;
@@ -47,12 +85,18 @@ fi
 
 # Backtrace: gdb reads the program and its core dump (at most 256 MB of it;
 # bigger ones are skipped, there is no room to keep them anyway)
+# (1.9.0: none for a closed process; a guarded program's shows function
+# arguments as "...". The core file is root's, 0600, as mktemp makes it.)
 bt=""
-if command -v gdb >/dev/null && [ -n "$exe" ] && [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -gt 1024 ]; then
+args=scalars                             # (gdb's default)
+[ "$kind" = guarded ] && args=none
+if [ "$kind" != closed ] && command -v gdb >/dev/null && [ -n "$exe" ] &&
+   [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -gt 1024 ]; then
 	core=$(mktemp "$D/core.XXXXXX")
 	head -c 268435456 >"$core"
 	cat >/dev/null                         # the rest, if it was bigger
-	bt=$(timeout 30 gdb -batch -n -ex "set pagination off" -ex "thread apply all bt 20" \
+	bt=$(timeout 30 gdb -batch -n -ex "set pagination off" -ex "set print frame-arguments $args" \
+		-ex "thread apply all bt 20" \
 		"$exe" "$core" 2>/dev/null | grep -E '^(#|Thread)' | head -n 80)
 	rm -f "$core"
 else
@@ -65,6 +109,10 @@ fi
 	echo "command: $cmd"
 	echo "user:    ${user:-$uid}, process $pid"
 	echo "signal:  $signame"
+	case $kind in
+	guarded) echo "guarded: started through ${dir%/.my-guard}/$name (my-guard); backtrace without function arguments, no core dump; debugging it needs root (sudo gdb -p PID)" ;;
+	closed)  echo "closed:  its user may not read this process (set-user-ID or the like): no backtrace, no core dump" ;;
+	esac
 	if [ -n "$bt" ]; then
 		echo "backtrace (gdb):"
 		echo "$bt"
