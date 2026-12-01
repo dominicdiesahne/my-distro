@@ -2189,3 +2189,65 @@ msgid_plural "%d columns"
 msgstr[0] "%d coloană"
 msgstr[1] "%d coloane"
 msgstr[2] "%d de coloane"
+
+msgid "No previous list"
+msgstr "Nicio listă anterioară"
+
+msgid "No next list"
+msgstr "Nicio listă următoare"
+
+msgid "No previous image"
+msgstr "Nicio imagine anterioară"
+
+msgid "No next image"
+msgstr "Nicio imagine următoare"
+
+#, c-format
+msgid "No previous heading at level %d"
+msgstr "Niciun titlu anterior de nivelul %d"
+
+#, c-format
+msgid "No next heading at level %d"
+msgstr "Niciun titlu următor de nivelul %d"
+
+#, c-format
+msgid "List, %s"
+msgstr "Listă, %s"
+
+msgid "image"
+msgstr "imagine"
+
+#, c-format
+msgid "%d of %d"
+msgstr "%d din %d"
+
+msgid "No headings"
+msgstr "Niciun titlu"
+
+msgid "No links"
+msgstr "Niciun link"
+
+msgid "List of headings"
+msgstr "Lista titlurilor"
+
+msgid "List of links"
+msgstr "Lista linkurilor"
+
+msgid "List closed"
+msgstr "Listă închisă"
+
+msgid "It is no longer on the page"
+msgstr "Nu mai este pe pagină"
+
+msgid "Top of list"
+msgstr "Începutul listei"
+
+msgid "Bottom of list"
+msgstr "Sfârșitul listei"
+
+#, c-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d element"
+msgstr[1] "%d elemente"
+msgstr[2] "%d de elemente"

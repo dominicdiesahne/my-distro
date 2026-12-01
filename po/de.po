@@ -2186,3 +2186,64 @@ msgid "%d column"
 msgid_plural "%d columns"
 msgstr[0] "%d Spalte"
 msgstr[1] "%d Spalten"
+
+msgid "No previous list"
+msgstr "Keine vorherige Liste"
+
+msgid "No next list"
+msgstr "Keine nächste Liste"
+
+msgid "No previous image"
+msgstr "Kein vorheriges Bild"
+
+msgid "No next image"
+msgstr "Kein nächstes Bild"
+
+#, c-format
+msgid "No previous heading at level %d"
+msgstr "Keine vorherige Überschrift der Ebene %d"
+
+#, c-format
+msgid "No next heading at level %d"
+msgstr "Keine nächste Überschrift der Ebene %d"
+
+#, c-format
+msgid "List, %s"
+msgstr "Liste, %s"
+
+msgid "image"
+msgstr "Bild"
+
+#, c-format
+msgid "%d of %d"
+msgstr "%d von %d"
+
+msgid "No headings"
+msgstr "Keine Überschriften"
+
+msgid "No links"
+msgstr "Keine Links"
+
+msgid "List of headings"
+msgstr "Liste der Überschriften"
+
+msgid "List of links"
+msgstr "Liste der Links"
+
+msgid "List closed"
+msgstr "Liste geschlossen"
+
+msgid "It is no longer on the page"
+msgstr "Es ist nicht mehr auf der Seite"
+
+msgid "Top of list"
+msgstr "Anfang der Liste"
+
+msgid "Bottom of list"
+msgstr "Ende der Liste"
+
+#, c-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d Eintrag"
+msgstr[1] "%d Einträge"

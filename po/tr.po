@@ -2185,3 +2185,64 @@ msgid "%d column"
 msgid_plural "%d columns"
 msgstr[0] "%d sütun"
 msgstr[1] "%d sütun"
+
+msgid "No previous list"
+msgstr "Önceki liste yok"
+
+msgid "No next list"
+msgstr "Sonraki liste yok"
+
+msgid "No previous image"
+msgstr "Önceki resim yok"
+
+msgid "No next image"
+msgstr "Sonraki resim yok"
+
+#, c-format
+msgid "No previous heading at level %d"
+msgstr "Önceki %d. düzey başlık yok"
+
+#, c-format
+msgid "No next heading at level %d"
+msgstr "Sonraki %d. düzey başlık yok"
+
+#, c-format
+msgid "List, %s"
+msgstr "Liste, %s"
+
+msgid "image"
+msgstr "resim"
+
+#, c-format
+msgid "%d of %d"
+msgstr "%d / %d"
+
+msgid "No headings"
+msgstr "Başlık yok"
+
+msgid "No links"
+msgstr "Bağlantı yok"
+
+msgid "List of headings"
+msgstr "Başlıklar listesi"
+
+msgid "List of links"
+msgstr "Bağlantılar listesi"
+
+msgid "List closed"
+msgstr "Liste kapatıldı"
+
+msgid "It is no longer on the page"
+msgstr "Artık sayfada değil"
+
+msgid "Top of list"
+msgstr "Listenin başı"
+
+msgid "Bottom of list"
+msgstr "Listenin sonu"
+
+#, c-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d öğe"
+msgstr[1] "%d öğe"
