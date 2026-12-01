@@ -7,7 +7,8 @@
 #      into its free space next to Windows or another Linux (step 1a; 1.5.0:
 #      on BIOS computers too, and it can make a partition smaller for it;
 #      1.6.0: logical partitions, encrypted on BIOS computers, btrfs;
-#      1.8.0: an MBR with four primary partitions)
+#      1.8.0: an MBR with four primary partitions; 1.9.0: the other
+#      Linux's device names for the partition that becomes logical)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -357,21 +358,146 @@ dos_convert_write() {
 		die "${P}5 is not where $P$CONV_N was; the old partition table is in $LOG"
 }
 
-# (1.8.0) Files of a Linux mounted at $1 that name partition CONV_N by its
-# PARTUUID ($2) or by a device name with its number: /etc/fstab, crypttab,
-# GRUB's menu ($3, relative). Prints "partuuid FILE" or "name FILE" lines.
+# (1.8.0) Does the text on stdin name partition CONV_N by a device name
+# with its number (/dev/sda4, /dev/nvme0n1p4; 1.9.0: GRUB's hd0,4 or
+# hd0,msdos4)? Not in comments; not /dev/sda44, /dev/sda40, hd0,41, hd10,4.
+conv_hasname() {
+	grep -v '^[[:space:]]*#' |
+		grep -q -E -e "/dev/((s|h|v|xv)d[a-z]+|(nvme[0-9]+n[0-9]+|mmcblk[0-9]+)p)$CONV_N([^0-9]|\$)" \
+			-e "(^|[^0-9A-Za-z])hd[0-9]+,(msdos)?$CONV_N([^0-9]|\$)"
+}
+
+# (1.9.0) How the Linux mounted at $1 (on partition $2 of this disk, its
+# filesystem $3) names this disk's partitions: its own /etc/fstab mounts /
+# from exactly one device, /dev/NAME$2, with the same filesystem type; so
+# in that system NAME is this disk. Prints NAME (/dev/sda, /dev/nvme0n1p),
+# or "-" when that can't be shown (/ by UUID or PARTUUID, a device with
+# another number, two entries for /, no fstab).
+conv_devprefix() {
+	_d=$(awk -v fs="$3" '$1 !~ /^#/ && $2 == "/" { c++; d = $1; t = $3 }
+		END { if (c == 1 && (t == fs || t == "auto" || (t ~ /^ext[234]$/ && fs ~ /^ext[234]$/))) print d }' \
+		"$1/etc/fstab" 2>/dev/null)
+	if printf '%s\n' "$_d" | grep -q -x -E "/dev/((s|h|v|xv)d[a-z]+|(nvme[0-9]+n[0-9]+|mmcblk[0-9]+)p)$2"; then
+		printf '%s\n' "${_d%$2}"
+	else
+		echo -
+	fi
+}
+
+# (1.9.0) Which GRUB disk hdN is this disk in the GRUB menu (or file) $1:
+# lines that name a filesystem of this disk by its UUID (CONV_UUIDS: "M
+# UUID" per partition) together with hdN,M or hdN,msdosM (as grub-mkconfig
+# writes them: --hint-bios=hd0,msdos4 ... UUID), the same N in all of them;
+# or, with no such line, the computer has no disk but this one
+# (CONV_ONEDISK=1) and the file names no GRUB disk but hd0. Prints N or "-".
+conv_hdn() {
+	awk -v uu="$CONV_UUIDS" -v one="$CONV_ONEDISK" '
+	BEGIN { k = split(uu, a, "\n"); for (i = 1; i <= k; i++) if (split(a[i], b, " ") == 2 && length(b[2]) >= 9) num[b[2]] = b[1] }
+	/^[ \t]*#/ { next }
+	{
+		s = $0; lastc = ""
+		while (match(s, /hd[0-9]+,(msdos)?[0-9]+/)) {
+			t = substr(s, RSTART, RLENGTH)
+			prevc = RSTART > 1 ? substr(s, RSTART - 1, 1) : lastc
+			lastc = substr(t, length(t), 1)
+			s = substr(s, RSTART + RLENGTH)
+			if (prevc ~ /[0-9A-Za-z]/) continue
+			n = t; sub(/^hd/, "", n); sub(/,.*/, "", n)
+			m = t; sub(/^hd[0-9]+,(msdos)?/, "", m)
+			all[n] = 1
+			for (u in num) if (num[u] == m && index($0, u)) ev[n] = 1
+		}
+	}
+	END {
+		c = 0; for (n in ev) { c++; r = n }
+		if (c == 0 && one == 1) { for (n in all) { c++; r = n }; if (r != "0") c = 0 }
+		if (c == 1) print r; else print "-"
+	}' "$1"
+}
+
+# (1.9.0) stdin to stdout with partition CONV_N's device name $1CONV_N
+# (when $1 isn't "-") and GRUB's hd$2,CONV_N and hd$2,msdosCONV_N (when $2
+# isn't "-") made number 5. Not in comments; not /dev/sda44 or hd0,41;
+# nothing else.
+conv_rewrite() {
+	awk -v pre="$1" -v hd="$2" -v n="$CONV_N" '
+	function rep(s, tok, new, chkprev,    out, i, p, nx) {
+		out = ""
+		while ((i = index(s, tok)) > 0) {
+			p = i > 1 ? substr(s, i - 1, 1) : ""
+			nx = substr(s, i + length(tok), 1)
+			if (nx !~ /[0-9]/ && !(chkprev && p ~ /[0-9A-Za-z]/)) out = out substr(s, 1, i - 1) new
+			else out = out substr(s, 1, i - 1) tok
+			s = substr(s, i + length(tok))
+		}
+		return out s
+	}
+	/^[ \t]*#/ { print; next }
+	{
+		l = $0
+		if (pre != "-") l = rep(l, pre n, pre "5", 0)
+		if (hd != "-") { l = rep(l, "hd" hd ",msdos" n, "hd" hd ",msdos5", 1); l = rep(l, "hd" hd "," n, "hd" hd ",5", 1) }
+		print l
+	}'
+}
+
+# (1.9.0) What conv_apply changes in file $4 (PARTUUID: $1 isn't "-"; the
+# device name prefix $2, the GRUB disk $3, or "-"), for the messages:
+# "PARTUUID 1234abcd-04 -> 1234abcd-05, /dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5"
+conv_what() {
+	_w=""
+	[ "$1" = - ] || _w="PARTUUID $(dos_partuuid "$CONV_N") -> $(dos_partuuid 5)"
+	[ "$2" = - ] || _w="${_w:+$_w, }$2$CONV_N -> ${2}5"
+	if [ "$3" != - ]; then
+		grep -v '^[[:space:]]*#' "$4" | grep -q -E "(^|[^0-9A-Za-z])hd$3,msdos$CONV_N([^0-9]|\$)" &&
+			_w="${_w:+$_w, }hd$3,msdos$CONV_N -> hd$3,msdos5"
+		grep -v '^[[:space:]]*#' "$4" | grep -q -E "(^|[^0-9A-Za-z])hd$3,$CONV_N([^0-9]|\$)" &&
+			_w="${_w:+$_w, }hd$3,$CONV_N -> hd$3,5"
+	fi
+	printf '%s\n' "$_w"
+}
+
+# (1.8.0) Files of a Linux mounted at $1, on partition $2 of this disk (its
+# filesystem $3), that name partition CONV_N by its PARTUUID ($4) or by a
+# device name with its number: /etc/fstab, crypttab, (1.9.0) /etc/default/grub,
+# GRUB's menu ($5, relative; no spaces in these paths; printed with $6, a
+# subvolume, in front). Prints "fix N FS PU
+# PRE HD FILE WHAT" for a file conv_apply changes (PU "partuuid" or "-";
+# PRE, HD: the device name prefix and GRUB disk whose number it changes, or
+# "-"; WHAT: conv_what, for the messages), and "name N FS FILE" for
+# one that names it by a device name not shown to be this disk's (also
+# after that change).
 conv_scan() {
-	_up=$(printf '%s' "$2" | tr a-f A-F)
-	for _f in /etc/fstab /etc/crypttab $3; do
+	_up=$(printf '%s' "$4" | tr a-f A-F)
+	_pre=$(conv_devprefix "$1" "$2" "$3")
+	for _f in /etc/fstab /etc/crypttab /etc/default/grub $5; do
 		[ -f "$1$_f" ] || continue
-		if grep -q -e "$2" -e "$_up" "$1$_f"; then
-			echo "partuuid $_f"
+		_pu=-; _p=-; _h=-
+		grep -q -e "$4" -e "$_up" "$1$_f" && _pu=partuuid
+		if conv_hasname <"$1$_f"; then
+			[ "$_pre" != - ] && ! conv_rewrite "$_pre" - <"$1$_f" | cmp -s - "$1$_f" && _p=$_pre
+			_hd=$(conv_hdn "$1$_f")
+			[ "$_hd" != - ] && ! conv_rewrite - "$_hd" <"$1$_f" | cmp -s - "$1$_f" && _h=$_hd
 		fi
-		if grep -v '^[[:space:]]*#' "$1$_f" |
-		   grep -q -E "/dev/((s|h|v|xv)d[a-z]+|(nvme[0-9]+n[0-9]+|mmcblk[0-9]+)p)$CONV_N([^0-9]|\$)"; then
-			echo "name $_f"
-		fi
+		[ "$_pu$_p$_h" != --- ] && echo "fix $2 $3 $_pu $_p $_h $6$_f $(conv_what "$_pu" "$_p" "$_h" "$1$_f")"
+		conv_rewrite "$_p" "$_h" <"$1$_f" | conv_hasname && echo "name $2 $3 $6$_f"
 	done
+}
+
+# (1.9.0) The change conv_scan found ("fix" line: PU $2, PRE $3, HD $4) in
+# the file $1 (mounted read-write); its copy stays next to it as
+# FILE.before-my-install. Same file (inode, owner, mode).
+conv_apply() {
+	_ao=$(dos_partuuid "$CONV_N")
+	_aou=$(printf '%s' "$_ao" | tr a-f A-F)
+	_an=$(dos_partuuid 5)
+	cp -p "$1" "$1.before-my-install" || return 1
+	conv_rewrite "$3" "$4" <"$1.before-my-install" >/tmp/my-install-convert.new || return 1
+	if [ "$2" != - ]; then
+		sed -i -e "s/$_ao/$_an/g" -e "s/$_aou/$_an/g" /tmp/my-install-convert.new || return 1
+	fi
+	cat /tmp/my-install-convert.new >"$1" || { cat "$1.before-my-install" >"$1"; return 1; }
+	rm -f /tmp/my-install-convert.new
 }
 
 # The free space a partition leaves when it gets GIVE_MB smaller: its first sector
@@ -656,14 +782,36 @@ fi
 # (1.8.0) PLACE=convert: which Linux systems on the disk name the partition
 # that becomes logical by its number (its PARTUUID, DISKID-NN, changes with
 # it, or a device name such as /dev/sda4)? Looked at read-only here; after
-# partitioning the PARTUUID ones get the new one (conv_fix), device names
-# are only shown. -> CONV_FIX ("partuuid N FS FILE"), CONV_NAMES ("name N FS FILE")
+# partitioning the PARTUUID ones get the new one (conv_fix); (1.9.0) so do
+# device names that are shown to be this disk's in that system (its own
+# fstab mounts / from /dev/NAME + its partition number: NAME; GRUB's hdN:
+# conv_hdn), the others are only shown.
+# -> CONV_FIX ("fix N FS PU PRE HD FILE WHAT"), CONV_NAMES ("name N FS FILE")
 CONV_FIX=""
 CONV_NAMES=""
+CONV_UUIDS=""
+CONV_ONEDISK=0
 conv_check_others() {
 	mkdir -p /mnt/conv-check
 	_old=$(dos_partuuid "$CONV_N")
 	: >/tmp/my-install-convert.refs
+	: >/tmp/my-install-convert.changed
+	# the filesystem UUIDs of this disk's partitions ("M UUID"), and whether
+	# the computer has no other disk (not counting RAM disks, loop devices,
+	# CD/DVD drives, floppies, device mapper; any size, also read-only ones)
+	CONV_UUIDS=$(for _n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
+		_u=$(blkid -p -s UUID -o value "$P$_n" 2>/dev/null)
+		[ -n "$_u" ] && echo "$_n $_u"
+	done)
+	_c=0
+	for _d in /sys/block/*; do
+		case "${_d##*/}" in loop*|ram*|zram*|sr*|fd*|dm-*|md*|nbd*) continue ;; esac
+		_c=$((_c + 1))
+	done
+	CONV_ONEDISK=0
+	[ "$_c" = 1 ] && CONV_ONEDISK=1
+	echo "+ conv_check_others: one disk: $CONV_ONEDISK; filesystem UUIDs:" >>"$LOG"
+	printf '%s\n' "$CONV_UUIDS" >>"$LOG"
 	for _n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
 		_fs=$(blkid -p -s TYPE -o value "$P$_n" 2>/dev/null)
 		case "$_fs" in
@@ -675,24 +823,24 @@ conv_check_others() {
 		esac
 		for _s in "" /@ /root /@rootfs; do
 			[ -d "/mnt/conv-check$_s" ] || continue
-			conv_scan "/mnt/conv-check$_s" "$_old" "/boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg" |
-				while read -r _k _f; do echo "$_k $_n $_fs $_s$_f"; done
+			conv_scan "/mnt/conv-check$_s" "$_n" "$_fs" "$_old" \
+				"/boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg" "$_s"
 		done >>/tmp/my-install-convert.refs
 		umount /mnt/conv-check
 	done
 	cat /tmp/my-install-convert.refs >>"$LOG"
-	CONV_FIX=$(grep '^partuuid ' /tmp/my-install-convert.refs)
+	CONV_FIX=$(grep '^fix ' /tmp/my-install-convert.refs)
 	CONV_NAMES=$(grep '^name ' /tmp/my-install-convert.refs)
 }
 
-# (1.8.0) After the conversion: those files get the new PARTUUID (a copy of
-# each stays next to it as FILE.before-my-install)
+# (1.8.0) After the conversion: those files get the new PARTUUID, (1.9.0)
+# and the device names shown to be this disk's the new number (a copy of
+# each stays next to it as FILE.before-my-install). What was changed:
+# /tmp/my-install-convert.changed ("DEVICE: FILE (WHAT)"), for the end.
 conv_fix() {
-	_old=$(dos_partuuid "$CONV_N")
-	_oldu=$(printf '%s' "$_old" | tr a-f A-F)
-	_new=$(dos_partuuid 5)
 	mkdir -p /mnt/conv-check
-	printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _f; do
+	: >/tmp/my-install-convert.changed
+	printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _pu _pre _hd _f _what; do
 		[ -n "$_f" ] || continue
 		[ "$_n" = "$CONV_N" ] && _n=5
 		for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$P$_n" ] && break; sleep 1; done
@@ -702,15 +850,16 @@ conv_fix() {
 			mount "$P$_n" /mnt/conv-check 2>>"$LOG"
 		fi
 		if [ $? != 0 ]; then
-			echo "      Could not change $_f on $P$_n: change $_old to $_new there yourself"
+			echo "      Could not change $_f on $P$_n: change it there yourself ($_what)"
 			continue
 		fi
-		echo "+ $P$_n: $_f: $_old -> $_new" >>"$LOG"
-		if cp -p "/mnt/conv-check$_f" "/mnt/conv-check$_f.before-my-install" &&
-		   sed -i -e "s/$_old/$_new/g" -e "s/$_oldu/$_new/g" "/mnt/conv-check$_f"; then
-			echo "      $P$_n: $_f uses the new PARTUUID $_new"
+		echo "+ $P$_n: $_f: $_what" >>"$LOG"
+		if conv_apply "/mnt/conv-check$_f" "$_pu" "$_pre" "$_hd" 2>>"$LOG"; then
+			[ "$_pu" = - ] || echo "      $P$_n: $_f uses the new PARTUUID $(dos_partuuid 5)"
+			[ "$_pre$_hd" = -- ] || echo "      $P$_n: $_f uses the new number: ${_what#PARTUUID * -> *, }"
+			echo "$P$_n: $_f ($_what)" >>/tmp/my-install-convert.changed
 		else
-			echo "      Could not change $_f on $P$_n: change $_old to $_new there yourself"
+			echo "      Could not change $_f on $P$_n: change it there yourself ($_what)"
 		fi
 		umount /mnt/conv-check
 	done
@@ -742,13 +891,18 @@ convert)
 	echo "$(dos_partuuid 5); its filesystem UUID and label stay. Systems that find it by those"
 	echo "(most Linux systems; Windows) notice nothing."
 	if [ -n "$CONV_FIX" ]; then
-		echo "These files name it by its PARTUUID; they get the new one (a copy of each"
-		echo "stays next to it as FILE.before-my-install):"
-		printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _f; do echo "  $P$_n ($_fs): $_f"; done
+		echo "These files name it by its PARTUUID or by a device name that system uses for"
+		echo "it; they get the new one (a copy of each stays next to it as"
+		echo "FILE.before-my-install):"
+		printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _pu _pre _hd _f _what; do
+			echo "  $P$_n ($_fs): $_f ($_what)"
+		done
 	fi
 	if [ -n "$CONV_NAMES" ]; then
-		echo "WARNING: these files name it by a device name ending in $CONV_N. Change that to 5"
-		echo "in that system (or better to UUID=...), or it may not start or not find it:"
+		echo "WARNING: these files name a partition $CONV_N by a device name (such as /dev/sda$CONV_N"
+		echo "or hd0,$CONV_N) that can't be shown to be this disk's, so they stay as they are."
+		echo "If it is this one, change that to 5 in that system (or better to UUID=...),"
+		echo "or it may not start or not find it:"
 		printf '%s\n' "$CONV_NAMES" | while read -r _k _n _fs _f; do echo "  $P$_n ($_fs): $_f"; done
 	fi
 	;;
@@ -1374,6 +1528,14 @@ echo
 echo "Done. my-distro is installed on $DISK."
 [ "$MODE" = beside ] && echo "At every start a menu lets you choose my-distro or the other system."
 [ "${SHRINK_FS:-}" = ntfs ] && echo "Windows checks its disk once at its next start (its partition got smaller); let it finish."
+# (1.9.0) the other Linux's files that got the new PARTUUID or number
+if [ "$PLACE" = convert ] && [ -s /tmp/my-install-convert.changed ]; then
+	echo "$P$CONV_N is ${P}5 now. Changed for that (the old file is kept next to each as"
+	echo "FILE.before-my-install):"
+	sed 's/^/  /' /tmp/my-install-convert.changed
+fi
+[ "$PLACE" = convert ] && [ -n "$CONV_NAMES" ] &&
+	echo "Not changed (see the warning before): $(printf '%s\n' "$CONV_NAMES" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $4 }')"
 [ "$ENCRYPT" = 1 ] && echo "It is encrypted: at every start it asks for your passphrase."
 echo "Power off, remove the ISO from the (virtual) CD drive and start again:"
 echo "it boots from the disk, and your files stay after a reboot."
