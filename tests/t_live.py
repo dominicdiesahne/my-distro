@@ -574,10 +574,10 @@ check('... named /usr/bin/mpv, the program from .my-guard',
       MPV_P + 'tr "\\0" " " < /proc/$p/cmdline; echo; readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv')
 check('... nor then through /proc/PID/exe', MPV_EXE, 'Permission denied')
 # (1.9.0: with fs.suid_dumpable = 2 it stays out of its user's reach while it
-# runs: /proc/PID is root's, its memory map and memory can't be read)
+# runs: the files in /proc/PID are root's, its memory map and memory can't be read)
 check('... nor its memory (/proc/PID/maps, /proc/PID/mem)',
       MPV_P + 'su dominic -c "head -c 1 /proc/$p/maps; head -c 1 /proc/$p/mem" 2>&1 | grep -c "Permission denied"', '2')
-check('... its /proc/PID belongs to root', MPV_P + 'ls -ld /proc/$p | awk \'{ print "OWNER=" $3 }\'', 'OWNER=root')
+check('... the files in its /proc/PID belong to root', MPV_P + 'ls -l /proc/$p/maps /proc/$p/environ | tr -s " " | cut -d " " -f 3 | sort -u | xargs echo FILES-OWNED-BY', 'FILES-OWNED-BY root')
 guarded_crash('without a sandbox')
 check('... the log stays readable for everyone (0644)',
       'ls -l /var/crash/crashes.log | cut -c 1-10', '-rw-r--r--')

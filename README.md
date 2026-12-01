@@ -917,7 +917,7 @@ the kernel hands such a core dump only to the crash script, as root, over
 the pipe of `kernel.core_pattern` (with 2 the kernel writes no core file
 where a user could reach it, only to a pipe or a full path, as root), and
 the process stays out of its user's reach as before (no ptrace,
-`/proc/PID` is root's). The core pattern also passes the dump mode (`%d`).
+the files in `/proc/PID` are root's). The core pattern also passes the dump mode (`%d`).
 `/usr/lib/my-distro/crash` writes the report under the program's name (the
 kernel calls it by the number of the open file it was started from) when
 the program's file is in a `.my-guard` folder of root's, with a gdb
