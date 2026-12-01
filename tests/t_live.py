@@ -942,6 +942,15 @@ check('... and remembers the servers it found', as_user('cat ~/.cache/my-distro/
 check('... a remembered far-away address comes first', as_user(
       'printf "FARNAS\\t10.0.200.7\\n" >> ~/.cache/my-distro/servers; '
       'MY_FIND_IFACE=10.0.2.15/16 /usr/lib/my-distro/find-servers --targets | head -8 | tr "\\n" " "'), '10.0.200.7')
+# 1.9.0: the background walk over the rest of a big network (in ascending
+# order: 10.0.2.201 is about the 713th address of the pretend /16; faster
+# and shorter than usual with the test hooks), remembered and resumable
+check('find-servers --background walks the pretend /16 and finds the NetBIOS-only server', as_user(
+      'rm -rf ~/.cache/my-distro/servers ~/.cache/my-distro/scan-progress; MY_FIND_IFACE=10.0.2.15/16 '
+      'MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 /usr/lib/my-distro/find-servers --background | tr "\\t" "="'),
+      'OLDNAS=10.0.2.201', 120)
+check('... remembers it', as_user('cat ~/.cache/my-distro/servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
+check('... and where it stopped', as_user('cat ~/.cache/my-distro/scan-progress; echo'), '"10.0.0.0/16": {"done": 800')
 vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
