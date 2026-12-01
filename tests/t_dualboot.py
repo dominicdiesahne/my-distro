@@ -29,12 +29,14 @@ SCENARIO (default uefi-free):
              partitions and no extended one: a 100 MB NTFS "System Reserved"
              (active, bootmgr), Windows' NTFS, an NTFS data partition, then
              (after a 1 MiB gap) another Linux's ext4 over the rest, whose
-             /etc/fstab and grub.cfg name it by PARTUUID (DISKID-04).
+             grub.cfg names it by PARTUUID (DISKID-04) and (1.9.0) whose
+             fstab and grub.cfg name it /dev/sda4 and (hd0,msdos4).
              my-install makes the ext4 one smaller; it becomes logical
              partition 5 (same start, its data where it was) in a new
              extended partition 4 that starts in the gap, my-distro gets
              logical partition 6; the PARTUUIDs in its files become
-             DISKID-05. Its menu starts Windows and the other Linux.
+             DISKID-05, the device names /dev/sda5 and (hd0,msdos5).
+             Its menu starts Windows and the other Linux.
   bios-four-primary-crypt  (1.8.0) the same, encrypted: logical 6 (boot)
              and 7 (LUKS).
   bios-four-primary-refuse  (1.8.0) four primary partitions without a gap
@@ -173,6 +175,10 @@ elif FOUR:
     # (sizes: the data partition ends 1 MiB before the Linux one starts, as
     # partitions aligned to 1 MiB often do; -refuse: no gap, and the Linux
     # one 1 GB with 12 GB free after it)
+    # (1.9.0) The other Linux was set up on a PC with a SATA disk: its fstab
+    # mounts / from /dev/sda4 (not vda4, as my-distro sees it here), and an
+    # old menu entry has (hd0,msdos4) and root=/dev/sda4; this VM has no
+    # other disk, so GRUB's hd0 is this one. Its menu also uses the PARTUUID.
     if SCEN.endswith('-refuse'):
         table = ('start=4401152, size=1GiB, type=7\n'
                  'start=6498304, size=1GiB, type=83\n')
@@ -186,10 +192,11 @@ elif FOUR:
     vm.run('mkdir -p /mnt/w; mount -t ntfs3 /dev/vda1 /mnt/w; echo bootmgr > /mnt/w/bootmgr; umount /mnt/w; '
            'mount -t ntfs3 /dev/vda2 /mnt/w; mkdir -p /mnt/w/Windows/System32; umount /mnt/w; '
            'mount /dev/vda4 /mnt/w; mkdir -p /mnt/w/boot/grub /mnt/w/etc /mnt/w/home/anna; '
-           'printf "set timeout=3\\nmenuentry Other { linux /boot/vmlinuz root=PARTUUID=%s-04 ro }\\n" > /mnt/w/boot/grub/grub.cfg; '
-           'echo "PARTUUID=%s-04 / ext4 defaults 0 1" > /mnt/w/etc/fstab; '
+           'printf "set timeout=3\\nmenuentry Other { linux /boot/vmlinuz root=PARTUUID=%s-04 ro }\\n'
+           'menuentry Other-old { set root=(hd0,msdos4); linux /boot/vmlinuz root=/dev/sda4 ro }\\n" > /mnt/w/boot/grub/grub.cfg; '
+           'printf "/dev/sda4 / ext4 defaults 0 1\\n/dev/sda1 /mnt/sysres ntfs ro,noauto 0 0\\n" > /mnt/w/etc/fstab; '
            'echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
-           'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; sync; umount /mnt/w' % (DISKID, DISKID), 300)
+           'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; sync; umount /mnt/w' % DISKID, 300)
     if SCEN.endswith('-refuse'):
         FILES = 'home/anna/photo.jpg'
     else:
@@ -290,6 +297,12 @@ if FOUR:
     results.append(('... and lists the files with its PARTUUID (fstab, grub.cfg)',
                     '%s-04 becomes' % DISKID in out and '/dev/vda4 (ext4): /etc/fstab' in out
                     and '/dev/vda4 (ext4): /boot/grub/grub.cfg' in out))
+    # (1.9.0) and the device names that system uses for it (/dev/sda4: its
+    # own / in its fstab; hd0: the only disk), no warning
+    results.append(('... with the device names it gets: /dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5',
+                    '/etc/fstab (/dev/sda4 -> /dev/sda5)' in out
+                    and '/dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5)' in out
+                    and 'WARNING: these files name' not in out))
 vm.send('yes\n')
 out = vm.expect(r'(Press Enter to close this window\.)', 5400)
 print(out[-2500:], flush=True)
@@ -301,7 +314,12 @@ if SCEN == 'bios-logical-crypt':
 if FOUR:
     # (the converted partition by its new number)
     results.append(('... and the other Linux, as /dev/vda5', 'Boot menu: Other Linux 12 (/dev/vda5)' in out))
-    results.append(('... its files got the new PARTUUID', '/etc/fstab uses the new PARTUUID %s-05' % DISKID in out))
+    results.append(('... its files got the new PARTUUID', '/boot/grub/grub.cfg uses the new PARTUUID %s-05' % DISKID in out))
+    results.append(('... (1.9.0) and the new number in its device names',
+                    '/etc/fstab uses the new number: /dev/sda4 -> /dev/sda5' in out
+                    and '/boot/grub/grub.cfg uses the new number: /dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5' in out))
+    results.append(('... and the end lists the changed files',
+                    '/dev/vda4 is /dev/vda5 now. Changed for that' in out and '/dev/vda5: /etc/fstab (/dev/sda4 -> /dev/sda5)' in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 if 'Done. my-distro is installed' not in out:
@@ -381,13 +399,17 @@ elif FOUR:
     check('... and the ext4 (now /dev/vda5) checks clean',
           'e2fsck -f -n /dev/vda5 >/tmp/fsck.log 2>&1; echo RC=$?; tail -3 /tmp/fsck.log', 'RC=0')
     check('... its PARTUUID is %s-05 now' % DISKID, 'blkid -p -s PART_ENTRY_UUID -o value /dev/vda5', '%s-05' % DISKID)
+    # (1.9.0: and its device names /dev/sda4, hd0,msdos4 the new number;
+    # /dev/sda1 stays)
     check('... its fstab and grub.cfg use it, the old ones are kept',
           'mount -o ro /dev/vda5 /mnt/w; cat /mnt/w/etc/fstab /mnt/w/boot/grub/grub.cfg; '
-          'grep -c %s-04 /mnt/w/etc/fstab.before-my-install /mnt/w/boot/grub/grub.cfg.before-my-install; '
-          'grep -q %s-04 /mnt/w/etc/fstab /mnt/w/boot/grub/grub.cfg || echo NO-OLD""-PARTUUID; umount /mnt/w'
+          'grep -c -e %s-04 -e /dev/sda4 -e hd0,msdos4 /mnt/w/etc/fstab.before-my-install /mnt/w/boot/grub/grub.cfg.before-my-install; '
+          'grep -q -e %s-04 -e /dev/sda4 -e msdos4 /mnt/w/etc/fstab /mnt/w/boot/grub/grub.cfg || echo NO-OLD""-NAMES; umount /mnt/w'
           % (DISKID, DISKID),
-          lambda b: b.count('PARTUUID=%s-05' % DISKID) == 2 and 'NO-OLD-PARTUUID' in b
-          and 'fstab.before-my-install:1' in b and 'grub.cfg.before-my-install:1' in b)
+          lambda b: b.count('PARTUUID=%s-05' % DISKID) == 1 and 'NO-OLD-NAMES' in b
+          and '/dev/sda5 / ext4' in b and '/dev/sda1 /mnt/sysres' in b
+          and 'set root=(hd0,msdos5); linux /boot/vmlinuz root=/dev/sda5 ro' in b
+          and 'fstab.before-my-install:1' in b and 'grub.cfg.before-my-install:2' in b)
     check('the Windows partitions are still primary, vda1 still active',
           'sfdisk -d /dev/vda | grep "^/dev/vda[123] "', lambda b: b.count('type=7') == 3 and 'bootable' in b)
     if CRYPT:

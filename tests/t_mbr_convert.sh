@@ -1,10 +1,11 @@
 #!/bin/bash
-# The MBR layout logic of my-install (1.6.0, 1.8.0) on sparse image files,
+# The MBR layout logic of my-install (1.6.0, 1.8.0, 1.9.0) on sparse image files,
 # without a VM and without root: bash tests/t_mbr_convert.sh
 # Takes my-install's own functions (dos_place, dos_convert, ...) out of the
 # script and runs them on disks made with sfdisk: where my-distro's
 # partitions go, a primary partition that becomes logical (1.8.0) with its
-# data where it was, and the cases that are refused (nothing written).
+# data where it was, and the cases that are refused (nothing written); the
+# other Linux's files that name it (PARTUUID, 1.9.0: device names).
 # Needs sfdisk (util-linux) and mkfs.ext4, blkid (e2fsprogs, util-linux).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,7 +21,8 @@ expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"
 
 # my-install's functions, as they are
 for f in partfield dos_ext dos_place prim_list is_windows_part dos_convert dos_partuuid \
-         dos_convert_write conv_scan shrunk_start; do
+         dos_convert_write conv_hasname conv_devprefix conv_hdn conv_rewrite conv_what conv_scan \
+         conv_apply shrunk_start; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
@@ -31,6 +33,8 @@ die() { echo "DIE: $*"; exit 1; }
 . "$W/funcs.sh"
 # dos_convert_write keeps its script in /tmp/my-install-convert.sfdisk: here in $W
 eval "$(declare -f dos_convert_write | sed "s#/tmp/my-install-convert.sfdisk#$W/convert.sfdisk#g")"
+# (and conv_apply its new file in /tmp/my-install-convert.new)
+eval "$(declare -f conv_apply | sed "s#/tmp/my-install-convert.new#$W/convert.new#g")"
 
 SECTOR=512
 ALIGN=2048
@@ -247,24 +251,158 @@ set -- $(free_space)
 dos_place "$1"; expect "full, the extended partition ends before the free space: grow" "$PLACE" grow
 
 echo "== conv_scan: files that name partition 4 by its number"
+# (DUMP: the last disk, ID 1234abcd)
 CONV_N=4
+CONV_UUIDS=""
+CONV_ONEDISK=0
 R=$W/root
-mkdir -p "$R/etc" "$R/boot/grub"
+mkdir -p "$R/etc/default" "$R/boot/grub"
+# scan N FS: conv_scan for the Linux in $R on partition N, its lines joined by ";"
+scan() { conv_scan "$R" "$1" "$2" 1234abcd-04 /boot/grub/grub.cfg "" | tr '\n' ';'; }
+PU='PARTUUID 1234abcd-04 -> 1234abcd-05'
 cat >"$R/etc/fstab" <<'EOF'
 # /dev/sda4 was the old root
 PARTUUID=1234ABCD-04  /     ext4  defaults  0 1
 UUID=1111-2222        /boot/efi vfat defaults 0 2
 EOF
 printf 'linux /vmlinuz root=UUID=abc ro\n' >"$R/boot/grub/grub.cfg"
-expect "an upper-case PARTUUID in fstab" "$(conv_scan "$R" 1234abcd-04 /boot/grub/grub.cfg | tr '\n' ' ')" "partuuid /etc/fstab "
+expect "an upper-case PARTUUID in fstab" "$(scan 4 ext4)" "fix 4 ext4 partuuid - - /etc/fstab $PU;"
 printf 'linux /vmlinuz root=PARTUUID=1234abcd-04 ro\n' >"$R/boot/grub/grub.cfg"
 printf '/dev/sdb40 /data ext4 defaults 0 2\n/dev/nvme0n1p4 /home ext4 defaults 0 2\n' >"$R/etc/crypttab"
-expect "the PARTUUID in grub.cfg, a device name in crypttab (not sdb40, not in a comment)" \
-	"$(conv_scan "$R" 1234abcd-04 /boot/grub/grub.cfg | tr '\n' ' ')" "partuuid /etc/fstab name /etc/crypttab partuuid /boot/grub/grub.cfg "
+expect "the PARTUUID in grub.cfg, a device name in crypttab (not sdb40, not in a comment; / by PARTUUID: not shown to be this disk)" \
+	"$(scan 4 ext4)" "fix 4 ext4 partuuid - - /etc/fstab $PU;name 4 ext4 /etc/crypttab;fix 4 ext4 partuuid - - /boot/grub/grub.cfg $PU;"
 printf '/dev/sdb40 /data ext4 defaults 0 2\n' >"$R/etc/crypttab"
 printf '# /dev/sda4\nUUID=x / ext4 defaults 0 1\n' >"$R/etc/fstab"
 printf 'linux /vmlinuz root=UUID=abc ro\n' >"$R/boot/grub/grub.cfg"
-expect "nothing by UUID" "$(conv_scan "$R" 1234abcd-04 /boot/grub/grub.cfg)" ""
+expect "nothing by UUID" "$(scan 4 ext4)" ""
+rm -f "$R/etc/crypttab"
+
+echo "== (1.9.0) device names: the other system's own / is /dev/sda4, the only disk"
+cat >"$R/etc/fstab" <<'EOF'
+# /dev/sda4 was the old root
+/dev/sda4   /         ext4  defaults  0 1
+/dev/sda1   /boot/efi vfat  defaults  0 2
+/dev/sda44  /data     ext4  defaults  0 2
+EOF
+cat >"$R/boot/grub/grub.cfg" <<'EOF'
+set root='hd0,msdos4'
+menuentry Other { linux /boot/vmlinuz root=/dev/sda4 resume=/dev/sda40 ro }
+menuentry Old { set root=(hd0,4); linux /boot/vmlinuz root=/dev/sda4 }
+menuentry Windows { set root=(hd0,1); chainloader +1 }
+menuentry Data { ls (hd0,44) (hd0,msdos41) /dev/sda14 }
+EOF
+printf 'GRUB_CMDLINE_LINUX="resume=/dev/sda4"\n' >"$R/etc/default/grub"
+CONV_ONEDISK=1
+expect "fstab, /etc/default/grub and grub.cfg get /dev/sda5, grub.cfg hd0,5 and hd0,msdos5" "$(scan 4 ext4)" \
+"fix 4 ext4 - /dev/sda - /etc/fstab /dev/sda4 -> /dev/sda5;\
+fix 4 ext4 - /dev/sda - /etc/default/grub /dev/sda4 -> /dev/sda5;\
+fix 4 ext4 - /dev/sda 0 /boot/grub/grub.cfg /dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5, hd0,4 -> hd0,5;"
+cp -p "$R/etc/fstab" "$W/fstab.orig"; cp -p "$R/boot/grub/grub.cfg" "$W/grub.cfg.orig"
+conv_apply "$R/etc/fstab" - /dev/sda - && conv_apply "$R/etc/default/grub" - /dev/sda - &&
+	conv_apply "$R/boot/grub/grub.cfg" - /dev/sda 0 || bad "conv_apply"
+expect "fstab: / is /dev/sda5, /dev/sda1 and /dev/sda44 and the comment as they were" "$(cat "$R/etc/fstab")" \
+"# /dev/sda4 was the old root
+/dev/sda5   /         ext4  defaults  0 1
+/dev/sda1   /boot/efi vfat  defaults  0 2
+/dev/sda44  /data     ext4  defaults  0 2"
+expect "grub.cfg: sda5, hd0,msdos5, (hd0,5); sda40, hd0,1, hd0,44, hd0,msdos41, sda14 as they were" "$(cat "$R/boot/grub/grub.cfg")" \
+"set root='hd0,msdos5'
+menuentry Other { linux /boot/vmlinuz root=/dev/sda5 resume=/dev/sda40 ro }
+menuentry Old { set root=(hd0,5); linux /boot/vmlinuz root=/dev/sda5 }
+menuentry Windows { set root=(hd0,1); chainloader +1 }
+menuentry Data { ls (hd0,44) (hd0,msdos41) /dev/sda14 }"
+expect "/etc/default/grub: resume=/dev/sda5" "$(cat "$R/etc/default/grub")" 'GRUB_CMDLINE_LINUX="resume=/dev/sda5"'
+cmp -s "$W/fstab.orig" "$R/etc/fstab.before-my-install" && cmp -s "$W/grub.cfg.orig" "$R/boot/grub/grub.cfg.before-my-install" &&
+	ok "... the old files are kept as FILE.before-my-install" || bad "... the old files are kept as FILE.before-my-install"
+expect "... afterwards nothing names partition 4 any more" "$(scan 4 ext4)" ""
+
+echo "== (1.9.0) PARTUUID and a device name in one file: one copy, the original"
+printf '/dev/sda4 / ext4 defaults 0 1\nPARTUUID=1234abcd-04 /mnt ext4 noauto 0 0\n' >"$R/etc/fstab"
+rm -f "$R/etc/default/grub"; printf 'linux /vmlinuz root=UUID=abc ro\n' >"$R/boot/grub/grub.cfg"
+cp "$R/etc/fstab" "$W/fstab.orig"
+expect "one line for both" "$(scan 4 ext4)" "fix 4 ext4 partuuid /dev/sda - /etc/fstab $PU, /dev/sda4 -> /dev/sda5;"
+conv_apply "$R/etc/fstab" partuuid /dev/sda - || bad "conv_apply"
+expect "... both changed" "$(cat "$R/etc/fstab")" "/dev/sda5 / ext4 defaults 0 1
+PARTUUID=1234abcd-05 /mnt ext4 noauto 0 0"
+cmp -s "$W/fstab.orig" "$R/etc/fstab.before-my-install" && ok "... the copy is the original" || bad "... the copy is the original"
+
+echo "== (1.9.0) ambiguous names stay, with the warning"
+printf 'menuentry Other { set root=(hd0,4); linux /boot/vmlinuz root=/dev/sda4 ro }\n' >"$R/boot/grub/grub.cfg"
+CONV_ONEDISK=0
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/sda4 /home ext4 defaults 0 2\n' >"$R/etc/fstab"
+expect "/ by UUID, more than one disk: nothing changed, both warned" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;name 4 ext4 /boot/grub/grub.cfg;"
+printf '/dev/sda3 / ext4 defaults 0 1\n/dev/sda4 /home ext4 defaults 0 2\n' >"$R/etc/fstab"
+expect "/ is /dev/sda3 but the files are on partition 4: not this disk shown" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;name 4 ext4 /boot/grub/grub.cfg;"
+printf '/dev/sda4 / btrfs defaults 0 1\n' >"$R/etc/fstab"
+expect "/ is /dev/sda4 but btrfs, the partition ext4: not shown" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;name 4 ext4 /boot/grub/grub.cfg;"
+printf '/dev/sda4 / ext4 defaults 0 1\n/dev/sdb4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+expect "two entries for /: not shown" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;name 4 ext4 /boot/grub/grub.cfg;"
+CONV_ONEDISK=1
+printf 'UUID=abc / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf 'menuentry A { set root=(hd0,4) }\nmenuentry B { set root=(hd1,1) }\n' >"$R/boot/grub/grub.cfg"
+expect "one disk, but the menu names hd1 too: hd0 not shown" "$(scan 4 ext4)" "name 4 ext4 /boot/grub/grub.cfg;"
+CONV_ONEDISK=0
+
+echo "== (1.9.0) another Linux on partition 2 that calls this disk sdb"
+cat >"$R/etc/fstab" <<'EOF'
+/dev/sdb2  /          ext4  defaults  0 1
+/dev/sdb4  /home      ext4  defaults  0 2
+/dev/sda4  /mnt/stick ext4  noauto    0 0
+EOF
+printf 'linux /vmlinuz root=/dev/sdb2 ro\n' >"$R/boot/grub/grub.cfg"
+expect "its /dev/sdb4 is changed, /dev/sda4 (another disk) stays and is warned" "$(scan 2 ext4)" \
+	"fix 2 ext4 - /dev/sdb - /etc/fstab /dev/sdb4 -> /dev/sdb5;name 2 ext4 /etc/fstab;"
+conv_apply "$R/etc/fstab" - /dev/sdb - || bad "conv_apply"
+expect "... fstab" "$(awk '{ print $1 }' "$R/etc/fstab" | tr '\n' ' ')" "/dev/sdb2 /dev/sdb5 /dev/sda4 "
+
+echo "== (1.9.0) NVMe names"
+printf '/dev/nvme0n1p4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf 'home /dev/nvme0n1p41 none luks\ndata /dev/nvme0n1p4 none luks\nold /dev/nvme10n1p4 none luks\n' >"$R/etc/crypttab"
+rm -f "$R/boot/grub/grub.cfg"
+expect "p4 changed, p41 not; nvme10n1p4 (another disk) warned" "$(scan 4 ext4)" \
+	"fix 4 ext4 - /dev/nvme0n1p - /etc/fstab /dev/nvme0n1p4 -> /dev/nvme0n1p5;\
+fix 4 ext4 - /dev/nvme0n1p - /etc/crypttab /dev/nvme0n1p4 -> /dev/nvme0n1p5;name 4 ext4 /etc/crypttab;"
+conv_apply "$R/etc/crypttab" - /dev/nvme0n1p - || bad "conv_apply"
+expect "... crypttab" "$(awk '{ print $2 }' "$R/etc/crypttab" | tr '\n' ' ')" "/dev/nvme0n1p41 /dev/nvme0n1p5 /dev/nvme10n1p4 "
+rm -f "$R/etc/crypttab"
+
+echo "== (1.9.0) GRUB's disk from grub-mkconfig's search lines (UUIDs of this disk)"
+U4=0b5e1d3a-1111-2222-3333-444455556666
+CONV_UUIDS="1 ABCD-1234
+4 $U4"
+printf 'UUID=%s / ext4 defaults 0 1\n' "$U4" >"$R/etc/fstab"
+cat >"$R/boot/grub/grub.cfg" <<EOF
+menuentry Other {
+	set root='hd1,msdos4'
+	search --no-floppy --fs-uuid --set=root --hint-bios=hd1,msdos4 --hint-baremetal=ahci1,msdos4 $U4
+	linux /boot/vmlinuz root=UUID=$U4 ro
+}
+menuentry Stick { set root=(hd10,4) }
+menuentry Data { ls (hd1,41) }
+EOF
+expect "hd1 is this disk: hd1,msdos4 changed; hd10,4 (another disk) warned" "$(scan 4 ext4)" \
+	"fix 4 ext4 - - 1 /boot/grub/grub.cfg hd1,msdos4 -> hd1,msdos5;name 4 ext4 /boot/grub/grub.cfg;"
+conv_apply "$R/boot/grub/grub.cfg" - - 1 || bad "conv_apply"
+expect "... grub.cfg" "$(grep -o -E '\(?hd[0-9]+,(msdos)?[0-9]+' "$R/boot/grub/grub.cfg" | tr '\n' ' ')" \
+	"hd1,msdos5 hd1,msdos5 (hd10,4 (hd1,41 "
+cat >"$R/boot/grub/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root --hint-bios=hd1,msdos4 $U4
+search --no-floppy --fs-uuid --set=root --hint-bios=hd0,msdos1 ABCD-1234
+EOF
+expect "two GRUB disks for this one: not shown" "$(scan 4 ext4)" "name 4 ext4 /boot/grub/grub.cfg;"
+CONV_UUIDS=""
+
+echo "== (1.9.0) conv_rewrite's edges"
+expect "at the line's start and end, twice" "$(printf 'hd0,4,hd0,4 /dev/sda4\n/dev/sda4/dev/sda4\n' | conv_rewrite /dev/sda 0 | tr '\n' ' ')" \
+	"hd0,5,hd0,5 /dev/sda5 /dev/sda5/dev/sda5 "
+expect "not hd0,40, xhd0,4, /dev/sda45, /dev/sdaa4 (another disk)" \
+	"$(printf 'hd0,40 xhd0,4 /dev/sda45 /dev/sdaa4\n' | conv_rewrite /dev/sda 0)" "hd0,40 xhd0,4 /dev/sda45 /dev/sdaa4"
+printf '/dev/sdaa4 /x ext4 defaults 0 0\n' | conv_hasname && ok "... /dev/sdaa4 is still found (warned)" || bad "... /dev/sdaa4 is still found (warned)"
+expect "comments stay" "$(printf '  # /dev/sda4 (hd0,4)\n' | conv_rewrite /dev/sda 0)" "  # /dev/sda4 (hd0,4)"
+CONV_N=2
+expect "partition 2 (the last by position in slot 2): /dev/sda2 -> /dev/sda5" "$(printf '/dev/sda2 /dev/sda4 hd0,msdos2\n' | conv_rewrite /dev/sda 0)" \
+	"/dev/sda5 /dev/sda4 hd0,msdos5"
+CONV_N=4
 
 echo
 if [ "$FAILS" = 0 ]; then echo "== all passed"; else echo "== $FAILS failed; the end of sfdisk's output:"; tail -40 "$LOG"; fi

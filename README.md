@@ -123,7 +123,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   when there isn't enough free space it **makes an NTFS or ext4 partition
   smaller** for it (`ntfsresize`, `resize2fs`; only its end moves). 1.8.0:
   also on an MBR disk with four primary partitions (the last one becomes a
-  logical partition; nothing moves).
+  logical partition; nothing moves; 1.9.0: the other Linux's device names
+  for it get the new number too).
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -464,9 +465,22 @@ partitions), the installer says so and changes nothing. The partition gets
 the next number (`sda4` becomes `sda5`) and with it a new PARTUUID (an MBR's
 PARTUUID is the disk ID and the number); its filesystem UUID stays. The
 confirmation shows this plan and the other Linux systems' `/etc/fstab`,
-`crypttab` and GRUB menus that name it by its old PARTUUID (they get the
-new one, the old file stays as `FILE.before-my-install`) or by a device
-name (shown as a warning, to change there). The old partition table is kept
+`crypttab`, (1.9.0) `/etc/default/grub` and GRUB menus that name it by its
+old PARTUUID (they get the new one, the old file stays as
+`FILE.before-my-install`) or by a device name. Device names (1.9.0) get the
+new number too (`/dev/sda4` becomes `/dev/sda5`, `(hd0,msdos4)`
+`(hd0,msdos5)`, in the same files, with the same copies) where they can be
+shown to mean this disk in that system, which may call it differently than
+my-distro (`sda` where my-distro sees `vda`): a kernel name `/dev/NAME4`
+when that system's own `/etc/fstab` mounts `/` from `/dev/NAME` plus the
+number of the partition it is on (same filesystem type); GRUB's `hdN` when
+the menu's search lines name one of this disk's filesystems by UUID with
+`hdN` and its number (as `grub-mkconfig` writes them), or when the computer
+has no other disk and the menu names only `hd0`. Other numbers stay
+(`/dev/sda1`, `/dev/sda44`, `hd0,41`), and so does a name that can't be
+shown to be this disk (`/` by UUID, another disk's `/dev/sdb4`): that one
+is shown as a warning, to change there. The install's end lists what was
+changed; the log has each change. The old partition table is kept
 as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
 Linux through its own GRUB menu, on ext4 or btrfs).
@@ -1360,8 +1374,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   no extended one (1.8.0): only after the last partition, and only if a
   sector before it is free and it isn't the active, Windows' or a recovery
   partition (partitions are never moved); another system that names that
-  partition by its device name (`/dev/sda4`, `(hd0,4)`) has to be changed
-  by hand. btrfs over several disks, XFS (it can't
+  partition by a device name (`/dev/sda4`, `(hd0,4)`) that can't be shown
+  to be this disk's (1.9.0: its fstab mounts `/` by UUID or PARTUUID, GRUB
+  menus without this disk's UUIDs on a computer with more than one disk),
+  or in files other than fstab, crypttab, `/etc/default/grub` and the GRUB
+  menu (an initramfs, `resume` settings elsewhere, another system's
+  encrypted root), has to be changed by hand. btrfs over several disks, XFS (it can't
   shrink) and BitLocker partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
