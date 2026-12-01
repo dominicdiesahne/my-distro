@@ -949,6 +949,134 @@ nav('ctrl-alt-shift-l', 'from the end, the previous link', 'inline link')
 nav('ctrl-alt-shift-l', '... and the one before', 'News link')
 vm.keys('ret'); time.sleep(6)
 check('Enter follows the link jumped to (it has the focus)', 'wget -qO- http://127.0.0.1:9222/json/list', 'nav.html#n2')
+# 1.9.0: more jump keys, on a page of their own (the navigation page's
+# checks stay as they are): Ctrl+Shift+K the next list, E the next image,
+# 1...6 the next heading of that level, with Alt the previous one; and
+# Ctrl+Shift+F7, the spoken list of the page's headings (Right: its links)
+GIF = b'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='
+MORE = base64.b64encode(b'<!doctype html><html><head><title>More page</title></head><body>'
+                        b'<h1>Top heading</h1><p>Picture: <img src="' + GIF + b'" width="20" height="20" '
+                        b'alt="Red square picture"></p>'
+                        b'<h2>Fruits heading</h2><ul><li>Apple item</li><li>Pear item</li><li>Plum item</li></ul>'
+                        b'<p>Middle text with <img src="' + GIF + b'" width="20" height="20" '
+                        b'alt="Blue circle picture"> inside.</p>'
+                        b'<h3>Small heading three</h3><ol><li>Step one item</li><li>Step two item</li></ol>'
+                        b'<h2>Second level two</h2><p><a href="#m1">Alpha link</a> <a href="#m2">Bravo link</a></p>'
+                        b'<h4>Tiny heading four</h4><p>End paragraph.</p></body></html>').decode()
+vm.run('rm -f /tmp/more.b64', 30)
+for i in range(0, len(MORE), 600):
+    vm.run('printf %s ' + MORE[i:i + 600] + ' >> /tmp/more.b64', 30)
+vm.run('base64 -d /tmp/more.b64 > /tmp/more.html; chmod 644 /tmp/more.html', 30)
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; rm -rf /tmp/chr-profile', 60)
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/more.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+vm.shot(SHOTS + '/11e-chromium-more-page.png')
+check('the page with lists and images is open', 'wget -qO- http://127.0.0.1:9222/json/list', 'More page')
+m = nav('ctrl-shift-k', 'Ctrl+Shift+K: the first list, with its size', 'List, 3 items')
+check('... and its first line', said_since(m), 'Apple item')
+m = nav('ctrl-shift-k', '... the next list', 'List, 2 items')
+check('... its first line', said_since(m), 'Step one item')
+nav('ctrl-shift-k', '"No next list" after the last', 'No next list')
+nav('ctrl-alt-shift-k', 'Ctrl+Alt+Shift+K: the previous list', 'List, 3 items')
+nav('ctrl-alt-shift-k', '"No previous list" before the first', 'No previous list')
+nav('ctrl-shift-e', 'Ctrl+Shift+E: the next image, its alt text and "image"', 'Blue circle picture, image')
+nav('ctrl-shift-e', '"No next image" after the last', 'No next image')
+nav('ctrl-alt-shift-e', 'Ctrl+Alt+Shift+E: the previous image', 'Red square picture, image')
+nav('ctrl-alt-shift-e', '"No previous image" before the first', 'No previous image')
+m = nav('ctrl-shift-2', 'Ctrl+Shift+2: the next heading of level 2', 'Fruits heading')
+check('... with its level', said_since(m), 'level 2')
+nav('ctrl-shift-2', '... the next one of level 2, past the level 3', 'Second level two')
+nav('ctrl-shift-2', '"No next heading at level 2" after the last', 'No next heading at level 2')
+nav('ctrl-alt-shift-3', 'Ctrl+Alt+Shift+3: the previous heading of level 3', 'Small heading three')
+nav('ctrl-alt-shift-1', 'Ctrl+Alt+Shift+1: the previous one of level 1', 'Top heading')
+nav('ctrl-shift-4', 'Ctrl+Shift+4: the next one of level 4, past the others', 'Tiny heading four')
+nav('ctrl-shift-5', '"No next heading at level 5"', 'No next heading at level 5')
+m = nav('ctrl-shift-f7', 'Ctrl+Shift+F7: the list of headings, with its size', 'List of headings, 5 items')
+check('... it starts at the heading of the reading line, with its level and place',
+      said_since(m), 'Tiny heading four, heading, level 4, 5 of 5')
+nav('up', 'in the list, Up: the heading before', 'Second level two, heading, level 2, 4 of 5')
+nav('home', '... Home: the first', 'Top heading, heading, level 1, 1 of 5')
+nav('up', '... "Top of list" above the first', 'Top of list')
+nav('down', '... Down: the next', 'Fruits heading, heading, level 2, 2 of 5')
+nav('end', '... End: the last', 'Tiny heading four, heading, level 4, 5 of 5')
+m = nav('right', '... Right: the list of links', 'List of links, 2 items')
+check('... at the last link before the reading line', said_since(m), 'Bravo link, link, 2 of 2')
+nav('down', '... "Bottom of list" below the last', 'Bottom of list')
+nav('left', '... Left: the headings again', 'List of headings, 5 items')
+nav('esc', 'Escape closes the list', 'List closed')
+m = mark(); vm.keys('down'); time.sleep(5)
+check('... the arrows are Chromium\'s again (the list says nothing)',
+      'echo N=$(' + said_since(m) + ' | grep -c " of 5")', 'N=0')
+nav('ctrl-shift-f7', 'the list again', 'List of headings')
+nav('right', '... its links', 'Bravo link')
+nav('up', '... the first link', 'Alpha link, link, 1 of 2')
+nav('ret', 'Enter in the list goes to the link', 'Alpha link, link')
+nav('ctrl-shift-end', '... the reading line went there', 'Alpha link')
+vm.keys('ret'); time.sleep(6)
+check('... the link has the focus: the next Enter (Chromium\'s again) follows it',
+      'wget -qO- http://127.0.0.1:9222/json/list', 'more.html#m1')
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
+# 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
+# when the reader is switched on is started again too, through
+# /usr/bin/chromium, so it comes back in its sandbox. my-run marks its
+# sandboxes in bubblewrap's command line (MY_RUN_SANDBOX) and, while the
+# reader runs, puts the accessibility bus' socket in and MY_READER_RUNS=1
+# (the starter in the sandbox can't see the reader). Its page is in
+# ~/Downloads (the sandbox has a /tmp of its own); its profile in the
+# sandbox's home (~/.local/share/my-sandbox/chromium), where its tabs stay.
+vm.run('mkdir -p /home/dominic/Downloads; cp /tmp/page.html /home/dominic/Downloads/page.html; '
+       'chown -R dominic /home/dominic/Downloads', 30)
+vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=downloads" '
+               '>> ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user('(chromium --no-first-run --remote-debugging-port=9222 file:///home/dominic/Downloads/page.html '
+               '>/tmp/chr-sbx.log 2>&1 &)'), 30)
+time.sleep(90)
+SBX = (chromium_procs() + 'for p in $P; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *--type=*) ;; *) B=$p ;; esac; '
+       'done; echo B=$B; ')
+OWN = SBX + '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS'
+check('a Chromium with restricted permissions, started without the reader: no accessibility',
+      BROWSER + ' | grep -c force-renderer-accessibility | sed "s/^/N=/"', 'N=0')
+check('... in its sandbox', OWN, 'OWN-MOUNTS')
+check('... which my-run marked as a permissions sandbox',
+      procs('--setenv MY_RUN_SANDBOX permissions') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(90)
+vm.shot(SHOTS + '/11f-chromium-sandbox-restarted.png')
+check('the reader switched on later starts the sandboxed Chromium again, with accessibility',
+      BROWSER, '--force-renderer-accessibility')
+check('... with its tabs back (--restore-last-session)', BROWSER, '--restore-last-session')
+check('... and says so', 'cat /tmp/reader.log', 'Restarting the web browser')
+check('... (not "Close the web browser")',
+      'echo N=$(grep -c "Close the web browser" /tmp/reader.log)', 'N=0')
+check('... back in its sandbox', OWN, 'OWN-MOUNTS')
+check('... a permissions sandbox again (through /usr/bin/chromium and my-run)',
+      procs('--setenv MY_RUN_SANDBOX permissions') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
+check('... with the accessibility bus\' socket in it', SBX + 'ls /proc/$B/root/run/user/1000/at-spi', 'bus')
+check('... the page is open again', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
+m = mark(); vm.keys('tab'); time.sleep(6)
+check('the reader reads the sandboxed Chromium: Tab reads the link', said_since(m), 'First link here')
+nav('ctrl-alt-shift-h', '... and its page (its window names the PID it has in the sandbox)', 'CHROMIUM-RENDERED-JS')
+# ... and "Web browser (sandbox)" (my-sandbox chromium, no permissions line):
+# through my-sandbox again, with its options
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; ' +
+       as_user('my-reader --stop; sed -i /^chromium/d ~/.config/my-distro/permissions; my-run --sync'), 60)
+time.sleep(5)
+vm.run(as_user('(my-sandbox chromium --no-first-run --remote-debugging-port=9222 '
+               'file:///home/dominic/Downloads/page.html >/tmp/chr-sbx.log 2>&1 &)'), 30)
+time.sleep(90)
+check('"Web browser (sandbox)": my-run marked it with my-sandbox\'s options',
+      procs('--setenv MY_RUN_SANDBOX yes') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(90)
+check('the reader switched on later starts it again, with accessibility', BROWSER, '--force-renderer-accessibility')
+check('... in my-sandbox\'s sandbox again (no permissions line: only my-sandbox puts it there)',
+      procs('--setenv MY_RUN_SANDBOX yes') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
+check('... and says so', 'cat /tmp/reader.log', 'Restarting the web browser')
+check('... the page is open again', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
+vm.run('rm -f /home/dominic/Downloads/page.html', 30)
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers

@@ -23,9 +23,12 @@
  *     is the active window (see "Web pages" below), and the title of a
  *     page that has loaded. 1.8.0: keys that jump to the next heading,
  *     link, form field, landmark or table and move through a table's
- *     cells ("Jumping through a page"). Turned on while Chromium is open, the reader
- *     starts Chromium again (with its tabs): only then does it show its
- *     pages to AT-SPI.
+ *     cells ("Jumping through a page"). 1.9.0: also to the next list,
+ *     image, heading of a level, and a list of the page's headings or
+ *     links ("A list of the page's headings or links"). Turned on while
+ *     Chromium is open, the reader starts Chromium again (with its tabs):
+ *     only then does it show its pages to AT-SPI. 1.9.0: a Chromium in a
+ *     sandbox too, which comes back in the same sandbox.
  * Outside terminals and web pages it has no "read the whole window" or
  * review commands like Orca. Something new interrupts what is being said.
  * (1.3.0: windows that run as root are read while it runs, my-admin then
@@ -242,7 +245,8 @@ static void describe(AtspiAccessible *a)
  * newly loaded page starts at its top. In a text field the keys are left
  * to Chromium (they select text there). The list is made again when the
  * page changed. (1.8.0: and keys that jump through the page, see "Jumping
- * through a page" below; a heading's line says its level.) */
+ * through a page" below; a heading's line says its level. 1.9.0: more of
+ * them, and a list of the headings or links.) */
 
 #define MAX_NODES 20000          /* objects looked at per page (a big page is slow) */
 #define MAX_LINES 5000
@@ -265,13 +269,15 @@ static int line_fresh;               /* (1.8.0) the page is new: nothing read ye
                                       * jumping starts before its first line */
 
 /* (1.8.0) What the jump keys go to, in the order of the page: headings,
- * links, form fields, landmarks, tables (see "Jumping through a page") */
-enum { NAV_HEADING, NAV_LINK, NAV_FIELD, NAV_LANDMARK, NAV_TABLE, NAV_KINDS };
+ * links, form fields, landmarks, tables (see "Jumping through a page");
+ * (1.9.0) lists and images */
+enum { NAV_HEADING, NAV_LINK, NAV_FIELD, NAV_LANDMARK, NAV_TABLE, NAV_LIST, NAV_IMAGE, NAV_KINDS };
 
 struct item {
 	int kind;
 	int line;                       /* the line it is in (or the next one) */
 	AtspiAccessible *at;
+	int level;                      /* (1.9.0) a heading's level, or 0 */
 };
 
 static GArray *items;                /* of struct item */
@@ -514,7 +520,8 @@ static int has_name(AtspiAccessible *a)
 
 /* (1.8.0) What A is for the jump keys (NAV_...), or -1; XROLE: the landmark
  * its attributes name (is_block). Regions and forms are landmarks only with
- * a name, as in ARIA. */
+ * a name, as in ARIA. (1.9.0: lists, ul, ol and role="list", and images;
+ * an image with alt="" is not on Chromium's AT-SPI tree at all.) */
 static int item_kind(AtspiAccessible *a, AtspiRole r, int xrole)
 {
 	switch (r) {
@@ -524,6 +531,10 @@ static int item_kind(AtspiAccessible *a, AtspiRole r, int xrole)
 		return NAV_LINK;
 	case ATSPI_ROLE_TABLE:
 		return is_layout_table(a) ? -1 : NAV_TABLE;
+	case ATSPI_ROLE_LIST:
+		return NAV_LIST;
+	case ATSPI_ROLE_IMAGE:
+		return NAV_IMAGE;
 	default:
 		break;
 	}
@@ -606,7 +617,8 @@ static void flat(AtspiAccessible *a, AtspiAccessible *block, GString *cur, int d
 
 		g_hash_table_insert(line_of, g_object_ref(a), GINT_TO_POINTER(lines->len + 1));
 		if (kind >= 0) {
-			struct item it = { kind, (int)lines->len, g_object_ref(a) };
+			struct item it = { kind, (int)lines->len, g_object_ref(a),
+			                   kind == NAV_HEADING ? heading_level(a) : 0 };
 
 			g_array_append_val(items, it);
 			g_hash_table_insert(item_of, g_object_ref(a), GINT_TO_POINTER(items->len));
@@ -748,42 +760,80 @@ static AtspiAccessible *doc_of(AtspiAccessible *a)
 	return doc;
 }
 
+/* (1.9.0) Is the program AT-SPI says is PID (the bus knows the PID as the
+ * system sees it) the active window's? A program in a sandbox (bubblewrap
+ * gives it a PID namespace of its own) names its window with its PID in
+ * there: the last number of NSpid in /proc/PID/status. */
+static int is_active_program(guint pid)
+{
+	char path[64], *status = NULL, *p;
+	int r = 0;
+
+	if (active_pid <= 0 || pid == 0 || pid == (guint)-1)
+		return 0;
+	if (pid == (guint)active_pid)
+		return 1;
+	snprintf(path, sizeof path, "/proc/%u/status", pid);
+	if (g_file_get_contents(path, &status, NULL, NULL) && (p = strstr(status, "\nNSpid:"))) {
+		char *end = strchr(p + 1, '\n'), **w;
+		int n = 0, last = 0;
+
+		if (end)
+			*end = '\0';
+		w = g_strsplit_set(p + strlen("\nNSpid:"), " \t", -1);
+		for (int i = 0; w[i]; i++)
+			if (*w[i]) {
+				last = atoi(w[i]);
+				n++;
+			}
+		g_strfreev(w);
+		r = n > 1 && last == (int)active_pid;
+	}
+	g_free(status);
+	return r;
+}
+
 /* The page that the active window shows: Chromium's window (a "frame"
  * named like the window) has it a few levels down, the one that is showing
- * (the other tabs' pages aren't) */
+ * (the other tabs' pages aren't). (1.9.0: two programs in sandboxes may
+ * have the same PID in theirs: the one with a window of that name wins.) */
 static AtspiAccessible *find_doc(void)
 {
-	AtspiAccessible *desk = atspi_get_desktop(0), *app = NULL, *frame = NULL, *found = NULL;
+	AtspiAccessible *desk = atspi_get_desktop(0), *frame = NULL, *found = NULL;
 	GQueue todo = G_QUEUE_INIT;
-	int n, looked = 0;
+	int n, looked = 0, named = 0;
 
 	if (!desk)
 		return NULL;
 	n = atspi_accessible_get_child_count(desk, NULL);
-	for (int i = 0; i < n && !app; i++) {
-		AtspiAccessible *c = atspi_accessible_get_child_at_index(desk, i, NULL);
+	for (int i = 0; i < n && !named; i++) {
+		AtspiAccessible *app = atspi_accessible_get_child_at_index(desk, i, NULL);
+		int m;
 
-		if (c && atspi_accessible_get_process_id(c, NULL) == (guint)active_pid)
-			app = c;
-		else if (c)
-			g_object_unref(c);
+		if (!app)
+			continue;
+		if (!is_active_program(atspi_accessible_get_process_id(app, NULL))) {
+			g_object_unref(app);
+			continue;
+		}
+		m = atspi_accessible_get_child_count(app, NULL);
+		for (int j = 0; j < m && !named; j++) {
+			AtspiAccessible *c = atspi_accessible_get_child_at_index(app, j, NULL);
+			char *name = c ? atspi_accessible_get_name(c, NULL) : NULL;
+
+			if (c && name && active_title && !strcmp(name, active_title)) {
+				set_object(&frame, c);
+				named = 1;
+			} else if (c && !frame && has_state(c, ATSPI_STATE_ACTIVE)) {
+				set_object(&frame, c);
+			}
+			g_free(name);
+			if (c)
+				g_object_unref(c);
+		}
+		g_object_unref(app);
 	}
 	g_object_unref(desk);
-	if (!app)
-		return NULL;
-	n = atspi_accessible_get_child_count(app, NULL);
-	for (int i = 0; i < n; i++) {
-		AtspiAccessible *c = atspi_accessible_get_child_at_index(app, i, NULL);
-		char *name = c ? atspi_accessible_get_name(c, NULL) : NULL;
-
-		if (c && ((name && active_title && !strcmp(name, active_title)) ||
-		          (!frame && has_state(c, ATSPI_STATE_ACTIVE))))
-			set_object(&frame, c);
-		g_free(name);
-		if (c)
-			g_object_unref(c);
-	}
-	g_object_unref(app);
 	if (!frame)
 		return NULL;
 	g_queue_push_tail(&todo, frame);
@@ -813,7 +863,7 @@ static AtspiAccessible *find_doc(void)
  * active window's and showing; else looked for */
 static AtspiAccessible *current_doc(void)
 {
-	if (last_doc && (pid_t)atspi_accessible_get_process_id(last_doc, NULL) == active_pid &&
+	if (last_doc && is_active_program(atspi_accessible_get_process_id(last_doc, NULL)) &&
 	    has_state(last_doc, ATSPI_STATE_SHOWING))
 		return last_doc;
 	{
@@ -1015,13 +1065,38 @@ static void raw_key(int keycode, Time t)
  * reading line is still where that put it: the next one is after it. Else
  * jumping starts at the reading line, which was read: the
  * next heading, landmark or table is in a line below it; a link or field in
- * the reading line itself can be the next one (it wasn't jumped to). */
+ * the reading line itself can be the next one (it wasn't jumped to).
+ *
+ * 1.9.0, the same way:
+ *
+ *   Ctrl+Shift+K              the next list: "List, 3 items" and its first line
+ *   Ctrl+Shift+E              the next image: its name (alt text) and "image"
+ *   Ctrl+Shift+1 ... 6        the next heading of that level
+ *   the same with Alt too     the previous one
+ *   Ctrl+Shift+F7             a list of the page's headings or links, see
+ *                             "A list of the page's headings or links"
+ *
+ * The letters left over: Chromium has G (graphics) and I (image), the
+ * reader L (link), and U is GTK's and IBus' Unicode input (Ctrl+Shift+U
+ * and the code) in text fields; Y is where Z is on a German keyboard. K
+ * and E are free in Chromium 156 and in Openbox, K for lists, E for images.
+ * Chromium has no Ctrl+Shift+digit (Ctrl+1...9 are its tabs, without
+ * Shift), Openbox none with digits; with a German keyboard Shift+1 is "!",
+ * but the key is still the 1 (the grab is by key). Ctrl+Shift+F7 is like
+ * NVDA's elements list (NVDA+F7); Chromium has only F7 (caret browsing),
+ * Ctrl+Alt+F7 is the X server's console switch, so no Alt there. */
 static const char *const no_item[NAV_KINDS][2] = {
 	{ N_("No previous heading"), N_("No next heading") },
 	{ N_("No previous link"), N_("No next link") },
 	{ N_("No previous form field"), N_("No next form field") },
 	{ N_("No previous landmark"), N_("No next landmark") },
 	{ N_("No previous table"), N_("No next table") },
+	{ N_("No previous list"), N_("No next list") },
+	{ N_("No previous image"), N_("No next image") },
+};
+/* (1.9.0) for the headings of one level */
+static const char *const no_level[2] = {
+	N_("No previous heading at level %d"), N_("No next heading at level %d")
 };
 
 static AtspiAccessible *jumped_to;   /* the link or field given the focus by a jump */
@@ -1429,6 +1504,36 @@ static char *item_text(struct item *it)
 		g_free(what);
 		return r;
 	}
+	case NAV_LIST: {                  /* (1.9.0) "List, 3 items. Apple" */
+		int n = atspi_accessible_get_child_count(it->at, NULL), items_in = 0;
+		char *count, *what, *r;
+
+		for (int i = 0; i < n && i < 1000; i++) {
+			AtspiAccessible *c = atspi_accessible_get_child_at_index(it->at, i, NULL);
+
+			if (c && atspi_accessible_get_role(c, NULL) == ATSPI_ROLE_LIST_ITEM)
+				items_in++;
+			if (c)
+				g_object_unref(c);
+		}
+		count = g_strdup_printf(ngettext("%d item", "%d items", items_in), items_in);
+		what = g_strdup_printf(_("List, %s"), count);
+		r = g_strdup_printf("%s. %s", what, LINE(it->line)->text);
+		g_free(count);
+		g_free(what);
+		return r;
+	}
+	case NAV_IMAGE: {                 /* (1.9.0) "Red square, image" */
+		char *name = atspi_accessible_get_name(it->at, NULL);
+		char *rname = atspi_accessible_get_localized_role_name(it->at, NULL);
+		char *sq = name ? squeeze(name) : g_strdup(""), *r;
+
+		r = g_strdup_printf("%s%s%s", sq, *sq ? ", " : "", rname && *rname ? rname : _("image"));
+		g_free(sq);
+		g_free(name);
+		g_free(rname);
+		return r;
+	}
 	default: {                        /* a field: "Name, entry, Anna" */
 		GString *s = describe_text(it->at);
 
@@ -1452,36 +1557,18 @@ static void focus_item(AtspiAccessible *a)
 	g_object_unref(c);
 }
 
-/* To the next (DIR 1) or previous (-1) item of kind KIND */
-static void jump(int kind, int dir)
+/* To item FOUND: the reading line goes there, it is said, a link or field
+ * gets the focus (1.9.0: also from the list of headings or links) */
+static void go_item(int found)
 {
-	int n = (int)items->len, cur = -1, found = -1, old = line_at;
-	int at = line_fresh ? -1 : line_at;     /* (a new page: before its first line) */
-	struct item *it;
+	struct item *it = ITEM(found);
+	int old = line_at;
 	char *text;
 
-	if (!line_fresh && item_at >= 0 && item_at < n && item_line == line_at)
-		cur = item_at;
-	if (dir > 0) {
-		for (int i = cur >= 0 ? cur + 1 : 0; i < n && found < 0; i++)
-			if (ITEM(i)->kind == kind &&
-			    (cur >= 0 || ITEM(i)->line > at ||
-			     (ITEM(i)->line == at && (kind == NAV_LINK || kind == NAV_FIELD))))
-				found = i;
-	} else {
-		for (int i = cur >= 0 ? cur - 1 : n - 1; i >= 0 && found < 0; i--)
-			if (ITEM(i)->kind == kind && (cur >= 0 || ITEM(i)->line < at))
-				found = i;
-	}
-	if (found < 0) {
-		say(_(no_item[kind][dir > 0]));
-		return;
-	}
-	it = ITEM(found);
 	item_at = found;
 	line_at = item_line = it->line;
 	line_fresh = 0;
-	if (kind == NAV_TABLE) {
+	if (it->kind == NAV_TABLE) {
 		table_jump(it->at);       /* (the reading line: its first cell) */
 		item_line = line_at;
 		return;
@@ -1489,8 +1576,239 @@ static void jump(int kind, int dir)
 	text = item_text(it);
 	say_moved(old, text);
 	g_free(text);
-	if (kind == NAV_LINK || kind == NAV_FIELD)
+	if (it->kind == NAV_LINK || it->kind == NAV_FIELD)
 		focus_item(it->at);
+}
+
+/* To the next (DIR 1) or previous (-1) item of kind KIND; (1.9.0) LEVEL: a
+ * heading of that level only (0: any) */
+static void jump(int kind, int dir, int level)
+{
+	int n = (int)items->len, cur = -1, found = -1;
+	int at = line_fresh ? -1 : line_at;     /* (a new page: before its first line) */
+	int inline_kind = kind == NAV_LINK || kind == NAV_FIELD || kind == NAV_IMAGE;
+
+	if (!line_fresh && item_at >= 0 && item_at < n && item_line == line_at)
+		cur = item_at;
+	if (dir > 0) {
+		for (int i = cur >= 0 ? cur + 1 : 0; i < n && found < 0; i++)
+			if (ITEM(i)->kind == kind && (!level || ITEM(i)->level == level) &&
+			    (cur >= 0 || ITEM(i)->line > at || (ITEM(i)->line == at && inline_kind)))
+				found = i;
+	} else {
+		for (int i = cur >= 0 ? cur - 1 : n - 1; i >= 0 && found < 0; i--)
+			if (ITEM(i)->kind == kind && (!level || ITEM(i)->level == level) &&
+			    (cur >= 0 || ITEM(i)->line < at))
+				found = i;
+	}
+	if (found < 0) {
+		if (level) {
+			char *s = g_strdup_printf(_(no_level[dir > 0]), level);
+
+			say(s);
+			g_free(s);
+		} else {
+			say(_(no_item[kind][dir > 0]));
+		}
+		return;
+	}
+	go_item(found);
+}
+
+/* --- A list of the page's headings or links (1.9.0) ------------------------------------ */
+
+/* Ctrl+Shift+F7 (while Chromium is active) opens a list of the page's
+ * headings (each with its level), Left and Right switch between it and the
+ * list of its links. The list is spoken, not shown: my-reader is no GTK
+ * program (it links Xlib, AT-SPI and GLib only, like my-panel, which draws
+ * with Xlib and cairo), and a window of its own would take the keyboard
+ * focus from Chromium, whose page the list jumps into. While it is open the
+ * reader takes these keys (a passive grab, like the reading keys):
+ *
+ *   Up / Down              the entry above / below ("Prices, heading,
+ *                          level 2, 3 of 7"); "Top of list", "Bottom of list"
+ *   Home / End             the first / last entry
+ *   Left / Right           the list of headings / of links
+ *   Enter                  goes there like a jump: the reading line moves
+ *                          there, a link gets the keyboard focus (so the
+ *                          next Enter, Chromium's again, follows it)
+ *   Escape                 closes it ("List closed")
+ *
+ * The other keys stay Chromium's; the list closes when the focus moves in
+ * Chromium, another window comes to the front, a page loads or a reading
+ * key is pressed. It starts at the last entry at or before the reading line
+ * (on a new page: the first). */
+struct entry {
+	char *text;
+	AtspiAccessible *at;
+};
+
+static GArray *list;                 /* of struct entry; NULL: closed */
+static int list_kind, list_at;
+
+static void clear_entry(gpointer p)
+{
+	struct entry *e = p;
+
+	g_free(e->text);
+	g_object_unref(e->at);
+}
+
+#define ENTRY(i) (&g_array_index(list, struct entry, (i)))
+
+static const KeySym list_syms[] = {
+	XK_Up, XK_Down, XK_Home, XK_End, XK_Left, XK_Right, XK_Return, XK_KP_Enter, XK_Escape,
+};
+
+static void list_grab(int on)
+{
+	static const unsigned int locks[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+
+	if (!dpy)
+		return;
+	for (size_t k = 0; k < G_N_ELEMENTS(list_syms); k++) {
+		KeyCode code = XKeysymToKeycode(dpy, list_syms[k]);
+
+		if (!code)
+			continue;
+		for (size_t l = 0; l < G_N_ELEMENTS(locks); l++) {
+			if (on)
+				XGrabKey(dpy, code, locks[l], root, False, GrabModeAsync, GrabModeAsync);
+			else
+				XUngrabKey(dpy, code, locks[l], root);
+		}
+	}
+	XFlush(dpy);
+}
+
+static void close_list(void)
+{
+	if (!list)
+		return;
+	list_grab(0);
+	g_array_free(list, TRUE);
+	list = NULL;
+}
+
+/* "Prices, heading, level 2, 3 of 7", after BEFORE (if not NULL) */
+static void say_entry(const char *before)
+{
+	char *pos = g_strdup_printf(_("%d of %d"), list_at + 1, (int)list->len);
+	char *s = g_strdup_printf("%s%s%s, %s", before ? before : "", before ? ". " : "",
+	                          ENTRY(list_at)->text, pos);
+
+	say(s);
+	g_free(s);
+	g_free(pos);
+}
+
+/* The list becomes the page's items of kind KIND (headings or links), and
+ * is said; 0: there are none (it stays as it was, "No links") */
+static int fill_list(int kind)
+{
+	static const char *const none[2] = { N_("No headings"), N_("No links") };
+	static const char *const title[2] = { N_("List of headings"), N_("List of links") };
+	int k = kind == NAV_LINK, at = 0;
+	GArray *l = g_array_new(FALSE, FALSE, sizeof(struct entry));
+	char *count, *intro;
+
+	g_array_set_clear_func(l, clear_entry);
+	for (guint i = 0; i < items->len; i++) {
+		struct entry e;
+
+		if (ITEM(i)->kind != kind)
+			continue;
+		e.text = item_text(ITEM(i));
+		e.at = g_object_ref(ITEM(i)->at);
+		if (!line_fresh && ITEM(i)->line <= line_at)
+			at = (int)l->len;
+		g_array_append_val(l, e);
+	}
+	if (!l->len) {
+		g_array_free(l, TRUE);
+		say(_(none[k]));
+		return 0;
+	}
+	if (list)
+		g_array_free(list, TRUE);
+	list = l;
+	list_kind = kind;
+	list_at = at;
+	count = g_strdup_printf(ngettext("%d item", "%d items", (int)list->len), (int)list->len);
+	intro = g_strdup_printf("%s, %s", _(title[k]), count);
+	say_entry(intro);
+	g_free(intro);
+	g_free(count);
+	return 1;
+}
+
+/* Ctrl+Shift+F7: the list of headings (the lines are ready, the list is
+ * closed: reading_key closes it) */
+static void open_list(void)
+{
+	if (fill_list(NAV_HEADING))
+		list_grab(1);
+}
+
+/* A key while the list is open */
+static void list_key(KeySym sym)
+{
+	int n = (int)list->len;
+
+	switch (sym) {
+	case XK_Escape:
+		close_list();
+		say(_("List closed"));
+		return;
+	case XK_Left:
+	case XK_Right: {
+		int kind = sym == XK_Right ? NAV_LINK : NAV_HEADING;
+
+		if (kind == list_kind)
+			say_entry(NULL);
+		else if (!lines_ready())  /* (the page may have changed: made again) */
+			say(_("Nothing to read"));
+		else
+			fill_list(kind);
+		return;
+	}
+	case XK_Return:
+	case XK_KP_Enter: {
+		AtspiAccessible *at = g_object_ref(ENTRY(list_at)->at);
+		gpointer v;
+
+		close_list();             /* (first: Chromium gets Enter again) */
+		if (lines_ready() && (v = g_hash_table_lookup(item_of, at)))
+			go_item(GPOINTER_TO_INT(v) - 1);
+		else
+			say(_("It is no longer on the page"));
+		g_object_unref(at);
+		return;
+	}
+	case XK_Up:
+		if (list_at == 0) {
+			say(_("Top of list"));
+			return;
+		}
+		list_at--;
+		break;
+	case XK_Down:
+		if (list_at >= n - 1) {
+			say(_("Bottom of list"));
+			return;
+		}
+		list_at++;
+		break;
+	case XK_Home:
+		list_at = 0;
+		break;
+	case XK_End:
+		list_at = n - 1;
+		break;
+	default:
+		return;
+	}
+	say_entry(NULL);
 }
 
 /* One of the reading keys (Ctrl+Shift+..., Ctrl+Alt+Shift+...) while
@@ -1499,6 +1817,14 @@ static void reading_key(KeySym sym, unsigned int state, Time t)
 {
 	int back = (state & Mod1Mask) != 0, old;
 
+	/* (1.9.0) the list's keys (no Ctrl, Shift, Alt) while it is open; a
+	 * reading key closes it */
+	if (!(state & (ControlMask | ShiftMask | Mod1Mask))) {
+		if (list)
+			list_key(sym);
+		return;
+	}
+	close_list();
 	stop_sayall();
 	if (!lines_ready()) {
 		say(_("Nothing to read"));
@@ -1507,19 +1833,31 @@ static void reading_key(KeySym sym, unsigned int state, Time t)
 	old = line_at;
 	switch (sym) {
 	case XK_h:
-		jump(NAV_HEADING, back ? -1 : 1);
+		jump(NAV_HEADING, back ? -1 : 1, 0);
 		return;
 	case XK_l:
-		jump(NAV_LINK, back ? -1 : 1);
+		jump(NAV_LINK, back ? -1 : 1, 0);
 		return;
 	case XK_f:
-		jump(NAV_FIELD, back ? -1 : 1);
+		jump(NAV_FIELD, back ? -1 : 1, 0);
 		return;
 	case XK_s:
-		jump(NAV_LANDMARK, back ? -1 : 1);
+		jump(NAV_LANDMARK, back ? -1 : 1, 0);
 		return;
 	case XK_x:
-		jump(NAV_TABLE, back ? -1 : 1);
+		jump(NAV_TABLE, back ? -1 : 1, 0);
+		return;
+	case XK_k:                        /* (1.9.0) */
+		jump(NAV_LIST, back ? -1 : 1, 0);
+		return;
+	case XK_e:
+		jump(NAV_IMAGE, back ? -1 : 1, 0);
+		return;
+	case XK_1: case XK_2: case XK_3: case XK_4: case XK_5: case XK_6:
+		jump(NAV_HEADING, back ? -1 : 1, (int)(sym - XK_0));
+		return;
+	case XK_F7:
+		open_list();
 		return;
 	case XK_Left:
 	case XK_Right:
@@ -1558,7 +1896,8 @@ static void reading_key(KeySym sym, unsigned int state, Time t)
 /* The reading keys are taken from the programs (a passive grab on the root
  * window) only while Chromium is the active window: terminals have the
  * same keys (my-term). Those that select text in a text field only while
- * the focus is not in one (TEXT 0); (1.8.0) the jump letters always. */
+ * the focus is not in one (TEXT 0); (1.8.0) the jump letters always
+ * (1.9.0: and digits, and Ctrl+Shift+F7). */
 #define CS  (ControlMask | ShiftMask)
 #define CAS (ControlMask | ShiftMask | Mod1Mask)
 static const struct {
@@ -1570,6 +1909,11 @@ static const struct {
 	{ XK_h, CS, 1 }, { XK_h, CAS, 1 }, { XK_l, CS, 1 }, { XK_l, CAS, 1 },
 	{ XK_f, CS, 1 }, { XK_f, CAS, 1 }, { XK_s, CS, 1 }, { XK_s, CAS, 1 },
 	{ XK_x, CS, 1 }, { XK_x, CAS, 1 },
+	{ XK_k, CS, 1 }, { XK_k, CAS, 1 }, { XK_e, CS, 1 }, { XK_e, CAS, 1 },
+	{ XK_1, CS, 1 }, { XK_1, CAS, 1 }, { XK_2, CS, 1 }, { XK_2, CAS, 1 },
+	{ XK_3, CS, 1 }, { XK_3, CAS, 1 }, { XK_4, CS, 1 }, { XK_4, CAS, 1 },
+	{ XK_5, CS, 1 }, { XK_5, CAS, 1 }, { XK_6, CS, 1 }, { XK_6, CAS, 1 },
+	{ XK_F7, CS, 1 },
 	{ XK_Left, CAS, 0 }, { XK_Right, CAS, 0 }, { XK_Up, CAS, 0 }, { XK_Down, CAS, 0 },
 };
 static int grabbed;                  /* 0: none, 1: those for text fields too, 2: all */
@@ -1638,11 +1982,12 @@ static void on_load(AtspiEvent *e, void *d)
 		return;
 	top = doc_of(e->source);
 	if (top == e->source && browser_active &&
-	    (pid_t)atspi_accessible_get_process_id(e->source, NULL) == active_pid &&
+	    is_active_program(atspi_accessible_get_process_id(e->source, NULL)) &&
 	    has_state(e->source, ATSPI_STATE_SHOWING)) {
 		set_object(&last_doc, e->source);
 		set_object(&lines_doc, NULL);       /* (a page loaded again starts at the top too) */
 		set_object(&moved_to, NULL);
+		close_list();                       /* (1.9.0: its entries were the old page's) */
 		say_title(e->source);
 	}
 	if (top)
@@ -1677,6 +2022,7 @@ static void on_focus(AtspiEvent *e, void *d)
 	if (browser_active) {
 		AtspiAccessible *doc = doc_of(e->source);
 
+		close_list();             /* (1.9.0: Tab, a click; Enter closed it first) */
 		if (doc) {
 			set_object(&last_doc, doc);
 			set_object(&moved_to, e->source);
@@ -1809,6 +2155,7 @@ static void active_window_changed(void)
 		XFree(data);
 	browser_active = is_browser(w);
 	focus_editable = 0;
+	close_list();                     /* (1.9.0) */
 	update_grab();
 }
 
@@ -1985,8 +2332,20 @@ static int was_enabled = -1;
  * SIGTERM makes it save its tabs and close, --restore-last-session brings
  * them back, with the same options and folder as before.
  * One in a sandbox (my-sandbox, or Settings' Permissions through my-run)
- * isn't: it would come back without its sandbox. The reader asks you to
- * start that one again. */
+ * wasn't, until 1.8.0: it is in a mount namespace of its own, which the
+ * reader took for "would come back without its sandbox". The reader asked
+ * you to start it again, and even then its pages stayed silent: the
+ * sandbox has a /run of its own, so the starter in it didn't see the
+ * reader's PID file (nor its PID: a PID namespace of its own) and the
+ * accessibility bus' socket ($XDG_RUNTIME_DIR/at-spi) wasn't in it.
+ * 1.9.0: my-run puts the socket into its sandboxes while the reader runs,
+ * and MY_READER_RUNS=1 for the starter, and marks each sandbox in
+ * bubblewrap's command line (--setenv MY_RUN_SANDBOX permissions, or
+ * my-sandbox's options). The reader finds that mark in the parents of a
+ * Chromium in another mount namespace and starts it again the same way:
+ * /usr/bin/chromium (the guard, my-run: your permissions put it back in
+ * its sandbox) or my-sandbox with its options. A sandbox without the mark
+ * (another program's) still isn't: the reader asks you to start it again. */
 
 #ifndef CHROMIUM_EXE                    /* (other paths: for trying it outside my-distro) */
 #define CHROMIUM_EXE   "/usr/lib/chromium/chromium"     /* the program */
@@ -2015,6 +2374,64 @@ static int is_chromium_exe(const char *link)
 #ifndef CHROMIUM_START
 #define CHROMIUM_START "/usr/bin/chromium"              /* what starts it (guard, wrapper) */
 #endif
+#ifndef SANDBOX_START
+#define SANDBOX_START  "/usr/bin/my-sandbox"            /* (1.9.0) "Web browser (sandbox)" */
+#endif
+
+/* (1.9.0) The mark of the my-run sandbox PID is in: the value of
+ * "--setenv MY_RUN_SANDBOX VALUE" in the command line of bubblewrap, one of
+ * its parents ("permissions", or my-sandbox's "yes", "no-net", "home",
+ * "no-net,home"); NULL: none (not my-run's). Bubblewrap doesn't change its
+ * command line; the processes of a sandbox are its children, bubblewrap's
+ * own init in its PID namespace and the bubblewrap my-run started. */
+static char *sandbox_mark(pid_t pid)
+{
+	char *mark = NULL;
+
+	for (int depth = 0; depth < 8 && pid > 1 && !mark; depth++) {
+		char path[64], *data = NULL, *p;
+		gsize len = 0;
+		pid_t parent = 0;
+
+		snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+		if (!g_file_get_contents(path, &data, NULL, NULL))
+			break;
+		if ((p = strrchr(data, ')')) && sscanf(p + 1, " %*c %d", &parent) != 1)
+			parent = 0;
+		g_free(data);
+		data = NULL;
+		pid = parent;
+		if (pid <= 1)
+			break;
+		snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+		if (!g_file_get_contents(path, &data, &len, NULL) || !len) {
+			g_free(data);
+			continue;
+		}
+		p = strrchr(data, '/');
+		if (!strcmp(p ? p + 1 : data, "bwrap")) {
+			/* (the words: NUL after each) */
+			for (gsize i = 0; i < len; i += strlen(data + i) + 1) {
+				const char *w = data + i, *k, *v;
+				gsize kn, vn;
+
+				if (strcmp(w, "--setenv"))
+					continue;
+				k = w + strlen(w) + 1;
+				kn = (gsize)(k - data) < len ? strlen(k) : 0;
+				if (!kn || strcmp(k, "MY_RUN_SANDBOX"))
+					continue;
+				v = k + kn + 1;
+				vn = (gsize)(v - data) < len ? strlen(v) : 0;
+				if (vn)
+					mark = g_strdup(v);
+				break;
+			}
+		}
+		g_free(data);
+	}
+	return mark;
+}
 
 struct restart {
 	pid_t pid;
@@ -2090,7 +2507,7 @@ static gboolean restart_step(gpointer data)
 		}
 		if (!r->cwd || chdir(r->cwd) != 0)
 			(void)chdir("/");
-		execve(CHROMIUM_START, r->argv, r->envp);
+		execve(r->argv[0], r->argv, r->envp);   /* (1.9.0: or my-sandbox) */
 		_exit(127);
 	}
 	g_strfreev(r->argv);
@@ -2123,6 +2540,7 @@ static gboolean restart_browsers(gpointer d)
 		struct stat st;
 		struct restart *r;
 		GPtrArray *argv;
+		char *mark = NULL;
 		int skip = 0;
 
 		if (pid <= 0)
@@ -2149,13 +2567,31 @@ static gboolean restart_browsers(gpointer d)
 		}
 		snprintf(path, sizeof path, "/proc/%d/ns/mnt", (int)pid);
 		if ((n = readlink(path, link, sizeof link - 1)) <= 0 || (link[n] = '\0', strcmp(link, mine))) {
-			sandboxed = 1;            /* (another mount namespace: a sandbox) */
-			g_strfreev(args);
-			continue;
+			/* (another mount namespace: a sandbox; 1.9.0: my-run's
+			 * comes back the same way, another isn't restarted) */
+			if (!(mark = sandbox_mark(pid)) ||
+			    (strcmp(mark, "permissions") && access(SANDBOX_START, X_OK) != 0)) {
+				sandboxed = 1;
+				g_free(mark);
+				g_strfreev(args);
+				continue;
+			}
 		}
 		/* the same options again (the wrapper adds its own), without the
-		 * pages it was started with: its tabs come back instead */
+		 * pages it was started with: its tabs come back instead. (1.9.0)
+		 * One that my-sandbox started: through my-sandbox, with its
+		 * options ("no-net", "home"; "yes": none) */
 		argv = g_ptr_array_new();
+		if (mark && strcmp(mark, "permissions")) {
+			char **o = g_strsplit(mark, ",", -1);
+
+			g_ptr_array_add(argv, g_strdup(SANDBOX_START));
+			for (int i = 0; o[i]; i++)
+				if (!strcmp(o[i], "no-net") || !strcmp(o[i], "home"))
+					g_ptr_array_add(argv, g_strconcat("--", o[i], NULL));
+			g_strfreev(o);
+		}
+		g_free(mark);
 		g_ptr_array_add(argv, g_strdup(CHROMIUM_START));
 		for (int i = 1; args[i]; i++)
 			if (args[i][0] == '-' && strcmp(args[i], "--password-store=basic") &&

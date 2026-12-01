@@ -772,7 +772,12 @@ in their place:
 | Ctrl+Shift+F | the next form field: text field, button, check box, list, slider (it gets the focus) |
 | Ctrl+Shift+S | the next landmark ("section": navigation, main, banner, a named region...) and its first line |
 | Ctrl+Shift+X | the next table: its size and caption, and its first cell |
+| Ctrl+Shift+K | (1.9.0) the next list: its size and its first line ("List, 3 items. Apples") |
+| Ctrl+Shift+E | (1.9.0) the next image: its name (the alt text) and "image" |
+| Ctrl+Shift+1 ... 6 | (1.9.0) the next heading of that level |
 | Ctrl+Alt+Shift+H / L / F / S / X | the previous heading / link / form field / landmark / table |
+| Ctrl+Alt+Shift+K / E / 1 ... 6 | (1.9.0) the previous list / image / heading of that level |
+| Ctrl+Shift+F7 | (1.9.0) the list of the page's headings or links (see below) |
 | Ctrl+Alt+Shift+Left / Right / Up / Down | in a table, the cell left / right / above / below; with the column's header when the column changes, the row's header when the row changes |
 
 Tab or a click moves the reading line there; a new page starts at its top
@@ -786,13 +791,53 @@ back; none of them is one of Chromium's (it has Ctrl+Shift+T, N, W, Q, B, I,
 J, O, M, A, R, C, D, G, P, V, Z, Delete, Tab) or Openbox's
 (Ctrl+Alt+arrows, Shift+Alt+arrows). The letters also work while a text
 field has the focus (a field you jumped to does), the arrows and the
-reading keys only outside one.
+reading keys only outside one. (1.9.0) The letters for lists and images:
+G and I are Chromium's, L is the links', Ctrl+Shift+U is the Unicode input
+of text fields (GTK, IBus) and Y is where Z is on a German keyboard, so
+lists are K and images E. Chromium has no Ctrl+Shift+digit (its tabs are
+Ctrl+1...9); with a German keyboard Ctrl+Shift+1 is still the 1 key.
+Ctrl+Shift+F7 is like NVDA's elements list (NVDA+F7); Chromium has only F7
+(caret browsing), and Ctrl+Alt+F7 switches to a text console, so the list
+has no Alt key.
+
+(1.9.0) Ctrl+Shift+F7 opens a list of the page's headings, each with its
+level; Left and Right switch to the list of its links and back. The reader
+speaks it (my-reader is no GTK program, and a window would take the
+keyboard from the page); it starts at the last heading or link at or before
+the reading line:
+
+| Keys (while the list is open) | Does |
+|---|---|
+| Up / Down | the entry above / below ("Prices, heading, level 2, 3 of 7"); "Top of list", "Bottom of list" at the ends |
+| Home / End | the first / last entry |
+| Left / Right | the list of headings / links |
+| Enter | goes there like a jump: the reading line moves there, a link gets the keyboard focus, so the next Enter follows it |
+| Escape | closes the list ("List closed") |
+
+The other keys stay Chromium's. Moving the focus in the page (Tab, a
+click), another window, a page that loads or a reading key close it too.
+
 Chromium tells AT-SPI what is on its pages only when it was started so
 (`--force-renderer-accessibility`, which the `chromium` starter adds while
 the reader runs). So when you switch the reader on while Chromium is open,
 the reader restarts it, and its tabs come back (`--restore-last-session`).
-A Chromium in a sandbox (Web browser (sandbox), or one with permissions)
-isn't restarted; the reader asks you to close it and open it again. While
+(1.9.0) A Chromium in a sandbox (Web browser (sandbox), or one with
+[permissions](#permissions)) too: it comes back in the same sandbox, with
+the same permissions. Until 1.8.0 it wasn't restarted, and even opened
+again by hand its pages stayed silent: the starter in the sandbox couldn't
+see the reader (the sandbox has its own `/run` and PIDs), nor reach the
+accessibility bus (its socket is in `$XDG_RUNTIME_DIR/at-spi`). While the
+reader runs, `my-run` now puts that socket into its sandboxes and tells the
+starter (`MY_READER_RUNS=1`), and marks each sandbox in bubblewrap's
+command line (`--setenv MY_RUN_SANDBOX permissions`, or my-sandbox's
+options); the reader looks for the mark in the sandboxed Chromium's parent
+processes and starts it again through `/usr/bin/chromium` (the guard and
+`my-run`, so your permissions put it back in its sandbox) or through
+`my-sandbox` with the same options. The page's window names its PID inside
+the sandbox (`_NET_WM_PID`); the reader matches it with `NSpid` in
+`/proc/PID/status`. Only a sandbox without the mark (one that isn't
+my-run's) still isn't restarted; the reader asks you to close it and open
+it again. While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
 read a whole window or move a review cursor. Tab and the arrow keys move
@@ -834,7 +879,10 @@ without the sound devices and with only PipeWire's play-only socket
 (microphone, see below), and with the home folder read-only, only
 `~/Downloads`, or nothing (its own settings then live in
 `~/.local/share/my-sandbox/PROGRAM`). Programs without a line start
-normally.
+normally. (1.9.0) While the [screen reader](#screen-reader) runs, a
+sandbox started then also has the accessibility bus' socket, so the reader
+can read the program; like the screen (X11), which every sandbox has, it
+lets the program see and work other programs' windows.
 
 Other ways to start a program (1.3.0): `my-run --sync` (run by Settings
 after each change and at every login) puts a starter for each program of
@@ -1437,12 +1485,15 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - The screen reader is small (see [Screen reader](#screen-reader)): in
   Chromium it reads a page line by line (paragraphs, headings, list items)
   and (1.8.0) jumps by heading, link, form field, landmark and table and
-  moves through a table's cells, but it has no jumps by list, image or
-  heading level, no list of a page's headings or links and no "focus
-  mode" of its own (in a text field Chromium has the reading keys); a
-  Chromium that was open when the reader was switched on is restarted (form
-  text that wasn't sent is lost), one in a sandbox has to be reopened by
-  hand. In full-screen terminal programs it says what a key changed, which
+  moves through a table's cells, (1.9.0) by list, image and heading level,
+  and speaks a list of the page's headings or links (spoken only, not
+  shown on the screen), but it has no "focus mode" of its own (in a text
+  field Chromium has the reading keys); a Chromium that was open when the
+  reader was switched on is restarted (form text that wasn't sent is lost),
+  (1.9.0) one in a sandbox too, back in its sandbox. Other programs in a
+  sandbox are read only if they were started while the reader runs (only
+  then does their sandbox have the accessibility bus). In full-screen
+  terminal programs it says what a key changed, which
   fits editors, lists and menus better than busy screens; the login and
   lock screens only say their fields and messages.
 - App permissions apply to the Start menu's programs however they are

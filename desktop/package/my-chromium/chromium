@@ -14,10 +14,13 @@
 #   this script, /usr/lib/chromium/chromium starts one. Where Chromium
 #   writes down how to start it (CHROME_WRAPPER: shortcuts to web pages) it
 #   names this file, not chromium.bin, which nobody may start.
+# - (1.9.0) in a sandbox (your permissions, my-sandbox) this runs inside it,
+#   which has a /run and PIDs of its own: my-run says that the reader runs
+#   (MY_READER_RUNS=1) and puts the accessibility bus' socket in
 # my-guard-also: /usr/lib/chromium/chromium.bin /usr/lib/chromium-update/current/chromium.bin /usr/lib/chromium-update/*/chromium.bin
 set -- --password-store=basic --no-default-browser-check "$@"
 p=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
-if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+if [ "$MY_READER_RUNS" = 1 ] || { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }; then
 	set -- --force-renderer-accessibility "$@"
 	export ACCESSIBILITY_ENABLED=1
 fi
