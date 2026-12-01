@@ -393,6 +393,66 @@ static void on_server(GtkListBox *l, GtkListBoxRow *r, gpointer d)
 	list_shares(a);
 }
 
+/* 1.9.0: after the quick first pass, find-servers --background walks the rest
+ * of a big network (/16 to /22) slowly and prints each server it finds, one
+ * line NAME<tab>ADDRESS as it comes; they are added to the list. It stops
+ * with this window (and by itself when its starter is gone). */
+static GSubprocess *bg_proc;
+
+static gboolean has_address(const char *address)
+{
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(servers)), *i;
+	gboolean found = FALSE;
+
+	for (i = rows; i && !found; i = i->next) {
+		const char *a = g_object_get_data(G_OBJECT(i->data), "address");
+
+		found = a && !strcmp(a, address);
+	}
+	g_list_free(rows);
+	return found;
+}
+
+static void on_bg_line(GObject *src, GAsyncResult *res, gpointer d)
+{
+	GDataInputStream *in = G_DATA_INPUT_STREAM(src);
+	char *line = g_data_input_stream_read_line_finish_utf8(in, res, NULL, NULL);
+
+	(void)d;
+	if (!line) {                       /* the walk is over (or find-servers is gone) */
+		g_object_unref(in);
+		return;
+	}
+	char **f = g_strsplit(line, "\t", 2);
+
+	if (f[0] && f[1] && f[0][0] && f[1][0] && !has_address(f[1])) {
+		char *text = strcmp(f[0], f[1]) ? g_strdup_printf("%s (%s)", f[0], f[1]) : g_strdup(f[1]);
+
+		add_row(servers, text, "address", f[1]);
+		g_free(text);
+		gtk_widget_set_visible(servers_note, FALSE);
+	}
+	g_strfreev(f);
+	g_free(line);
+	g_data_input_stream_read_line_async(in, G_PRIORITY_DEFAULT, NULL, on_bg_line, NULL);
+}
+
+static void start_background(void)
+{
+	GInputStream *pipe;
+	GDataInputStream *in;
+
+	if (bg_proc)
+		return;
+	bg_proc = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+	                           NULL, "/usr/lib/my-distro/find-servers", "--background", NULL);
+	if (!bg_proc)
+		return;
+	pipe = g_subprocess_get_stdout_pipe(bg_proc);
+	in = g_data_input_stream_new(pipe);
+	g_data_input_stream_read_line_async(in, G_PRIORITY_DEFAULT, NULL, on_bg_line, NULL);
+}
+
 static void on_found(GObject *src, GAsyncResult *res, gpointer d)
 {
 	char *out = NULL, **lines;
@@ -418,6 +478,7 @@ static void on_found(GObject *src, GAsyncResult *res, gpointer d)
 	gtk_label_set_text(GTK_LABEL(servers_note), n ? "" :
 		_("No servers found. Type the address of the share below."));
 	gtk_widget_set_visible(servers_note, n == 0);
+	start_background();
 }
 
 static void find_servers(void)
@@ -573,5 +634,7 @@ int main(int argc, char **argv)
 		g_free(start_server);
 	}
 	gtk_main();
+	if (bg_proc)
+		g_subprocess_force_exit(bg_proc);
 	return 0;
 }

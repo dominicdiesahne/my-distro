@@ -275,7 +275,14 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   1.5.0: old servers that only speak NetBIOS; 1.8.0: on a network bigger
   than /22 up to 1024 addresses are asked, the servers found before first
   (`~/.cache/my-distro/servers`), then the computers in the ARP table, then
-  the addresses nearest to this computer's own,
+  the addresses nearest to this computer's own; 1.9.0: while the window is
+  open the rest of a network from /16 up to /22 is searched on in the
+  background, slowly (50 addresses a second, so 65534 addresses of a /16
+  take about 22 minutes, at low priority, one search at a time), and every
+  server found is added to the list and remembered for the next time; the
+  place reached is kept in `~/.cache/my-distro/scan-progress`, so the next
+  start goes on there, and a finished network is searched again after 7
+  days; a network bigger than /16 is not searched in the background,
   `/usr/lib/my-distro/find-servers`); a click puts one into the address and
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
@@ -1321,7 +1328,7 @@ takes several minutes) and checks it over the serial line, with
 screenshots of the desktop:
 
 ```bash
-python3 tests/t_findservers.py              # find-servers address choice (host only, no VM)
+python3 tests/t_findservers.py              # find-servers address choice and background walk (host only, no VM)
 python3 tests/t_live.py /tmp/shots          # the live system: 0.9.6 and 0.9.7 features
 python3 tests/t_install.py plain            # install, boot (BIOS and UEFI), hibernate, resume
 python3 tests/t_install.py crypt            # the same, encrypted
@@ -1417,8 +1424,14 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   only over SMB 2/3 (not servers with only SMB 1). Its server list asks each address on
   networks up to /22 (1024 addresses); on bigger ones it asks only about
   1024 (servers found before, the ARP table, the addresses nearest to this
-  computer's own), so a NetBIOS-only server farther away is found only if
-  it answers the broadcast or was seen before.
+  computer's own), so a NetBIOS-only server farther away is found at first
+  only if it answers the broadcast or was seen before. (1.9.0) A network
+  from /16 up to /22 is then searched on in the background while Network
+  share is open (about 22 minutes for a /16, and only as long as the window
+  stays open, the place reached is kept), so such a server turns up later
+  and is remembered; on a network bigger than /16 (more than 65536
+  addresses) it is still found only if it answers the broadcast or was seen
+  before.
 
 ## License
 
