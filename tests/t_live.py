@@ -516,9 +516,10 @@ check('permissions: without a line it runs normally',
 check('permissions: the file is root\'s, 0644', 'ls -l ' + PERMS + ' | awk \'{ print $1, $3, $4 }\'',
       '-rw-r--r-- root root')
 check('... the user can\'t write, replace or remove it',
-      'D=$(su dominic -c "echo ls > ' + PERMS + '; mv ' + PERMS + ' /tmp/p; rm -f ' + PERMS + '; '
-      'cp /dev/null ' + PERMS + '" 2>&1 | grep -c denied); echo DENIED=$D KEPT=$(grep -c "^ls camera=no" ' + PERMS + ')',
-      'DENIED=4 KEPT=1')
+      'N=$(su dominic -c "echo ls > ' + PERMS + ' || echo NO; mv ' + PERMS + ' /tmp/p || echo NO; '
+      'rm -f ' + PERMS + ' || echo NO; cp /dev/null ' + PERMS + ' || echo NO" 2>&1 | grep -c "^NO$"); '
+      'echo REFUSED=$N KEPT=$(grep -c "^ls camera=no" ' + PERMS + ')',
+      'REFUSED=4 KEPT=1')
 check('... nor does the old file in ~/.config count: my-run doesn\'t read it',
       as_user('mkdir -p ~/.config/my-distro; echo "ls camera=yes microphone=yes home=full" '
               '> ~/.config/my-distro/permissions; echo SEEN=$(my-run ls ~ | grep -c secret.txt); '
