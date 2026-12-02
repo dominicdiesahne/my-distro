@@ -3081,7 +3081,8 @@ static int program_windows(pid_t pid, const char *name, int *dirty)
  * and would come back without its sandbox) */
 static int has_permissions(const char *program)
 {
-	char *path = g_build_filename(g_get_home_dir(), ".config", "my-distro", "permissions", NULL);
+	/* (1.10.0: root's file, as my-run reads it) */
+	char *path = g_build_filename("/var/lib/my-distro/permissions", g_get_user_name(), NULL);
 	char *data = NULL, **lines;
 	int r = 0;
 

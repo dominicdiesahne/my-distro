@@ -77,7 +77,7 @@ vm.send('root\n'); vm.expect('Password: ', 60); vm.send('root\n')
 vm.expect(r'# ', 120)
 vm.send('stty cols 200; export PS1="# "\n'); vm.expect(r'# ', 30)
 
-check('version 1.9.0', 'cat /etc/my-distro/version', '1.9.0')
+check('version 1.10.0', 'cat /etc/my-distro/version', '1.10.0')
 for _ in range(120):
     if 'my-setup' in vm.run('ps | grep -v grep | grep my-setup || true', 30): break
     time.sleep(10)
@@ -585,6 +585,7 @@ check('... the user can\'t copy it through /proc/PID/exe', MPV_EXE, 'Permission 
 # function arguments in its backtrace (if gdb made one: it needs 1 GB free
 # in /var/crash, which the live system may not have); no core file is left,
 # the program stays unreadable.
+FRAMES_BEFORE = [0]
 def guarded_crash(where, replaced=False):
     out = vm.run(MPV_P + 'echo CRASH-P=$p; n0=$(cat /var/crash/crashes.log 2>/dev/null | grep -c "  mpv crashed  "); '
                  '[ -n "$p" ] && kill -SEGV $p; i=0; '
@@ -601,7 +602,7 @@ def guarded_crash(where, replaced=False):
                     'program: /usr/bin/.my-guard/mpv' in body and 'user:    dominic' in body, body.strip()[-600:]))
     print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + '\n    ' + body.strip()[-600:], flush=True)
     if replaced:
-        # 1.9.1: an update replaced its file while it ran: the report says so and
+        # 1.10.0: an update replaced its file while it ran: the report says so and
         # still has a backtrace (gdb reads the old file through /proc/PID/exe)
         results.append(('... and it says an update replaced the program file ("replaced:")',
                         re.search(r'^replaced: ', body, re.M) is not None and not re.search(r'^closed: ', body, re.M),
@@ -609,8 +610,13 @@ def guarded_crash(where, replaced=False):
         print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
     bt = re.findall(r'^#\d+ .*$', body, re.M)
     if replaced:
-        results.append(('... and has a backtrace from the old, replaced file (%d frames; gdb needs 1 GB free in /var/crash)' % len(bt),
-                        len(bt) > 0, body.strip()[-400:]))
+        # (gdb runs only with 1 GB free in /var/crash, which the live VM may not
+        # have: a backtrace is needed when the crash before this one had one)
+        results.append(('... and has a backtrace from the old, replaced file when the one before had one (%d frames, before %d)'
+                        % (len(bt), FRAMES_BEFORE[0]),
+                        len(bt) > 0 or FRAMES_BEFORE[0] == 0, body.strip()[-400:]))
+    else:
+        FRAMES_BEFORE[0] = len(bt)
         print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
     args = [l for l in bt if re.search(r'\(\w+=', l)]
     results.append(('... its backtrace (%d frames) shows no function arguments' % len(bt), not args,
@@ -634,7 +640,7 @@ guarded_crash('without a sandbox')
 check('... the log stays readable for everyone (0644)',
       'ls -l /var/crash/crashes.log | cut -c 1-10', '-rw-r--r--')
 check('... no core file in /var/crash', 'ls /var/crash | grep -c "^core" || true', '0')
-# 1.9.1: an update replaces the program while it runs (copy, then rename over
+# 1.10.0: an update replaces the program while it runs (copy, then rename over
 # it, as my-update does): the report still has a backtrace and says "replaced"
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 vm.run('cp -p /usr/bin/.my-guard/mpv /usr/bin/.my-guard/mpv.new && mv /usr/bin/.my-guard/mpv.new /usr/bin/.my-guard/mpv', 60)
@@ -1232,9 +1238,8 @@ vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop')
 check('my-guard lists the guarded programs that talk to the accessibility bus',
       '[ -f /var/lib/my-guard/accessible ] && echo LIST-OK; cat /var/lib/my-guard/accessible', 'LIST-OK')
 check('... xcalc isn\'t one', 'echo N=$(grep -c xcalc /var/lib/my-guard/accessible)', 'N=0')
-vm.run(as_user('mkdir -p ~/.config/my-distro; echo "my-logs camera=no microphone=yes home=read" '
-               '>> ~/.config/my-distro/permissions; echo "xcalc camera=no microphone=yes home=read" '
-               '>> ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user(perms_add('my-logs camera=no microphone=yes home=read') + '; ' +
+               perms_add('xcalc camera=no microphone=yes home=read') + '; my-run --sync'), 30)
 vm.run(as_user('(my-run /usr/bin/my-logs >/dev/null 2>&1 &); (/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
 time.sleep(30)
 LOGS = (procs('MY_RUN_SANDBOX permissions') +
@@ -1263,8 +1268,7 @@ check('... and isn\'t named', 'echo N=$(grep -c xcalc /tmp/reader.log)', 'N=0')
 m = mark(); vm.keys('tab'); time.sleep(5)
 check('the reader reads the restarted program: Tab reads its button', said_since(m), 'Refresh')
 vm.run(kill_f('/usr/bin/my-logs') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2; ' +
-       as_user('my-reader --stop; sed -i /^my-logs/d ~/.config/my-distro/permissions; '
-               'sed -i /^xcalc/d ~/.config/my-distro/permissions; my-run --sync') + '; rm -f /tmp/xcalc.pid /tmp/xcalc.pid2', 60)
+       as_user('my-reader --stop; ' + perms_del('my-logs') + '; ' + perms_del('xcalc') + '; my-run --sync') + '; rm -f /tmp/xcalc.pid /tmp/xcalc.pid2', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

@@ -2246,3 +2246,39 @@ msgid "%d item"
 msgid_plural "%d items"
 msgstr[0] "%d öğe"
 msgstr[1] "%d öğe"
+
+msgid "Giving a program a permission back needs your password."
+msgstr "Bir programa izni geri vermek parolanızı gerektirir."
+
+msgid "Taking a permission away needs no password. Giving one back asks for yours, so a program can't give itself back what you took from it."
+msgstr "Bir izni almak parola gerektirmez. Geri vermek sizinkini sorar; böylece bir program ondan aldığınızı kendine geri veremez."
+
+msgid "The permissions could not be saved."
+msgstr "İzinler kaydedilemedi."
+
+msgid "Wrong password: nothing was changed."
+msgstr "Yanlış parola: hiçbir şey değiştirilmedi."
+
+#, c-format
+msgid "\"%s\" is not on the share. Its top folder is open instead."
+msgstr "\"%s\" paylaşımda değil. Bunun yerine en üst klasörü açıldı."
+
+msgid "Folder not found"
+msgstr "Klasör bulunamadı"
+
+msgid "Focus mode"
+msgstr "Odak modu"
+
+msgid "Browse mode"
+msgstr "Gezinme modu"
+
+#, c-format
+msgid "Restarting %s for the screen reader"
+msgstr "%s ekran okuyucu için yeniden başlatılıyor"
+
+#, c-format
+msgid "%s may have unsaved work: save it, close it and open it again, so that the screen reader can read it"
+msgstr "%s kaydedilmemiş çalışma içerebilir: kaydedin, kapatın ve yeniden açın; böylece ekran okuyucu onu okuyabilir"
+
+msgid "Go there"
+msgstr "Oraya git"

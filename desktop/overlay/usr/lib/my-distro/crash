@@ -28,7 +28,7 @@
 #   - any other such process (set-user-ID and the like run with rights their
 #     user doesn't have): program, signal, user and command line only, no
 #     backtrace; its core dump isn't even written to the disk.
-# 1.9.1: a program an update replaced while it ran (its file in /proc/PID/exe
+# 1.10.0: a program an update replaced while it ran (its file in /proc/PID/exe
 # is "... (deleted)") gets its backtrace too: gdb reads the old file through
 # /proc/PID/exe (the kernel keeps it while the process exists, which is until
 # this script has read the core dump), nothing is copied. The guard checks

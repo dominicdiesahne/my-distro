@@ -2246,3 +2246,39 @@ msgid "%d item"
 msgid_plural "%d items"
 msgstr[0] "%d élément"
 msgstr[1] "%d éléments"
+
+msgid "Giving a program a permission back needs your password."
+msgstr "Rendre une autorisation à un programme demande votre mot de passe."
+
+msgid "Taking a permission away needs no password. Giving one back asks for yours, so a program can't give itself back what you took from it."
+msgstr "Retirer une autorisation ne demande pas de mot de passe. En rendre une demande le vôtre, pour qu'un programme ne puisse pas se rendre ce que vous lui avez retiré."
+
+msgid "The permissions could not be saved."
+msgstr "Les autorisations n'ont pas pu être enregistrées."
+
+msgid "Wrong password: nothing was changed."
+msgstr "Mot de passe incorrect : rien n'a été modifié."
+
+#, c-format
+msgid "\"%s\" is not on the share. Its top folder is open instead."
+msgstr "« %s » n'est pas sur le partage. Son dossier principal est ouvert à la place."
+
+msgid "Folder not found"
+msgstr "Dossier introuvable"
+
+msgid "Focus mode"
+msgstr "Mode formulaire"
+
+msgid "Browse mode"
+msgstr "Mode navigation"
+
+#, c-format
+msgid "Restarting %s for the screen reader"
+msgstr "Redémarrage de %s pour le lecteur d'écran"
+
+#, c-format
+msgid "%s may have unsaved work: save it, close it and open it again, so that the screen reader can read it"
+msgstr "%s a peut-être du travail non enregistré : enregistrez-le, fermez-le et rouvrez-le pour que le lecteur d'écran puisse le lire"
+
+msgid "Go there"
+msgstr "Y aller"

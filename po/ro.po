@@ -2251,3 +2251,39 @@ msgid_plural "%d items"
 msgstr[0] "%d element"
 msgstr[1] "%d elemente"
 msgstr[2] "%d de elemente"
+
+msgid "Giving a program a permission back needs your password."
+msgstr "Redarea unei permisiuni unui program cere parola dumneavoastră."
+
+msgid "Taking a permission away needs no password. Giving one back asks for yours, so a program can't give itself back what you took from it."
+msgstr "Retragerea unei permisiuni nu cere parolă. Redarea ei o cere pe a dumneavoastră, ca un program să nu-și poată reda singur ce i-ați luat."
+
+msgid "The permissions could not be saved."
+msgstr "Permisiunile nu au putut fi salvate."
+
+msgid "Wrong password: nothing was changed."
+msgstr "Parolă greșită: nu s-a schimbat nimic."
+
+#, c-format
+msgid "\"%s\" is not on the share. Its top folder is open instead."
+msgstr "„%s” nu se află pe partajare. În schimb este deschis dosarul ei principal."
+
+msgid "Folder not found"
+msgstr "Dosarul nu a fost găsit"
+
+msgid "Focus mode"
+msgstr "Mod focalizare"
+
+msgid "Browse mode"
+msgstr "Mod navigare"
+
+#, c-format
+msgid "Restarting %s for the screen reader"
+msgstr "Se repornește %s pentru cititorul de ecran"
+
+#, c-format
+msgid "%s may have unsaved work: save it, close it and open it again, so that the screen reader can read it"
+msgstr "%s poate avea lucru nesalvat: salvați-l, închideți-l și deschideți-l din nou, ca cititorul de ecran să-l poată citi"
+
+msgid "Go there"
+msgstr "Mergi acolo"
