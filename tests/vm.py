@@ -28,6 +28,8 @@ class VM:
             except OSError: pass
         if '-display' not in args and '-nographic' not in args:
             args = args + ['-display', 'none']     # no window (screendump still works)
+        args = args + ['-S']    # start paused: runs (cont) once the serial line is connected,
+                                # so nothing the guest prints first is lost
         cmd = ['qemu-system-x86_64'] + args + [
             '-monitor', 'unix:%s/mon,server,nowait' % self.dir,
             '-serial', 'unix:%s/ser,server,nowait' % self.dir]
@@ -43,6 +45,7 @@ class VM:
         self.buf = ''
         self.log = open(log or self.dir + '/serial.log', 'a')
         self._mon_read()
+        self.monitor('cont')
 
     def _mon_read(self, t=0.3):
         self.mon.settimeout(t); out = b''
