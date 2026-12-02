@@ -2395,3 +2395,22 @@ msgid "%d item"
 msgid_plural "%d items"
 msgstr[0] ""
 msgstr[1] ""
+
+msgid "Focus mode"
+msgstr ""
+
+msgid "Browse mode"
+msgstr ""
+
+#, c-format
+msgid "Restarting %s for the screen reader"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s may have unsaved work: save it, close it and open it again, so that the "
+"screen reader can read it"
+msgstr ""
+
+msgid "Go there"
+msgstr ""

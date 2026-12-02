@@ -243,6 +243,22 @@ done
 mkdir -p "${LIST%/*}" &&
 	for p in $want; do d=${p%/*}; echo "${d#"$R"}"; done | sort -u > "$LIST"
 
+# 1.10.0: the guarded programs that talk to the accessibility bus (GTK 3 or
+# 4, at-spi among the libraries they name), for the screen reader: one of
+# them in a sandbox made before the reader ran is started again (my-reader.c,
+# talks_at_spi). The reader can't look into a guarded program, nor into its
+# running process (the kernel makes it "not dumpable"), so it reads this.
+ACCESSIBLE=$R/var/lib/my-guard/accessible
+if [ -d "${ACCESSIBLE%/*}" ]; then
+	for g in $want; do
+		s=${g%/*}/$PRIV/${g##*/}
+		[ -L "$s" ] && s=$R$(readlink "$s")      # (a link: its full target, see put)
+		[ -f "$s" ] && grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so "$s" &&
+			echo "${g#"$R"}"
+	done > "$ACCESSIBLE.new"
+	chmod 644 "$ACCESSIBLE.new" && mv -f "$ACCESSIBLE.new" "$ACCESSIBLE"
+fi
+
 # Closed programs that no guarded script names any more: back to their place
 for f in $(sed "s#^#$R#" "$CLOSED_LIST" 2>/dev/null); do
 	case " $closed " in *" $f "*) continue ;; esac

@@ -995,6 +995,10 @@ nav('ctrl-shift-5', '"No next heading at level 5"', 'No next heading at level 5'
 m = nav('ctrl-shift-f7', 'Ctrl+Shift+F7: the list of headings, with its size', 'List of headings, 5 items')
 check('... it starts at the heading of the reading line, with its level and place',
       said_since(m), 'Tiny heading four, heading, level 4, 5 of 5')
+# 1.10.0: and shows it in a window (my-reader-list), closed with the list
+check('... and shows it in a window too (my-reader-list runs)',
+      'echo N=$(ps | grep -v grep | grep -c my-reader-list)', 'N=1')
+vm.shot(SHOTS + '/11e2-reader-list-window.png')
 nav('up', 'in the list, Up: the heading before', 'Second level two, heading, level 2, 4 of 5')
 nav('home', '... Home: the first', 'Top heading, heading, level 1, 1 of 5')
 nav('up', '... "Top of list" above the first', 'Top of list')
@@ -1005,6 +1009,7 @@ check('... at the last link before the reading line', said_since(m), 'Bravo link
 nav('down', '... "Bottom of list" below the last', 'Bottom of list')
 nav('left', '... Left: the headings again', 'List of headings, 5 items')
 nav('esc', 'Escape closes the list', 'List closed')
+check('... and its window (1.10.0)', 'echo N=$(ps | grep -v grep | grep -c my-reader-list)', 'N=0')
 m = mark(); vm.keys('down'); time.sleep(5)
 check('... the arrows are Chromium\'s again (the list says nothing)',
       'echo N=$(' + said_since(m) + ' | grep -c " of 5")', 'N=0')
@@ -1016,6 +1021,54 @@ nav('ctrl-shift-end', '... the reading line went there', 'Alpha link')
 vm.keys('ret'); time.sleep(6)
 check('... the link has the focus: the next Enter (Chromium\'s again) follows it',
       'wget -qO- http://127.0.0.1:9222/json/list', 'more.html#m1')
+# 1.10.0: the list's window follows Up/Down (MY_READER_LIST_LOG: what it
+# shows) and never takes the keyboard: Chromium keeps it (Tab, Chromium's,
+# goes on from the link that has the focus)
+vm.run('rm -f /tmp/reader.log /tmp/list.log', 30)
+vm.run(as_user('my-reader --stop; MY_READER_LOG=/tmp/reader.log MY_READER_LIST_LOG=/tmp/list.log my-reader --toggle'), 60)
+time.sleep(10)
+nav('ctrl-shift-f7', '1.10.0: the list again (a new reader)', 'List of headings')
+time.sleep(3)
+check('the window shows the list of headings, at the reader\'s entry', 'cat /tmp/list.log',
+      'show: List of headings, 5 rows, row ')
+nav('home', '... Home', 'Top heading, heading, level 1, 1 of 5')
+check('... the window follows', 'tail -1 /tmp/list.log', 'select: List of headings, 5 rows, row 1: Top heading')
+nav('down', '... Down', 'Fruits heading')
+check('... the window follows Down', 'tail -1 /tmp/list.log', 'row 2: Fruits heading, heading, level 2')
+nav('right', '... Right: the links', 'List of links, 2 items')
+check('... the window shows the links', 'tail -1 /tmp/list.log', 'show: List of links, 2 rows')
+vm.shot(SHOTS + '/11e3-reader-list-links.png')
+nav('esc', '... Escape', 'List closed')
+check('... the window is gone', 'echo N=$(ps | grep -v grep | grep -c my-reader-list)', 'N=0')
+nav('tab', 'Chromium kept the keyboard while the window was open: Tab goes to the next link', 'Bravo link')
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; rm -rf /tmp/chr-profile', 60)
+# 1.10.0: browse mode and focus mode (Ctrl+Shift+Space), on the navigation
+# page: focus mode comes by itself in a text field (Tab), not in one jumped
+# to; browse mode comes back when the focus leaves it; the key switches
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/nav.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+check('the navigation page is open again', 'wget -qO- http://127.0.0.1:9222/json/list', 'Navigation page')
+m = nav('ctrl-shift-f', 'Ctrl+Shift+F to the text field', 'Name')
+check('... stays in browse mode (it was jumped to)', 'echo N=$(' + said_since(m) + ' | grep -c "Focus mode")', 'N=0')
+nav('ctrl-shift-f', '... so Ctrl+Shift+F goes on from there', 'Agree box')
+m = nav('shift-tab', 'Shift+Tab into the text field: "Focus mode" by itself', 'Focus mode')
+check('... and the field', said_since(m), 'Name')
+m = mark(); vm.type('ab'); time.sleep(5)
+check('in focus mode typed letters are said', 'echo N=$(' + said_since(m) + ' | grep -c -x b)', 'N=1')
+m = mark(); vm.keys('ctrl-shift-h'); time.sleep(5)
+check('... and Ctrl+Shift+H is the page\'s (no heading said)',
+      'echo N=$(' + said_since(m) + ' | grep -c heading)', 'N=0')
+nav('ctrl-shift-spc', 'Ctrl+Shift+Space: "Browse mode"', 'Browse mode')
+nav('ctrl-shift-h', '... the reader\'s keys again, in the text field: the next heading', 'Prices table')
+nav('ctrl-shift-spc', 'Ctrl+Shift+Space again: "Focus mode"', 'Focus mode')
+m = nav('tab', 'focus mode chosen with the key stays when the focus leaves the text field', 'Agree box')
+check('... (no "Browse mode")', 'echo N=$(' + said_since(m) + ' | grep -c "Browse mode")', 'N=0')
+nav('ctrl-shift-spc', '... the key: "Browse mode"', 'Browse mode')
+nav('shift-tab', 'into the text field again: "Focus mode"', 'Focus mode')
+m = nav('tab', 'out of it: "Browse mode" by itself', 'Browse mode')
+check('... before what got the focus', said_since(m), 'Agree box')
+nav('ctrl-alt-shift-h', '... and the reader\'s keys work again', 'Deep heading three')
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
 # when the reader is switched on is started again too, through
@@ -1078,6 +1131,47 @@ check('... and says so', 'cat /tmp/reader.log', 'Restarting the web browser')
 check('... the page is open again', 'wget -qO- http://127.0.0.1:9222/json/list', 'Test page')
 vm.run('rm -f /home/dominic/Downloads/page.html', 30)
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
+# 1.10.0: other GTK programs in a my-run sandbox made before the reader ran
+# are started again too, back in their sandbox: System logs (my-logs, with a
+# permissions line; not guarded, so the reader sees GTK in /proc/PID/maps).
+# A guarded program that is no GTK program (xcalc) is left as it is; my-guard
+# lists the guarded GTK programs (the reader can't read their maps).
+check('my-guard lists the guarded programs that talk to the accessibility bus',
+      '[ -f /var/lib/my-guard/accessible ] && echo LIST-OK; cat /var/lib/my-guard/accessible', 'LIST-OK')
+check('... xcalc isn\'t one', 'echo N=$(grep -c xcalc /var/lib/my-guard/accessible)', 'N=0')
+vm.run(as_user('mkdir -p ~/.config/my-distro; echo "my-logs camera=no microphone=yes home=read" '
+               '>> ~/.config/my-distro/permissions; echo "xcalc camera=no microphone=yes home=read" '
+               '>> ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user('(my-run /usr/bin/my-logs >/dev/null 2>&1 &); (/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
+time.sleep(30)
+LOGS = (procs('MY_RUN_SANDBOX permissions') +
+        'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/my-logs | head -1')
+XCALC = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+         '"/usr/bin/xcalc"*) echo ${d#/proc/};; esac; done')
+check('System logs runs in a permissions sandbox', LOGS, '/usr/bin/my-logs')
+check('... made without the reader (no accessibility bus in it)', LOGS + ' | grep -c MY_READER_RUNS | sed "s/^/N=/"', 'N=0')
+check('xcalc runs in a permissions sandbox too', XCALC + ' > /tmp/xcalc.pid; cat /tmp/xcalc.pid; [ -s /tmp/xcalc.pid ] && '
+      '[ "$(readlink /proc/$(head -1 /tmp/xcalc.pid)/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(40)
+vm.shot(SHOTS + '/11g-sandboxed-gtk-restarted.png')
+check('the reader switched on later starts System logs again, its sandbox with the accessibility bus',
+      LOGS, 'MY_READER_RUNS 1')
+check('... back in a sandbox of its own',
+      'for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in "/usr/bin/my-logs"*) B=${d#/proc/};; esac; done; '
+      'echo B=$B; [ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+check('... and says so', 'cat /tmp/reader.log', 'Restarting my-logs for the screen reader')
+check('xcalc (no GTK program) is left as it was (the same process)',
+      XCALC + ' > /tmp/xcalc.pid2; [ -s /tmp/xcalc.pid ] && cmp -s /tmp/xcalc.pid /tmp/xcalc.pid2 && echo SAME''PID', 'SAMEPID')
+check('... and isn\'t named', 'echo N=$(grep -c xcalc /tmp/reader.log)', 'N=0')
+# (the window that came back is the active one: Tab goes from its search
+# field to its Refresh button, which the reader now says)
+m = mark(); vm.keys('tab'); time.sleep(5)
+check('the reader reads the restarted program: Tab reads its button', said_since(m), 'Refresh')
+vm.run(kill_f('/usr/bin/my-logs') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2; ' +
+       as_user('my-reader --stop; sed -i /^my-logs/d ~/.config/my-distro/permissions; '
+               'sed -i /^xcalc/d ~/.config/my-distro/permissions; my-run --sync') + '; rm -f /tmp/xcalc.pid /tmp/xcalc.pid2', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

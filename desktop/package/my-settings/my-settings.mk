@@ -6,7 +6,8 @@
 # its file chooser for the Start menu (my-pick-file), since 0.9.5 the
 # Bluetooth, Printers, Disks and Backup windows, since 0.9.6 the network
 # share dialog (my-share), and since 0.9.7 the Sound (my-sound) and Sharing
-# (my-sharing) windows from settings/. settings.c and dial.c are also
+# (my-sharing) windows, and since 1.10.0 the screen reader's list window
+# (my-reader-list) from settings/. settings.c and dial.c are also
 # compiled into my-panel and my-login.
 #
 ################################################################################
@@ -42,6 +43,7 @@ define MY_SETTINGS_BUILD_CMDS
 	$(MY_SETTINGS_CC) -o $(@D)/my-backup-gui $(@D)/my-backup-gui.c $(MY_SETTINGS_GTK)
 	$(MY_SETTINGS_CC) -o $(@D)/my-sound $(@D)/my-sound.c $(MY_SETTINGS_GTK)
 	$(MY_SETTINGS_CC) -o $(@D)/my-sharing $(@D)/my-sharing.c $(MY_SETTINGS_GTK)
+	$(MY_SETTINGS_CC) -o $(@D)/my-reader-list $(@D)/my-reader-list.c $(MY_SETTINGS_GTK)
 endef
 
 define MY_SETTINGS_INSTALL_TARGET_CMDS
@@ -63,6 +65,7 @@ define MY_SETTINGS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-backup-gui $(TARGET_DIR)/usr/bin/my-backup-gui
 	$(INSTALL) -D -m 0755 $(@D)/my-sound $(TARGET_DIR)/usr/bin/my-sound
 	$(INSTALL) -D -m 0755 $(@D)/my-sharing $(TARGET_DIR)/usr/bin/my-sharing
+	$(INSTALL) -D -m 0755 $(@D)/my-reader-list $(TARGET_DIR)/usr/bin/my-reader-list
 endef
 
 $(eval $(generic-package))
