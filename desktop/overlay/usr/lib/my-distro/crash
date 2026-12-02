@@ -20,7 +20,7 @@
 # with fs.suid_dumpable = 0 the kernel skips their core dump before it would
 # run this. With fs.suid_dumpable = 2 it hands them to us too, and they stay
 # out of their user's reach while they run (no ptrace, /proc/PID is
-# root's). Here:
+# root's, the /proc/PID folder itself stays its user's). Here:
 #   - a guarded program (its file is in a .my-guard folder of root's): a
 #     report under its guard's name, with a backtrace without the values of
 #     function arguments (they come from memory the user may not read); the
@@ -28,6 +28,12 @@
 #   - any other such process (set-user-ID and the like run with rights their
 #     user doesn't have): program, signal, user and command line only, no
 #     backtrace; its core dump isn't even written to the disk.
+# 1.9.1: a program an update replaced while it ran (its file in /proc/PID/exe
+# is "... (deleted)") gets its backtrace too: gdb reads the old file through
+# /proc/PID/exe (the kernel keeps it while the process exists, which is until
+# this script has read the core dump), nothing is copied. The guard checks
+# are the same, on the old file and the folder it was in; the report says
+# "replaced".
 # Nobody but this script ever gets the core dump. Debugging them stays for
 # root: sudo gdb -p PID, or start the program in gdb as root.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -42,12 +48,18 @@ chmod 755 "$D"
 # Read what we need from /proc before the core dump is read: the process
 # stays until then.
 exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
+replaced=0
+case $exe in
+*" (deleted)") exe=${exe% (deleted)} replaced=1 ;;     # an update replaced it while it ran
+esac
 cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c 1-300)
 user=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
 
 # (1.9.0) A process its user may not read (MODE other than 1) is a guarded
 # program if its file is in a folder .my-guard of root's and is the very
-# file the process runs (never a set-user-ID or set-group-ID one). It is
+# file the process runs (never a set-user-ID or set-group-ID one); if an
+# update replaced the file, the old one (/proc/PID/exe) must be root's, in
+# the folder the link text names. It is
 # named after that file: it was started from /proc/self/fd/N, so the
 # kernel's name for it is N.
 kind=normal
@@ -56,8 +68,8 @@ if [ "$mode" != 1 ]; then
 	dir=${exe%/*}
 	case $exe in
 	/*/.my-guard/?*)
-		if [ "${dir##*/}" = .my-guard ] && [ -O "$dir" ] && [ "$exe" -ef "/proc/$pid/exe" ] &&
-		   [ ! -u "$exe" ] && [ ! -g "$exe" ]; then
+		if [ "${dir##*/}" = .my-guard ] && [ -O "$dir" ] && { [ $replaced = 1 ] || [ "$exe" -ef "/proc/$pid/exe" ]; } &&
+		   [ -O "/proc/$pid/exe" ] && [ ! -u "/proc/$pid/exe" ] && [ ! -g "/proc/$pid/exe" ]; then
 			kind=guarded
 			name=${exe##*/}
 		fi ;;
@@ -92,12 +104,14 @@ args=scalars                             # (gdb's default)
 [ "$kind" = guarded ] && args=none
 if [ "$kind" != closed ] && command -v gdb >/dev/null && [ -n "$exe" ] &&
    [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -gt 1024 ]; then
+	prog=$exe
+	[ $replaced = 1 ] && prog=/proc/$pid/exe   # the old file, still open in the process
 	core=$(mktemp "$D/core.XXXXXX")
 	head -c 268435456 >"$core"
 	cat >/dev/null                         # the rest, if it was bigger
 	bt=$(timeout 30 gdb -batch -n -ex "set pagination off" -ex "set print frame-arguments $args" \
 		-ex "thread apply all bt 20" \
-		"$exe" "$core" 2>/dev/null | grep -E '^(#|Thread)' | head -n 80)
+		"$prog" "$core" 2>/dev/null | grep -E '^(#|Thread)' | head -n 80)
 	rm -f "$core"
 else
 	cat >/dev/null
@@ -113,6 +127,7 @@ fi
 	guarded) echo "guarded: started through ${dir%/.my-guard}/$name (my-guard); backtrace without function arguments, no core dump; debugging it needs root (sudo gdb -p PID)" ;;
 	closed)  echo "closed:  its user may not read this process (set-user-ID or the like): no backtrace, no core dump" ;;
 	esac
+	[ $replaced = 1 ] && echo "replaced: an update replaced the program file while it ran; the backtrace is from the old file"
 	if [ -n "$bt" ]; then
 		echo "backtrace (gdb):"
 		echo "$bt"

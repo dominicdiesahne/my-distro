@@ -108,14 +108,40 @@ hasnt "no mode: a normal report (no guarded/closed line)" "$W/nomode.log" "^\(gu
 has   "no mode: the kernel's name stays" "$W/nomode.log" "  3 crashed  "
 has   "no mode: the backtrace" "$W/nomode.log" "^backtrace (gdb):"
 
-# Mode 2, the program in .my-guard replaced while it ran (an update): the
-# process's file is gone ("... (deleted)"), the file now at that path is
-# another one: not counted as guarded, no backtrace
-rm -f "$W/bin/.my-guard/prog"
-cp "$SLEEP" "$W/bin/.my-guard/prog"
+# Mode 2, the program in .my-guard replaced while it ran (an update: a copy
+# renamed over it): the process's file is "... (deleted)". It is still the
+# guarded program: the report has a backtrace, gdb reads the old file through
+# /proc/PID/exe, and the report says it was replaced
+cp "$SLEEP" "$W/bin/.my-guard/prog.new"
+chmod 711 "$W/bin/.my-guard/prog.new"
+mv "$W/bin/.my-guard/prog.new" "$W/bin/.my-guard/prog"
+case $(readlink "/proc/$PG/exe") in *"(deleted)") ok "(the guarded process's file is now deleted)" ;; *) bad "the process's file isn't deleted" ;; esac
 report replaced "$PG" 3 2
-has   "replaced while running: treated as closed" "$W/replaced.log" "^closed: "
-if [ -s "$W/replaced.gdb" ]; then bad "replaced while running: gdb was started"; else ok "replaced while running: gdb was not started"; fi
+hasnt "replaced while running: not closed" "$W/replaced.log" "^closed: "
+has   "replaced while running: guarded, under its name" "$W/replaced.log" "^guarded: started through $W/bin/prog "
+has   "replaced while running: the program line has no '(deleted)'" "$W/replaced.log" "^program: $W/bin/.my-guard/prog\$"
+has   "replaced while running: the report says it was replaced" "$W/replaced.log" "^replaced: "
+has   "replaced while running: gdb reads the old file through /proc/PID/exe" "$W/replaced.gdb" "/proc/$PG/exe "
+has   "replaced while running: gdb read the core dump" "$W/replaced.gdb" "core-was-there"
+has   "replaced while running: no function arguments" "$W/replaced.gdb" "set print frame-arguments none"
+has   "replaced while running: the backtrace" "$W/replaced.log" "^#0  .* in crash_here"
+# an unchanged guarded program says nothing about a replacement
+hasnt "not replaced: no replaced line" "$W/guarded.log" "^replaced: "
+
+# Replaced while running but not a guarded program: a set-user-ID one in
+# .my-guard, one outside .my-guard (mode 2): closed, gdb not started
+rm -f "$W/bin/.my-guard/suid" "$W/bin/plain"
+case $(readlink "/proc/$PS/exe") in *"(deleted)") ok "(the set-user-ID process's file is deleted)" ;; *) bad "the set-user-ID file isn't deleted" ;; esac
+report suidgone "$PS" suid 2
+has   "replaced set-user-ID in .my-guard: still closed" "$W/suidgone.log" "^closed: "
+if [ -s "$W/suidgone.gdb" ]; then bad "replaced set-user-ID: gdb was started"; else ok "replaced set-user-ID: gdb was not started"; fi
+report plaingone "$PP" plain 2
+has   "replaced program outside .my-guard (mode 2): closed" "$W/plaingone.log" "^closed: "
+if [ -s "$W/plaingone.gdb" ]; then bad "replaced outside .my-guard: gdb was started"; else ok "replaced outside .my-guard: gdb was not started"; fi
+# A normal (mode 1) program replaced while it ran: gdb gets the old file too
+report normalgone "$PP" plain 1
+has   "replaced normal program: gdb reads the old file" "$W/normalgone.gdb" "/proc/$PP/exe "
+has   "replaced normal program: the report says so" "$W/normalgone.log" "^replaced: "
 
 # The log stays readable for everyone (System logs app); the core file
 # mktemp makes is the owner's alone (0600)
