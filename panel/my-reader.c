@@ -28,7 +28,13 @@
  *     links ("A list of the page's headings or links"). Turned on while
  *     Chromium is open, the reader starts Chromium again (with its tabs):
  *     only then does it show its pages to AT-SPI. 1.9.0: a Chromium in a
- *     sandbox too, which comes back in the same sandbox.
+ *     sandbox too, which comes back in the same sandbox. 1.10.0: a focus
+ *     mode of its own (Ctrl+Shift+Space, "Browse mode and focus mode"), and
+ *     the list of headings or links is shown in a small window too
+ *     (my-reader-list)
+ *   - (1.10.0) other GTK programs in a my-run sandbox that were open before
+ *     the reader are started again too (their sandbox lacked the
+ *     accessibility bus), see "Programs that were open before the reader"
  * Outside terminals and web pages it has no "read the whole window" or
  * review commands like Orca. Something new interrupts what is being said.
  * (1.3.0: windows that run as root are read while it runs, my-admin then
@@ -59,6 +65,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -243,7 +250,8 @@ static void describe(AtspiAccessible *a)
  * (the same keys as the review keys in a terminal, panel/my-term.c). The
  * focus moving (Tab, a click) moves the reading line to where it went; a
  * newly loaded page starts at its top. In a text field the keys are left
- * to Chromium (they select text there). The list is made again when the
+ * to Chromium (they select text there; 1.10.0: in focus mode, see "Browse
+ * mode and focus mode"). The list is made again when the
  * page changed. (1.8.0: and keys that jump through the page, see "Jumping
  * through a page" below; a heading's line says its level. 1.9.0: more of
  * them, and a list of the headings or links.) */
@@ -264,7 +272,10 @@ static int lines_stale = 1;          /* the page changed since */
 static int nodes;
 static AtspiAccessible *last_doc;    /* the page the focus was in last */
 static AtspiAccessible *moved_to;    /* where the focus went since the last key */
-static int focus_editable;           /* the focus is in a text field */
+static int ui_text;                  /* the focus is in a text field of Chromium's own
+                                      * (the address bar), not in a page */
+static int focus_mode;               /* (1.10.0) focus mode: the keys are the page's */
+static int focus_auto;               /* it came by itself (a text field got the focus) */
 static int line_fresh;               /* (1.8.0) the page is new: nothing read yet,
                                       * jumping starts before its first line */
 
@@ -760,19 +771,13 @@ static AtspiAccessible *doc_of(AtspiAccessible *a)
 	return doc;
 }
 
-/* (1.9.0) Is the program AT-SPI says is PID (the bus knows the PID as the
- * system sees it) the active window's? A program in a sandbox (bubblewrap
- * gives it a PID namespace of its own) names its window with its PID in
- * there: the last number of NSpid in /proc/PID/status. */
-static int is_active_program(guint pid)
+/* The PID that process PID has in its own PID namespace (a sandbox's): the
+ * last number of NSpid in /proc/PID/status; 0: it has none of its own */
+static int inner_pid(guint pid)
 {
 	char path[64], *status = NULL, *p;
 	int r = 0;
 
-	if (active_pid <= 0 || pid == 0 || pid == (guint)-1)
-		return 0;
-	if (pid == (guint)active_pid)
-		return 1;
 	snprintf(path, sizeof path, "/proc/%u/status", pid);
 	if (g_file_get_contents(path, &status, NULL, NULL) && (p = strstr(status, "\nNSpid:"))) {
 		char *end = strchr(p + 1, '\n'), **w;
@@ -787,10 +792,23 @@ static int is_active_program(guint pid)
 				n++;
 			}
 		g_strfreev(w);
-		r = n > 1 && last == (int)active_pid;
+		r = n > 1 ? last : 0;
 	}
 	g_free(status);
 	return r;
+}
+
+/* (1.9.0) Is the program AT-SPI says is PID (the bus knows the PID as the
+ * system sees it) the active window's? A program in a sandbox (bubblewrap
+ * gives it a PID namespace of its own) names its window with its PID in
+ * there (inner_pid). */
+static int is_active_program(guint pid)
+{
+	if (active_pid <= 0 || pid == 0 || pid == (guint)-1)
+		return 0;
+	if (pid == (guint)active_pid)
+		return 1;
+	return inner_pid(pid) == (int)active_pid;
 }
 
 /* The page that the active window shows: Chromium's window (a "frame"
@@ -1619,10 +1637,10 @@ static void jump(int kind, int dir, int level)
 
 /* Ctrl+Shift+F7 (while Chromium is active) opens a list of the page's
  * headings (each with its level), Left and Right switch between it and the
- * list of its links. The list is spoken, not shown: my-reader is no GTK
- * program (it links Xlib, AT-SPI and GLib only, like my-panel, which draws
- * with Xlib and cairo), and a window of its own would take the keyboard
- * focus from Chromium, whose page the list jumps into. While it is open the
+ * list of its links. The list is spoken (1.9.0: not shown: my-reader is no
+ * GTK program, it links Xlib, AT-SPI and GLib only, and a window of its own
+ * would take the keyboard focus from Chromium, whose page the list jumps
+ * into; 1.10.0: shown by a helper, see below). While it is open the
  * reader takes these keys (a passive grab, like the reading keys):
  *
  *   Up / Down              the entry above / below ("Prices, heading,
@@ -1637,7 +1655,23 @@ static void jump(int kind, int dir, int level)
  * The other keys stay Chromium's; the list closes when the focus moves in
  * Chromium, another window comes to the front, a page loads or a reading
  * key is pressed. It starts at the last entry at or before the reading line
- * (on a new page: the first). */
+ * (on a new page: the first).
+ *
+ * 1.10.0: it is shown on the screen too, by my-reader-list (settings/
+ * my-reader-list.c, a small GTK program; the reader itself has none): a
+ * window that never takes the keyboard (the keys above stay the reader's,
+ * the others Chromium's), started when the list opens and closed with it.
+ * It shows the entries and follows the one picked here; a click on an
+ * entry picks it (and it is said), a double click or its "Go there" button
+ * goes there like Enter, its "Close" button (or closing the window) closes
+ * the list like Escape. It is no GTK program on the accessibility bus
+ * (NO_AT_BRIDGE): the reader says the entries itself. The two talk over a
+ * socket on its stdin and stdout, a line each, a tab between the words:
+ *   to it     "title\tTEXT" (a new list: empty), "item\tTEXT" (each entry),
+ *             "show\tN" (the list is complete, entry N picked), "select\tN"
+ *   from it   "select\tN", "go\tN", "close"
+ * (tabs and line ends in the texts become spaces). It closes when the
+ * socket does. */
 struct entry {
 	char *text;
 	AtspiAccessible *at;
@@ -1681,6 +1715,152 @@ static void list_grab(int on)
 	XFlush(dpy);
 }
 
+/* (1.10.0) The window that shows the list: my-reader-list */
+#ifndef LIST_HELPER
+#define LIST_HELPER "/usr/bin/my-reader-list"
+#endif
+
+static int helper_fd = -1;           /* the socket to it, or -1 */
+static pid_t helper_pid;
+static guint helper_watch;
+static GString *helper_in;           /* what it said that has no line end yet */
+
+static void helper_stop(void)
+{
+	if (helper_watch)
+		g_source_remove(helper_watch);
+	helper_watch = 0;
+	if (helper_fd >= 0)
+		close(helper_fd);         /* (it ends at the end of its input) */
+	helper_fd = -1;
+	helper_pid = 0;               /* (reap() waits for it) */
+	if (helper_in)
+		g_string_truncate(helper_in, 0);
+}
+
+/* Tells it "WORD<tab>TEXT" (TEXT NULL: only WORD) */
+static void helper_line(const char *word, const char *text)
+{
+	GString *s;
+	gsize done = 0;
+
+	if (helper_fd < 0)
+		return;
+	s = g_string_new(word);
+	if (text) {
+		g_string_append_c(s, '\t');
+		for (const char *p = text; *p; p++)
+			g_string_append_c(s, *p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p);
+	}
+	g_string_append_c(s, '\n');
+	while (done < s->len) {
+		/* (MSG_NOSIGNAL: a helper that is gone is no SIGPIPE) */
+		ssize_t n = send(helper_fd, s->str + done, s->len - done, MSG_NOSIGNAL);
+
+		if (n <= 0) {
+			helper_stop();
+			break;
+		}
+		done += (gsize)n;
+	}
+	g_string_free(s, TRUE);
+}
+
+static void helper_number(const char *word, int n)
+{
+	char num[16];
+
+	snprintf(num, sizeof num, "%d", n);
+	helper_line(word, num);
+}
+
+static void close_list(void);
+static void say_entry(const char *before);
+static void list_key(KeySym sym);
+
+/* What it says: a click picked an entry, a double click goes there, the
+ * window was closed */
+static gboolean on_helper(GIOChannel *ch, GIOCondition c, gpointer d)
+{
+	char buf[1024];
+	ssize_t n;
+	char *nl;
+
+	(void)ch; (void)c; (void)d;
+	n = read(helper_fd, buf, sizeof buf);
+	if (n <= 0) {
+		helper_watch = 0;         /* (gone: the list stays, spoken) */
+		helper_stop();
+		return G_SOURCE_REMOVE;
+	}
+	g_string_append_len(helper_in, buf, n);
+	while (helper_fd >= 0 && (nl = memchr(helper_in->str, '\n', helper_in->len))) {
+		char *line = g_strndup(helper_in->str, nl - helper_in->str), *tab = strchr(line, '\t');
+		int i = tab ? atoi(tab + 1) : -1;
+
+		g_string_erase(helper_in, 0, nl - helper_in->str + 1);
+		if (tab)
+			*tab = '\0';
+		if (!list) {
+			/* (closed already) */
+		} else if (!strcmp(line, "close")) {
+			close_list();
+			say(_("List closed"));
+		} else if (i >= 0 && i < (int)list->len && !strcmp(line, "select")) {
+			if (i != list_at) {
+				list_at = i;
+				say_entry(NULL);
+			}
+		} else if (i >= 0 && i < (int)list->len && !strcmp(line, "go")) {
+			list_at = i;
+			list_key(XK_Return);
+		}
+		g_free(line);
+	}
+	if (helper_fd < 0) {
+		helper_watch = 0;         /* (helper_stop removed it: we are in it) */
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+/* Starts it, if it isn't running; 0: it can't be */
+static int helper_start(void)
+{
+	int sv[2];
+	pid_t pid;
+	GIOChannel *ch;
+
+	if (helper_fd >= 0)
+		return 1;
+	if (!dpy || access(LIST_HELPER, X_OK) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return 0;
+	pid = fork();
+	if (pid < 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return 0;
+	}
+	if (pid == 0) {
+		signal(SIGCHLD, SIG_DFL);
+		signal(SIGTERM, SIG_DFL);
+		dup2(sv[1], 0);           /* (dup2: without close-on-exec) */
+		dup2(sv[1], 1);
+		execl(LIST_HELPER, LIST_HELPER, (char *)NULL);
+		_exit(127);
+	}
+	close(sv[1]);
+	helper_fd = sv[0];
+	helper_pid = pid;
+	if (!helper_in)
+		helper_in = g_string_new(NULL);
+	ch = g_io_channel_unix_new(helper_fd);
+	helper_watch = g_io_add_watch(ch, G_IO_IN | G_IO_HUP | G_IO_ERR, on_helper, NULL);
+	g_io_channel_unref(ch);
+	return 1;
+}
+
 static void close_list(void)
 {
 	if (!list)
@@ -1688,6 +1868,7 @@ static void close_list(void)
 	list_grab(0);
 	g_array_free(list, TRUE);
 	list = NULL;
+	helper_stop();                    /* (1.10.0: its window closes) */
 }
 
 /* "Prices, heading, level 2, 3 of 7", after BEFORE (if not NULL) */
@@ -1736,6 +1917,13 @@ static int fill_list(int kind)
 	list_at = at;
 	count = g_strdup_printf(ngettext("%d item", "%d items", (int)list->len), (int)list->len);
 	intro = g_strdup_printf("%s, %s", _(title[k]), count);
+	/* (1.10.0) and on the screen */
+	if (helper_start()) {
+		helper_line("title", _(title[k]));
+		for (guint i = 0; i < list->len; i++)
+			helper_line("item", ENTRY(i)->text);
+		helper_number("show", list_at);
+	}
 	say_entry(intro);
 	g_free(intro);
 	g_free(count);
@@ -1808,7 +1996,64 @@ static void list_key(KeySym sym)
 	default:
 		return;
 	}
+	helper_number("select", list_at);  /* (1.10.0: the window follows) */
 	say_entry(NULL);
+}
+
+/* --- Browse mode and focus mode (1.10.0) ---------------------------------------------- */
+
+/* Like NVDA's: in browse mode (the start) the reader's keys above are its
+ * own, while Chromium is the active window, in a text field too; in focus
+ * mode all keys go to the page (a text field, a web app with keys of its
+ * own), and the reader only says what gets the focus and what is typed.
+ *
+ *   Ctrl+Shift+Space        browse mode / focus mode ("Browse mode",
+ *                           "Focus mode")
+ *
+ * Focus mode comes by itself when the focus goes into a text field or a
+ * combo box (Tab, a click; not a jump with Ctrl+Shift+F, which stays in
+ * browse mode, so Ctrl+Shift+F goes on from there), and browse mode comes
+ * back when it leaves it; "Focus mode" or "Browse mode" is said before what
+ * got the focus. Focus mode chosen with the key stays until the key again,
+ * a page that loads or another window. In Chromium's own text fields (the
+ * address bar) the reader's keys are left out too, without a word.
+ *
+ * The key: Chromium has no Ctrl+Shift+Space, nor GTK's text fields, nor
+ * Openbox (Super+Space is the Start menu); IBus' is Super+Space (old
+ * versions: Ctrl+Space). Space is the same key on a German keyboard. It is
+ * the reader's in both modes (grabbed while Chromium is active). */
+
+/* Does the focus at A belong into focus mode: a text field (anything
+ * editable, a contenteditable page too) or a combo box? */
+static int wants_focus_mode(AtspiAccessible *a)
+{
+	switch (atspi_accessible_get_role(a, NULL)) {
+	case ATSPI_ROLE_ENTRY:
+	case ATSPI_ROLE_PASSWORD_TEXT:
+	case ATSPI_ROLE_COMBO_BOX:
+	case ATSPI_ROLE_SPIN_BUTTON:
+		return 1;
+	default:
+		return has_state(a, ATSPI_STATE_EDITABLE);
+	}
+}
+
+static void update_grab(void);
+
+/* Into focus mode (ON 1) or browse mode; AUTO: by itself. Returns what is
+ * to be said ("Focus mode"), or NULL: nothing changed */
+static const char *set_focus_mode(int on, int automatic)
+{
+	if (focus_mode == on)
+		return NULL;              /* (focus mode chosen with the key stays so) */
+	focus_mode = on;
+	focus_auto = on && automatic;
+	if (on) {
+		close_list();
+		stop_sayall();
+	}
+	update_grab();
+	return on ? _("Focus mode") : _("Browse mode");
 }
 
 /* One of the reading keys (Ctrl+Shift+..., Ctrl+Alt+Shift+...) while
@@ -1826,6 +2071,13 @@ static void reading_key(KeySym sym, unsigned int state, Time t)
 	}
 	close_list();
 	stop_sayall();
+	/* (1.10.0) Ctrl+Shift+Space: browse mode / focus mode */
+	if (sym == XK_space) {
+		say(set_focus_mode(!focus_mode, 0));
+		return;
+	}
+	if (focus_mode)
+		return;                   /* (a key grabbed a moment ago) */
 	if (!lines_ready()) {
 		say(_("Nothing to read"));
 		return;
@@ -1895,28 +2147,30 @@ static void reading_key(KeySym sym, unsigned int state, Time t)
 
 /* The reading keys are taken from the programs (a passive grab on the root
  * window) only while Chromium is the active window: terminals have the
- * same keys (my-term). Those that select text in a text field only while
- * the focus is not in one (TEXT 0); (1.8.0) the jump letters always
- * (1.9.0: and digits, and Ctrl+Shift+F7). */
+ * same keys (my-term). (1.10.0) In browse mode all of them, in a text field
+ * too; in focus mode (and in Chromium's own text fields) only the key that
+ * switches the mode (FOCUS 1). (Until 1.9.0 the keys that select text were
+ * left to a text field, the jump letters taken there too.) */
 #define CS  (ControlMask | ShiftMask)
 #define CAS (ControlMask | ShiftMask | Mod1Mask)
 static const struct {
 	KeySym sym;
 	unsigned int mods;
-	int text;
+	int focus;
 } reading_keys[] = {
 	{ XK_Up, CS, 0 }, { XK_Down, CS, 0 }, { XK_End, CS, 0 }, { XK_Home, CS, 0 },
-	{ XK_h, CS, 1 }, { XK_h, CAS, 1 }, { XK_l, CS, 1 }, { XK_l, CAS, 1 },
-	{ XK_f, CS, 1 }, { XK_f, CAS, 1 }, { XK_s, CS, 1 }, { XK_s, CAS, 1 },
-	{ XK_x, CS, 1 }, { XK_x, CAS, 1 },
-	{ XK_k, CS, 1 }, { XK_k, CAS, 1 }, { XK_e, CS, 1 }, { XK_e, CAS, 1 },
-	{ XK_1, CS, 1 }, { XK_1, CAS, 1 }, { XK_2, CS, 1 }, { XK_2, CAS, 1 },
-	{ XK_3, CS, 1 }, { XK_3, CAS, 1 }, { XK_4, CS, 1 }, { XK_4, CAS, 1 },
-	{ XK_5, CS, 1 }, { XK_5, CAS, 1 }, { XK_6, CS, 1 }, { XK_6, CAS, 1 },
-	{ XK_F7, CS, 1 },
+	{ XK_h, CS, 0 }, { XK_h, CAS, 0 }, { XK_l, CS, 0 }, { XK_l, CAS, 0 },
+	{ XK_f, CS, 0 }, { XK_f, CAS, 0 }, { XK_s, CS, 0 }, { XK_s, CAS, 0 },
+	{ XK_x, CS, 0 }, { XK_x, CAS, 0 },
+	{ XK_k, CS, 0 }, { XK_k, CAS, 0 }, { XK_e, CS, 0 }, { XK_e, CAS, 0 },
+	{ XK_1, CS, 0 }, { XK_1, CAS, 0 }, { XK_2, CS, 0 }, { XK_2, CAS, 0 },
+	{ XK_3, CS, 0 }, { XK_3, CAS, 0 }, { XK_4, CS, 0 }, { XK_4, CAS, 0 },
+	{ XK_5, CS, 0 }, { XK_5, CAS, 0 }, { XK_6, CS, 0 }, { XK_6, CAS, 0 },
+	{ XK_F7, CS, 0 },
 	{ XK_Left, CAS, 0 }, { XK_Right, CAS, 0 }, { XK_Up, CAS, 0 }, { XK_Down, CAS, 0 },
+	{ XK_space, CS, 1 },              /* (1.10.0) browse mode / focus mode */
 };
-static int grabbed;                  /* 0: none, 1: those for text fields too, 2: all */
+static int grabbed;                  /* 0: none, 1: the mode key only, 2: all */
 
 static int ignore_x_error(Display *d, XErrorEvent *e)
 {
@@ -1927,14 +2181,14 @@ static int ignore_x_error(Display *d, XErrorEvent *e)
 static void update_grab(void)
 {
 	static const unsigned int locks[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
-	int want = !browser_active ? 0 : focus_editable ? 1 : 2;
+	int want = !browser_active ? 0 : focus_mode || ui_text ? 1 : 2;
 
 	if (want == grabbed || !dpy)
 		return;
 	for (size_t k = 0; k < G_N_ELEMENTS(reading_keys); k++) {
 		KeyCode code = XKeysymToKeycode(dpy, reading_keys[k].sym);
-		int should = want == 2 || (want == 1 && reading_keys[k].text);
-		int was = grabbed == 2 || (grabbed == 1 && reading_keys[k].text);
+		int should = want == 2 || (want == 1 && reading_keys[k].focus);
+		int was = grabbed == 2 || (grabbed == 1 && reading_keys[k].focus);
 
 		if (!code || should == was)
 			continue;
@@ -1951,8 +2205,9 @@ static void update_grab(void)
 }
 
 /* The page's title, once (it comes both when the page has loaded and when
- * its document gets the focus) */
-static void say_title(AtspiAccessible *doc)
+ * its document gets the focus); (1.10.0) after BEFORE ("Browse mode"), if
+ * not NULL, which is said in any case */
+static void say_title(AtspiAccessible *doc, const char *before)
 {
 	static AtspiAccessible *last;
 	static char *last_name;
@@ -1962,11 +2217,16 @@ static void say_title(AtspiAccessible *doc)
 
 	if (name && *name && !(doc == last && last_name && !strcmp(name, last_name) &&
 	                       now - when < 5 * G_USEC_PER_SEC)) {
-		say(name);
+		char *s = g_strdup_printf("%s%s%s", before ? before : "", before ? ". " : "", name);
+
+		say(s);
+		g_free(s);
 		set_object(&last, doc);
 		g_free(last_name);
 		last_name = g_strdup(name);
 		when = now;
+	} else {
+		say(before);
 	}
 	g_free(name);
 }
@@ -1988,7 +2248,9 @@ static void on_load(AtspiEvent *e, void *d)
 		set_object(&lines_doc, NULL);       /* (a page loaded again starts at the top too) */
 		set_object(&moved_to, NULL);
 		close_list();                       /* (1.9.0: its entries were the old page's) */
-		say_title(e->source);
+		/* (1.10.0) a new page starts in browse mode (focus mode that came
+		 * by itself stays: its text field may have the focus already) */
+		say_title(e->source, focus_mode && !focus_auto ? set_focus_mode(0, 0) : NULL);
 	}
 	if (top)
 		g_object_unref(top);
@@ -2014,21 +2276,12 @@ static void on_caret(AtspiEvent *e, void *d)
 
 static void on_focus(AtspiEvent *e, void *d)
 {
+	const char *mode = NULL;          /* (1.10.0) "Focus mode", "Browse mode" */
+	int jumped = 0;
+
 	(void)d;
 	if (!e->detail1 || !e->source)
 		return;
-	focus_editable = has_state(e->source, ATSPI_STATE_EDITABLE);
-	update_grab();
-	if (browser_active) {
-		AtspiAccessible *doc = doc_of(e->source);
-
-		close_list();             /* (1.9.0: Tab, a click; Enter closed it first) */
-		if (doc) {
-			set_object(&last_doc, doc);
-			set_object(&moved_to, e->source);
-			g_object_unref(doc);
-		}
-	}
 	if (jumped_to) {
 		/* (1.8.0) a jump gave it the focus and said it already */
 		int fresh = g_get_monotonic_time() - jumped_when < 3 * G_USEC_PER_SEC;
@@ -2036,13 +2289,43 @@ static void on_focus(AtspiEvent *e, void *d)
 
 		if (same || !fresh)
 			set_object(&jumped_to, NULL);
-		if (same && fresh)
-			return;
+		jumped = same && fresh;
 	}
-	if (atspi_accessible_get_role(e->source, NULL) == ATSPI_ROLE_DOCUMENT_WEB)
-		say_title(e->source);
-	else
-		describe(e->source);
+	ui_text = 0;
+	if (browser_active) {
+		AtspiAccessible *doc = doc_of(e->source);
+		int field = wants_focus_mode(e->source);
+
+		close_list();             /* (1.9.0: Tab, a click; Enter closed it first) */
+		if (doc) {
+			set_object(&last_doc, doc);
+			set_object(&moved_to, e->source);
+			g_object_unref(doc);
+			/* (1.10.0) focus mode in a text field or combo box (not
+			 * one jumped to), browse mode again after it */
+			if (field && !jumped)
+				mode = set_focus_mode(1, 1);
+			else if (!field && focus_auto)
+				mode = set_focus_mode(0, 0);
+		} else {
+			ui_text = field;  /* (the address bar: its keys) */
+		}
+	}
+	update_grab();
+	if (jumped)
+		return;
+	if (atspi_accessible_get_role(e->source, NULL) == ATSPI_ROLE_DOCUMENT_WEB) {
+		say_title(e->source, mode);
+	} else {
+		GString *s = describe_text(e->source);
+
+		if (mode) {
+			g_string_prepend(s, ". ");
+			g_string_prepend(s, mode);
+		}
+		say(s->str);
+		g_string_free(s, TRUE);
+	}
 }
 
 /* Menu items, list rows and tabs get "selected" rather than the focus */
@@ -2129,6 +2412,21 @@ static void active_window_changed(void)
 		XFree(data);
 	if (w == None || w == last_active)
 		return;
+	/* (1.10.0) the window of the list (my-reader-list) doesn't take the
+	 * keyboard; should the window manager still make it the active one,
+	 * Chromium stays the window the reader reads */
+	if (helper_pid > 0) {
+		pid_t wpid = 0;
+
+		data = NULL;
+		if (XGetWindowProperty(dpy, w, a_pid, 0, 1, False, XA_CARDINAL, &type, &format,
+		                       &n, &left, &data) == Success && data && n == 1 && format == 32)
+			wpid = (pid_t)*(unsigned long *)data;
+		if (data)
+			XFree(data);
+		if (wpid == helper_pid)
+			return;
+	}
 	last_active = w;
 	{
 		char *title = x_text(w, a_name);
@@ -2154,7 +2452,12 @@ static void active_window_changed(void)
 	if (data)
 		XFree(data);
 	browser_active = is_browser(w);
-	focus_editable = 0;
+	ui_text = 0;
+	/* (1.10.0) another program: browse mode when Chromium comes back (a
+	 * text field that gets the focus then brings focus mode again). Not
+	 * when Chromium comes to the front: its focus event may come first. */
+	if (!browser_active)
+		focus_mode = focus_auto = 0;
 	close_list();                     /* (1.9.0) */
 	update_grab();
 }
@@ -2378,36 +2681,73 @@ static int is_chromium_exe(const char *link)
 #define SANDBOX_START  "/usr/bin/my-sandbox"            /* (1.9.0) "Web browser (sandbox)" */
 #endif
 
+/* The parent of process PID, or 0 */
+static pid_t parent_of(pid_t pid)
+{
+	char path[64], *data = NULL, *p;
+	int parent = 0;
+
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	if (!g_file_get_contents(path, &data, NULL, NULL))
+		return 0;
+	if (!(p = strrchr(data, ')')) || sscanf(p + 1, " %*c %d", &parent) != 1)
+		parent = 0;
+	g_free(data);
+	return (pid_t)parent;
+}
+
+/* The words of process PID's command line, each ending in NUL, and their
+ * length; NULL: none */
+static char *cmdline_of(pid_t pid, gsize *len)
+{
+	char path[64], *data = NULL;
+
+	snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+	if (!g_file_get_contents(path, &data, len, NULL) || !*len) {
+		g_free(data);
+		return NULL;
+	}
+	return data;
+}
+
+/* The name of the program process PID runs (its argv[0] without the
+ * folder), or NULL */
+static char *program_name(pid_t pid)
+{
+	gsize len = 0;
+	char *data = cmdline_of(pid, &len), *b, *r;
+
+	if (!data)
+		return NULL;
+	b = strrchr(data, '/');
+	r = g_strdup(b ? b + 1 : data);
+	g_free(data);
+	return r;
+}
+
 /* (1.9.0) The mark of the my-run sandbox PID is in: the value of
  * "--setenv MY_RUN_SANDBOX VALUE" in the command line of bubblewrap, one of
  * its parents ("permissions", or my-sandbox's "yes", "no-net", "home",
  * "no-net,home"); NULL: none (not my-run's). Bubblewrap doesn't change its
  * command line; the processes of a sandbox are its children, bubblewrap's
- * own init in its PID namespace and the bubblewrap my-run started. */
-static char *sandbox_mark(pid_t pid)
+ * own init in its PID namespace and the bubblewrap my-run started.
+ * (1.10.0) *READS (if not NULL): 1 if the sandbox was made while the reader
+ * ran ("--setenv MY_READER_RUNS 1": it has the accessibility bus' socket). */
+static char *sandbox_mark(pid_t pid, int *reads)
 {
 	char *mark = NULL;
 
+	if (reads)
+		*reads = 0;
 	for (int depth = 0; depth < 8 && pid > 1 && !mark; depth++) {
-		char path[64], *data = NULL, *p;
+		char *data, *p;
 		gsize len = 0;
-		pid_t parent = 0;
 
-		snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
-		if (!g_file_get_contents(path, &data, NULL, NULL))
-			break;
-		if ((p = strrchr(data, ')')) && sscanf(p + 1, " %*c %d", &parent) != 1)
-			parent = 0;
-		g_free(data);
-		data = NULL;
-		pid = parent;
+		pid = parent_of(pid);
 		if (pid <= 1)
 			break;
-		snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
-		if (!g_file_get_contents(path, &data, &len, NULL) || !len) {
-			g_free(data);
+		if (!(data = cmdline_of(pid, &len)))
 			continue;
-		}
 		p = strrchr(data, '/');
 		if (!strcmp(p ? p + 1 : data, "bwrap")) {
 			/* (the words: NUL after each) */
@@ -2419,13 +2759,19 @@ static char *sandbox_mark(pid_t pid)
 					continue;
 				k = w + strlen(w) + 1;
 				kn = (gsize)(k - data) < len ? strlen(k) : 0;
-				if (!kn || strcmp(k, "MY_RUN_SANDBOX"))
+				if (!kn)
 					continue;
 				v = k + kn + 1;
 				vn = (gsize)(v - data) < len ? strlen(v) : 0;
-				if (vn)
+				if (!strcmp(k, "MY_READER_RUNS")) {
+					if (reads && vn)
+						*reads = 1;
+					continue;
+				}
+				if (strcmp(k, "MY_RUN_SANDBOX"))
+					continue;
+				if (vn && !mark)
 					mark = g_strdup(v);
-				break;
 			}
 		}
 		g_free(data);
@@ -2441,24 +2787,22 @@ struct restart {
 
 /* The command line of process PID, as a list. Chromium writes its own
  * there (its "process title"): the whole command line in one string with
- * spaces between the words; that is split at the spaces. */
-static char **command_line(pid_t pid)
+ * spaces between the words; that is split at the spaces (SPLIT 1; 1.10.0:
+ * not for other programs, whose words may have spaces). */
+static char **command_line(pid_t pid, int split)
 {
-	char path[64], *data = NULL;
+	char *data;
 	gsize len = 0;
 	GPtrArray *a;
 
-	snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
-	if (!g_file_get_contents(path, &data, &len, NULL) || !len) {
-		g_free(data);
+	if (!(data = cmdline_of(pid, &len)))
 		return NULL;
-	}
 	a = g_ptr_array_new();
 	for (gsize i = 0; i < len; i += strlen(data + i) + 1) {
-		if (data[i])
-			g_ptr_array_add(a, g_strdup(data + i));
+		if (data[i] || !split)
+			g_ptr_array_add(a, g_strdup(data + i));   /* (1.10.0: "" stays an argument) */
 	}
-	if (a->len == 1 && strchr(a->pdata[0], ' ')) {
+	if (split && a->len == 1 && strchr(a->pdata[0], ' ')) {
 		char **words = g_strsplit(a->pdata[0], " ", -1);
 
 		g_free(a->pdata[0]);
@@ -2467,6 +2811,11 @@ static char **command_line(pid_t pid)
 			if (*words[i])
 				g_ptr_array_add(a, g_strdup(words[i]));
 		g_strfreev(words);
+	}
+	if (!a->len) {
+		g_ptr_array_free(a, TRUE);
+		g_free(data);
+		return NULL;
 	}
 	g_ptr_array_add(a, NULL);
 	g_free(data);
@@ -2485,6 +2834,14 @@ static int alive(pid_t pid)
 	r = !(p && p[1] == ' ' && (p[2] == 'Z' || p[2] == 'X'));   /* a zombie is gone */
 	g_free(stat);
 	return r;
+}
+
+static void free_restart(struct restart *r)
+{
+	g_strfreev(r->argv);
+	g_strfreev(r->envp);
+	g_free(r->cwd);
+	g_free(r);
 }
 
 static gboolean restart_step(gpointer data)
@@ -2507,14 +2864,341 @@ static gboolean restart_step(gpointer data)
 		}
 		if (!r->cwd || chdir(r->cwd) != 0)
 			(void)chdir("/");
-		execve(r->argv[0], r->argv, r->envp);   /* (1.9.0: or my-sandbox) */
+		execve(r->argv[0], r->argv, r->envp);   /* (1.9.0: or my-sandbox; 1.10.0: or my-run) */
 		_exit(127);
 	}
-	g_strfreev(r->argv);
-	g_strfreev(r->envp);
-	g_free(r->cwd);
-	g_free(r);
+	free_restart(r);
 	return G_SOURCE_REMOVE;
+}
+
+/* SIGTERM to PID, and ARGV started once it is gone (with the session's
+ * environment: the reader's; in CWD, or "/"); ARGV, CWD are taken. 1: done */
+static int restart(pid_t pid, char **argv, char *cwd)
+{
+	struct restart *r = g_new0(struct restart, 1);
+
+	r->pid = pid;
+	r->argv = argv;
+	r->cwd = cwd;
+	r->envp = g_environ_unsetenv(g_get_environ(), "ACCESSIBILITY_ENABLED");
+	if (kill(pid, SIGTERM) != 0) {
+		free_restart(r);
+		return 0;
+	}
+	g_timeout_add(200, restart_step, r);
+	return 1;
+}
+
+/* --- Programs that were open before the reader (1.10.0) ------------------------------- */
+
+/* Other programs in a sandbox of my-run's (Settings, Permissions) or
+ * my-sandbox's had the same trouble as Chromium until now: a sandbox made
+ * before the reader runs lacks the accessibility bus' socket, so a GTK
+ * program in it can't tell the reader anything, not even after the reader
+ * starts (GTK connects once, when it starts). The reader starts them again
+ * too, back in the same sandbox, like Chromium: through my-run with the
+ * program's command line (a guarded program by its guard's path, which
+ * bubblewrap gave it as its argv[0]: my-guard-exec, my-run and your
+ * permissions put it back into the same sandbox), or through my-sandbox
+ * with the sandbox's options. Only:
+ *   - a program in a sandbox with my-run's mark (sandbox_mark), made while
+ *     the reader didn't run (no MY_READER_RUNS in bubblewrap's command line)
+ *   - the sandbox's own program: bubblewrap's child (or a shell's between
+ *     them, my-run --menu's sh -c), not what that one started
+ *   - one that talks to the accessibility bus: GTK 3 or 4 or at-spi in its
+ *     libraries (/proc/PID/maps). A guarded program can't be read by its
+ *     user, nor its maps (the kernel makes it "not dumpable"): for those
+ *     my-guard notes the guarded programs that name those libraries in
+ *     /var/lib/my-guard/accessible
+ *   - one that comes back in the same sandbox: for my-run's, a program with
+ *     a line of its own name in the permissions file (my-run looks it up so;
+ *     not one an interpreter runs, which would come back without it), for
+ *     my-sandbox's a guarded one (only those get the mark)
+ *   - not a terminal (its shell and what runs in it would be lost; VTE in
+ *     its libraries, or a terminal's name), nor Chromium (above)
+ *   - one with a window on the screen, none of whose titles has a "*" (the
+ *     usual sign of unsaved changes: "*Untitled 1 - Mousepad"). Such a one
+ *     is left, and the reader asks you to save, close and open it again.
+ *     Unsaved changes that a program doesn't show in its title are lost.
+ * SIGTERM closes it; it starts again once it has gone. The reader says which
+ * ones ("Restarting mousepad for the screen reader"). */
+
+#ifndef RUN_START
+#define RUN_START "/usr/bin/my-run"
+#endif
+#ifndef GUARD_ACCESSIBLE
+#define GUARD_ACCESSIBLE "/var/lib/my-guard/accessible"
+#endif
+
+static int is_terminal(const char *name)
+{
+	static const char *const terms[] = {
+		"xterm", "uxterm", "my-term", "urxvt", "rxvt", "st", "alacritty", "kitty", "foot",
+		"gnome-terminal", "gnome-terminal-server", "xfce4-terminal", "lxterminal", "sakura",
+		"terminator", "tilix", "konsole", "mate-terminal", "qterminal", "terminology",
+		"x-terminal-emulator", "guake", "tilda", "roxterm", "termite", "wezterm", "wezterm-gui",
+	};
+
+	for (size_t i = 0; i < G_N_ELEMENTS(terms); i++)
+		if (!strcmp(name, terms[i]))
+			return 1;
+	return 0;
+}
+
+static int is_shell(const char *name)
+{
+	return !strcmp(name, "sh") || !strcmp(name, "ash") || !strcmp(name, "bash") ||
+	       !strcmp(name, "dash") || !strcmp(name, "busybox") || !strcmp(name, "env");
+}
+
+/* Is PID a sandbox's own program: bubblewrap's child, or a shell's between? */
+static int sandbox_top(pid_t pid)
+{
+	for (int depth = 0; depth < 6; depth++) {
+		pid_t parent = parent_of(pid);
+		char *name;
+		int bwrap, shell;
+
+		if (parent <= 1 || !(name = program_name(parent)))
+			return 0;
+		bwrap = !strcmp(name, "bwrap");
+		shell = is_shell(name);
+		g_free(name);
+		if (bwrap)
+			return 1;
+		if (!shell)
+			return 0;
+		pid = parent;
+	}
+	return 0;
+}
+
+/* Does PID (started as ARGV0) talk to the accessibility bus? 1: yes, 0: no
+ * (or a terminal) */
+static int talks_at_spi(pid_t pid, const char *argv0)
+{
+	char path[64], *maps = NULL, *list = NULL;
+	int r = 0;
+
+	snprintf(path, sizeof path, "/proc/%d/maps", (int)pid);
+	if (g_file_get_contents(path, &maps, NULL, NULL) && *maps) {
+		r = (strstr(maps, "/libgtk-3.so") || strstr(maps, "/libgtk-4.so") ||
+		     strstr(maps, "/libatk-bridge-2.0.so") || strstr(maps, "/libatspi.so")) &&
+		    !strstr(maps, "/libvte");
+		g_free(maps);
+		return r;
+	}
+	g_free(maps);
+	/* (not readable: a guarded program; my-guard's list of them) */
+	if (argv0[0] == '/' && g_file_get_contents(GUARD_ACCESSIBLE, &list, NULL, NULL)) {
+		char **lines = g_strsplit(list, "\n", -1);
+
+		for (int i = 0; lines[i] && !r; i++)
+			r = !strcmp(g_strstrip(lines[i]), argv0);
+		g_strfreev(lines);
+	}
+	g_free(list);
+	return r;
+}
+
+/* The title of window W, or NULL */
+static char *window_title(Window w)
+{
+	char *title = x_text(w, a_name);
+
+	if (!title) {
+		XTextProperty tp;
+
+		if (XGetWMName(dpy, w, &tp) && tp.value) {
+			title = g_strndup((char *)tp.value, tp.nitems);
+			XFree(tp.value);
+		}
+	}
+	return title;
+}
+
+/* How many windows on the screen process PID (named NAME) has; *DIRTY: 1 if
+ * one's title has a "*". A program in a sandbox names its windows with the
+ * PID it has in there (_NET_WM_PID), which programs in other sandboxes may
+ * have too (the first program in each is 2): then its window must be named
+ * like it (WM_CLASS, as GTK does: "mousepad", "Mousepad") */
+static int program_windows(pid_t pid, const char *name, int *dirty)
+{
+	Atom a_list = XInternAtom(dpy, "_NET_CLIENT_LIST", False), type;
+	int format, inner = inner_pid((guint)pid), count = 0;
+	unsigned long n = 0, left;
+	unsigned char *data = NULL;
+
+	*dirty = 0;
+	if (XGetWindowProperty(dpy, root, a_list, 0, 4096, False, XA_WINDOW, &type, &format,
+	                       &n, &left, &data) != Success || !data || format != 32) {
+		if (data)
+			XFree(data);
+		return 0;
+	}
+	for (unsigned long i = 0; i < n; i++) {
+		Window w = ((Window *)data)[i];
+		unsigned char *pd = NULL;
+		unsigned long pn, pl;
+		int pf, wpid = 0, ok;
+		Atom pt;
+		char *title;
+
+		if (XGetWindowProperty(dpy, w, a_pid, 0, 1, False, XA_CARDINAL, &pt, &pf,
+		                       &pn, &pl, &pd) == Success && pd && pn == 1 && pf == 32)
+			wpid = (int)*(unsigned long *)pd;
+		if (pd)
+			XFree(pd);
+		if (wpid <= 0 || (wpid != (int)pid && wpid != inner))
+			continue;
+		ok = wpid == (int)pid;
+		if (!ok) {
+			XClassHint ch = { NULL, NULL };
+
+			if (XGetClassHint(dpy, w, &ch)) {
+				ok = (ch.res_name && !g_ascii_strcasecmp(ch.res_name, name)) ||
+				     (ch.res_class && !g_ascii_strcasecmp(ch.res_class, name));
+				if (ch.res_name)
+					XFree(ch.res_name);
+				if (ch.res_class)
+					XFree(ch.res_class);
+			}
+		}
+		if (!ok)
+			continue;
+		count++;
+		if ((title = window_title(w)) && strchr(title, '*'))
+			*dirty = 1;
+		g_free(title);
+	}
+	XFree(data);
+	return count;
+}
+
+/* Has PROGRAM a line in the permissions file (Settings, Permissions)? Only
+ * then does my-run put it into a sandbox again (it looks the program up by
+ * its name: a program that a script or an interpreter runs has another one,
+ * and would come back without its sandbox) */
+static int has_permissions(const char *program)
+{
+	char *path = g_build_filename(g_get_home_dir(), ".config", "my-distro", "permissions", NULL);
+	char *data = NULL, **lines;
+	int r = 0;
+
+	if (g_file_get_contents(path, &data, NULL, NULL)) {
+		lines = g_strsplit(data, "\n", -1);
+		for (int i = 0; lines[i] && !r; i++) {
+			char **w = g_strsplit_set(g_strstrip(lines[i]), " \t", -1);
+
+			r = w[0] && w[0][0] != '#' && !strcmp(w[0], program) && w[1];
+			g_strfreev(w);
+		}
+		g_strfreev(lines);
+	}
+	g_free(data);
+	g_free(path);
+	return r;
+}
+
+/* Is PATH one of my-guard's guards ("# my-run guard" in its second line)? A
+ * my-sandbox mark comes only with one: my-sandbox hands a guarded program
+ * to my-guard-exec, and it to my-run (else it makes its sandbox itself,
+ * without the mark) */
+static int is_guard(const char *path)
+{
+	char buf[128] = "";
+	FILE *f = path[0] == '/' ? fopen(path, "r") : NULL;
+	size_t n;
+
+	if (!f)
+		return 0;
+	n = fread(buf, 1, sizeof buf - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	return strstr(buf, "\n# my-run guard") != NULL;
+}
+
+/* Process PID's real user */
+static uid_t user_of(pid_t pid)
+{
+	char path[64], *status = NULL, *p;
+	uid_t uid = (uid_t)-1;
+	unsigned int u;
+
+	snprintf(path, sizeof path, "/proc/%d/status", (int)pid);
+	if (g_file_get_contents(path, &status, NULL, NULL) && (p = strstr(status, "\nUid:")) &&
+	    sscanf(p + strlen("\nUid:"), "%u", &u) == 1)
+		uid = (uid_t)u;
+	g_free(status);
+	return uid;
+}
+
+/* Process PID (not Chromium; EXE: its program, "" if that can't be read) is
+ * started again if it is one of those above: its name is added to RESTARTED
+ * (", " between them), or to UNSAVED if it may have unsaved work. MINE: the
+ * reader's mount namespace */
+static void restart_other(pid_t pid, const char *exe, const char *mine, GString *restarted, GString *unsaved)
+{
+	char path[64], link[512], *mark = NULL, *name, **args = NULL, *cwd = NULL;
+	int reads = 0, dirty = 0, my_sandbox;
+	GPtrArray *argv;
+	ssize_t n;
+
+	if (user_of(pid) != getuid())
+		return;
+	snprintf(path, sizeof path, "/proc/%d/ns/mnt", (int)pid);
+	if ((n = readlink(path, link, sizeof link - 1)) > 0 && (link[n] = '\0', !strcmp(link, mine)))
+		return;                       /* (not in a sandbox) */
+	if (!sandbox_top(pid) || !(mark = sandbox_mark(pid, &reads)))
+		return;
+	my_sandbox = strcmp(mark, "permissions") != 0;
+	if (reads || access(my_sandbox ? SANDBOX_START : RUN_START, X_OK) != 0 ||
+	    !(args = command_line(pid, 0)))
+		goto out;
+	name = strrchr(args[0], '/') ? strrchr(args[0], '/') + 1 : args[0];
+	if (!*name || is_terminal(name) || is_shell(name) || !strcmp(name, "bwrap") ||
+	    !g_ascii_strncasecmp(name, "chromium", 8) || g_str_has_prefix(name, "my-reader") ||
+	    (*exe && is_chromium_exe(exe)) ||
+	    (my_sandbox ? !is_guard(args[0]) : !has_permissions(name)) ||
+	    !talks_at_spi(pid, args[0]) ||
+	    !program_windows(pid, name, &dirty))
+		goto out;
+	if (dirty) {
+		g_string_append_printf(unsaved, "%s%s", unsaved->len ? ", " : "", name);
+		goto out;
+	}
+	/* through my-sandbox with its options, or my-run (the guard's path:
+	 * my-guard-exec; else my-run's permissions for the program) */
+	argv = g_ptr_array_new();
+	if (my_sandbox) {
+		char **o = g_strsplit(mark, ",", -1);
+
+		g_ptr_array_add(argv, g_strdup(SANDBOX_START));
+		for (int i = 0; o[i]; i++)
+			if (!strcmp(o[i], "no-net") || !strcmp(o[i], "home"))
+				g_ptr_array_add(argv, g_strconcat("--", o[i], NULL));
+		g_strfreev(o);
+		g_ptr_array_add(argv, g_strdup("--"));
+	} else {
+		g_ptr_array_add(argv, g_strdup(RUN_START));
+	}
+	for (int i = 0; args[i]; i++)
+		g_ptr_array_add(argv, g_strdup(args[i]));
+	g_ptr_array_add(argv, NULL);
+	/* (its folder, if it may be read; my-run's sandbox starts in the home
+	 * folder anyway) */
+	snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
+	if ((n = readlink(path, link, sizeof link - 1)) > 0) {
+		link[n] = '\0';
+		cwd = g_strdup(link);
+	} else {
+		cwd = g_strdup(g_get_home_dir());
+	}
+	if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd))
+		g_string_append_printf(restarted, "%s%s", restarted->len ? ", " : "", name);
+out:
+	g_strfreev(args);
+	g_free(mark);
 }
 
 static gboolean restart_browsers(gpointer d)
@@ -2522,39 +3206,45 @@ static gboolean restart_browsers(gpointer d)
 	DIR *dir = opendir("/proc");
 	struct dirent *de;
 	char path[64], link[512], mine[128] = "";
-	int restarted = 0, sandboxed = 0;
+	int restarted = 0, sandboxed = 0, chromium_ok;
+	GString *others = g_string_new(NULL), *unsaved = g_string_new(NULL), *said;
 	ssize_t n;
 
 	(void)d;
-	if (!dir)
-		return G_SOURCE_REMOVE;
-	if (access(CHROMIUM_START, X_OK) != 0) {
-		closedir(dir);                    /* (nothing to start it again with) */
+	if (!dir) {
+		g_string_free(others, TRUE);
+		g_string_free(unsaved, TRUE);
 		return G_SOURCE_REMOVE;
 	}
+	/* (nothing to start Chromium again with: it is left; 1.10.0: the
+	 * others not) */
+	chromium_ok = access(CHROMIUM_START, X_OK) == 0;
 	if ((n = readlink("/proc/self/ns/mnt", mine, sizeof mine - 1)) > 0)
 		mine[n] = '\0';
 	while ((de = readdir(dir))) {
 		pid_t pid = (pid_t)atoi(de->d_name);
 		char **args;
 		struct stat st;
-		struct restart *r;
 		GPtrArray *argv;
-		char *mark = NULL;
+		char *mark = NULL, *cwd = NULL;
 		int skip = 0;
 
-		if (pid <= 0)
-			continue;
-		snprintf(path, sizeof path, "/proc/%d", (int)pid);
-		if (stat(path, &st) != 0 || st.st_uid != getuid())
+		if (pid <= 0 || pid == getpid())
 			continue;
 		snprintf(path, sizeof path, "/proc/%d/exe", (int)pid);
-		if ((n = readlink(path, link, sizeof link - 1)) <= 0)
+		if ((n = readlink(path, link, sizeof link - 1)) > 0)
+			link[n] = '\0';
+		else
+			link[0] = '\0';
+		/* (1.10.0) not Chromium: another program in a sandbox? */
+		if (!link[0] || !is_chromium_exe(link)) {
+			restart_other(pid, link, mine, others, unsaved);
 			continue;
-		link[n] = '\0';
-		if (!is_chromium_exe(link))
+		}
+		snprintf(path, sizeof path, "/proc/%d", (int)pid);
+		if (!chromium_ok || stat(path, &st) != 0 || st.st_uid != getuid())
 			continue;
-		if (!(args = command_line(pid)))
+		if (!(args = command_line(pid, 1)))
 			continue;
 		/* the browser itself (not its helpers), on screen, not reading already */
 		for (int i = 1; args[i]; i++)
@@ -2569,7 +3259,7 @@ static gboolean restart_browsers(gpointer d)
 		if ((n = readlink(path, link, sizeof link - 1)) <= 0 || (link[n] = '\0', strcmp(link, mine))) {
 			/* (another mount namespace: a sandbox; 1.9.0: my-run's
 			 * comes back the same way, another isn't restarted) */
-			if (!(mark = sandbox_mark(pid)) ||
+			if (!(mark = sandbox_mark(pid, NULL)) ||
 			    (strcmp(mark, "permissions") && access(SANDBOX_START, X_OK) != 0)) {
 				sandboxed = 1;
 				g_free(mark);
@@ -2600,32 +3290,40 @@ static gboolean restart_browsers(gpointer d)
 		g_ptr_array_add(argv, g_strdup("--restore-last-session"));
 		g_ptr_array_add(argv, NULL);
 		g_strfreev(args);
-		r = g_new0(struct restart, 1);
-		r->pid = pid;
-		r->argv = (char **)g_ptr_array_free(argv, FALSE);
 		/* the session's environment (the reader's: Chromium's own in
 		 * /proc/PID/environ is gone, its process title is written over it) */
-		r->envp = g_environ_unsetenv(g_get_environ(), "ACCESSIBILITY_ENABLED");
 		snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
 		if ((n = readlink(path, link, sizeof link - 1)) > 0) {
 			link[n] = '\0';
-			r->cwd = g_strdup(link);
+			cwd = g_strdup(link);
 		}
-		if (kill(pid, SIGTERM) == 0) {
-			g_timeout_add(200, restart_step, r);
+		if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd))
 			restarted = 1;
-		} else {
-			g_strfreev(r->argv);
-			g_strfreev(r->envp);
-			g_free(r->cwd);
-			g_free(r);
-		}
 	}
 	closedir(dir);
+	/* (1.10.0: one sentence after the other, said together) */
+	said = g_string_new(NULL);
 	if (restarted)
-		say(_("Restarting the web browser for the screen reader"));
+		g_string_append(said, _("Restarting the web browser for the screen reader"));
 	else if (sandboxed)
-		say(_("Close the web browser and open it again, so that the screen reader can read it"));
+		g_string_append(said, _("Close the web browser and open it again, so that the screen reader can read it"));
+	if (others->len) {
+		char *s = g_strdup_printf(_("Restarting %s for the screen reader"), others->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	if (unsaved->len) {
+		char *s = g_strdup_printf(_("%s may have unsaved work: save it, close it and open it again, "
+		                            "so that the screen reader can read it"), unsaved->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	say(said->str);
+	g_string_free(said, TRUE);
+	g_string_free(others, TRUE);
+	g_string_free(unsaved, TRUE);
 	return G_SOURCE_REMOVE;
 }
 
