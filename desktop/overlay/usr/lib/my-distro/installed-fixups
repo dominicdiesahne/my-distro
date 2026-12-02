@@ -149,4 +149,52 @@ done
 if [ -f "$R/usr/sbin/my-guard" ]; then
 	sh "$R/usr/sbin/my-guard" "$R" || echo "installed-fixups: my-guard failed" >&2
 fi
+
+# 1.10.0: app permissions (Settings, Permissions) are root's,
+# /var/lib/my-distro/permissions/USER, changed only through my-perms. Each
+# user's ~/.config/my-distro/permissions of 1.9.0 and before goes there
+# now, before any program starts with the new my-run (which reads only
+# root's file), unless that user has one there already (then that one
+# counts). Only lines my-perms would write are taken over (the same
+# reading, see my-perms.c), so nothing else of a file a user could point
+# elsewhere ends up there; a first list can only take permissions away.
+# The user's file is left alone: "my-run --sync" renames it at the next
+# login.
+P="$R/var/lib/my-distro/permissions"
+mkdir -p "$P" && chown 0:0 "$R/var/lib/my-distro" "$P" && chmod 755 "$R/var/lib/my-distro" "$P"
+awk -F: '$3 == 0 || ($3 >= 1000 && $3 < 60000) { print $1 ":" $3 ":" $6 }' "$R/etc/passwd" |
+while IFS=: read -r u id h; do
+	old="$R$h/.config/my-distro/permissions"
+	case $u in '' | .* | */*) continue ;; esac
+	[ -f "$old" ] && [ ! -L "$old" ] && [ ! -e "$P/$u" ] || continue
+	[ "$(stat -c %u "$old" 2>/dev/null)" = "$id" ] || continue
+	awk -v u="$u" 'BEGIN {
+		print "# App permissions of " u " (Settings, Permissions; my-run applies them)."
+		print "# Changed only through my-perms: giving a permission back needs the password."
+		print "# PROGRAM camera=yes|no microphone=yes|no home=full|read|downloads|none"
+	}
+	{
+		gsub(/\r/, " ")
+		if (NF < 1) next
+		p = $1
+		if (p !~ /^[A-Za-z0-9_+][A-Za-z0-9._+-]*$/ || length(p) > 63 || (p in seen)) next
+		seen[p] = 1
+		c = 1; m = 1; hm = 3; sc = 0; sm = 0; sh = 0
+		for (i = 2; i <= NF; i++) {
+			if (!sc && $i ~ /^camera=/) {
+				sc = 1; v = substr($i, 8); if (v != "") c = (v == "yes")
+			} else if (!sm && $i ~ /^microphone=/) {
+				sm = 1; v = substr($i, 12); if (v != "") m = (v == "yes")
+			} else if (!sh && $i ~ /^home=/) {
+				sh = 1; v = substr($i, 6)
+				if (v == "read") hm = 2; else if (v == "downloads") hm = 1; else if (v == "none") hm = 0
+			}
+		}
+		if (c && m && hm == 3) next
+		split("none downloads read full", hn, " ")
+		print p " camera=" (c ? "yes" : "no") " microphone=" (m ? "yes" : "no") " home=" hn[hm + 1]
+	}' "$old" >"$P/.$u.new" &&
+		chown 0:0 "$P/.$u.new" && chmod 644 "$P/.$u.new" && mv -f "$P/.$u.new" "$P/$u" ||
+		{ rm -f "$P/.$u.new"; echo "installed-fixups: permissions of $u not moved" >&2; }
+done
 exit 0

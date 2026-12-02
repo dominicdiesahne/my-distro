@@ -16,8 +16,14 @@
 # "my-run --guarded FD ..." when the program needs a sandbox (FD: the
 # program, /proc/self/fd/FD; bubblewrap starts it from there).
 #
-# ~/.config/my-distro/permissions has one line per program:
+# Your permissions have one line per program:
 #     PROGRAM camera=yes|no microphone=yes|no home=full|read|downloads|none
+# 1.10.0: in /var/lib/my-distro/permissions/USER, root's; only my-perms
+# changes it (giving a permission back needs your password), so a program
+# running as you can't give itself back what you took from it. Until 1.9.0
+# they were in ~/.config/my-distro/permissions: "my-run --sync" brings that
+# file there once (as "my-perms tighten": it can only take away) and
+# renames it permissions.old; it is never read again.
 # A program without a line (the default) has all of them and starts
 # normally, as before 0.9.7. Otherwise it runs in a sandbox (bubblewrap,
 # like my-sandbox) that leaves out what it may not have:
@@ -35,7 +41,9 @@
 #   home=none       only that folder of its own
 # The rest of the system is read-only in the sandbox; the network, the
 # screen (X11) and the session D-Bus stay.
-CONF="$HOME/.config/my-distro/permissions"
+PERMS_DIR=/var/lib/my-distro/permissions
+CONF="$PERMS_DIR/$(id -un 2>/dev/null || echo "?")"
+OLD_CONF="$HOME/.config/my-distro/permissions"
 WRAP="$HOME/.local/share/my-run/bin"
 
 # real NAME: the program's path in PATH without the starters' folder (a
@@ -46,6 +54,13 @@ real() {
 }
 
 if [ "$1" = --sync ]; then
+	# 1.10.0: the old file of 1.9.0 and before, once (installed-fixups did
+	# it at the update already, unless root's file was there; then that
+	# one counts). Renamed only when my-perms worked or refused it.
+	if [ -f "$OLD_CONF" ] && [ ! -L "$OLD_CONF" ]; then
+		/usr/bin/my-perms tighten <"$OLD_CONF" 2>/dev/null
+		case $? in 0 | 3) mv -f "$OLD_CONF" "$OLD_CONF.old" ;; esac
+	fi
 	mkdir -p "$WRAP" || exit 1
 	for w in "$WRAP"/*; do
 		grep -q '^# my-run starter' "$w" 2>/dev/null && rm -f "$w"
@@ -81,7 +96,6 @@ if [ "$1" = --guarded ]; then
 	guarded=$1
 	prog=$(basename "$1")
 	shift
-	[ -n "$MY_GUARD_CONF" ] && CONF=$MY_GUARD_CONF
 elif [ "$1" = --menu ]; then
 	cmd=$2
 	# the program: the command's first word ("chromium", "mpv ...")

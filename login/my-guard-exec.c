@@ -15,7 +15,7 @@
  * group, opens the program (a file descriptor, not a path), gives the group
  * up for good and only then starts it, by that descriptor
  * (/proc/self/fd/N):
- *   - no line for it in your permissions file: the program itself, with
+ *   - no line for it in your permissions: the program itself, with
  *     the guard's path as its name (argv[0])
  *   - a line that takes something from it, or --sandbox: my-run --guarded
  *     N [--sandbox[=OPTS]] GUARD ARGS, which starts it in its sandbox
@@ -41,8 +41,11 @@
  * of root's that nobody else may change, with my-guard's mark in its
  * first lines), in a folder that has a .my-guard folder of root's and the
  * group my-guard which others can't open (only my-guard makes those). The
- * permissions file is read after the group is given up, so it is read
- * with your rights only. The kernel starts a setgid program in "secure
+ * permissions are read after the group is given up, so with your rights
+ * only. 1.10.0: from /var/lib/my-distro/permissions/USER (root's, changed
+ * only through my-perms), no longer from ~/.config/my-distro/permissions,
+ * which any program running as you could change; my-run reads the same
+ * file. The kernel starts a setgid program in "secure
  * mode": glibc ignores LD_PRELOAD, LD_LIBRARY_PATH and the like for it and
  * takes them out of the environment.
  */
@@ -61,7 +64,9 @@
 #define MY_RUN "/usr/bin/my-run"     /* (the tests build it with another one) */
 #endif
 #define PRIV ".my-guard"
-#define PERMS "/.config/my-distro/permissions"
+#ifndef PERMS_DIR
+#define PERMS_DIR "/var/lib/my-distro/permissions"   /* (1.10.0; my-perms writes it) */
+#endif
 #define MARK "\n# my-run guard"          /* (my-guard's guards: its second line) */
 #define ALSO "# my-guard-also:"         /* (a line of a guarded script, 1.8.0) */
 #define ALSO_MAX 8
@@ -211,7 +216,7 @@ int main(int argc, char **argv)
 {
 	static const char *opts_ok[] = { "--sandbox", "--sandbox=no-net", "--sandbox=home",
 					 "--sandbox=no-net,home", NULL };
-	const char *opts = NULL, *guard, *name, *home;
+	const char *opts = NULL, *guard, *name;
 	char dir[PATH_MAX], self[32], num[16], conf[PATH_MAX], also[2048];
 	struct stat st;
 	struct passwd *pw;
@@ -277,12 +282,12 @@ int main(int argc, char **argv)
 	if (setresgid(g, g, g) != 0 || getegid() != g)
 		fail(guard, "can't give up the group my-guard");
 
-	/* Your permissions file (in your home folder of /etc/passwd, so HOME
-	 * pointing elsewhere doesn't change it) */
+	/* Your permissions (root's file of your user name in /etc/passwd; a
+	 * user without a name has none) */
 	pw = getpwuid(getuid());
-	home = pw && pw->pw_dir[0] ? pw->pw_dir : getenv("HOME");
 	conf[0] = '\0';
-	if (home && snprintf(conf, sizeof conf, "%s%s", home, PERMS) >= (int)sizeof conf)
+	if (pw && pw->pw_name[0] && !strchr(pw->pw_name, '/') &&
+	    snprintf(conf, sizeof conf, "%s/%s", PERMS_DIR, pw->pw_name) >= (int)sizeof conf)
 		conf[0] = '\0';
 	sandbox = opts || (conf[0] && restricted(conf, name));
 	if (has_also)
@@ -318,10 +323,7 @@ int main(int argc, char **argv)
 	for (; i < argc; i++)
 		av[n++] = argv[i];
 	av[n] = NULL;
-	if (conf[0])
-		setenv("MY_GUARD_CONF", conf, 1);    /* (the same file for my-run) */
-	else
-		unsetenv("MY_GUARD_CONF");
+	unsetenv("MY_GUARD_CONF");           /* (1.9.0's; my-run finds the file itself) */
 	execv(MY_RUN, av);
 	fail(guard, strerror(errno));
 	return 126;

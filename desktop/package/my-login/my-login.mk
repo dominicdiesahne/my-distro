@@ -7,7 +7,8 @@
 # window's: certificate files) and, since 1.7.0, login/my-guard-exec.c (starts
 # the programs behind my-guard's guards), and 1.8.0 login/my-guard-exe.c
 # (libmy-guard-exe.so: lets a program my-guard closed, Chromium's chromium.bin,
-# find its files and start itself again)
+# find its files and start itself again), and 1.10.0 login/my-perms.c
+# (changes the app permissions, root's, in /var/lib/my-distro/permissions)
 #
 ################################################################################
 
@@ -33,6 +34,7 @@ define MY_LOGIN_BUILD_CMDS
 	$(MY_LOGIN_CC) -o $(@D)/my-vpnctl $(@D)/my-vpnctl.c
 	$(MY_LOGIN_CC) -o $(@D)/my-wificert $(@D)/my-wificert.c
 	$(MY_LOGIN_CC) -o $(@D)/my-guard-exec $(@D)/my-guard-exec.c
+	$(MY_LOGIN_CC) -o $(@D)/my-perms $(@D)/my-perms.c $$($(PKG_CONFIG_HOST_BINARY) --cflags --libs libxcrypt)
 	$(MY_LOGIN_CC) -shared -fPIC -o $(@D)/libmy-guard-exe.so $(@D)/my-guard-exe.c
 endef
 
@@ -45,6 +47,7 @@ define MY_LOGIN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-lidd $(TARGET_DIR)/usr/sbin/my-lidd
 	$(INSTALL) -D -m 0755 $(@D)/my-vpnctl $(TARGET_DIR)/usr/bin/my-vpnctl
 	$(INSTALL) -D -m 0755 $(@D)/my-wificert $(TARGET_DIR)/usr/bin/my-wificert
+	$(INSTALL) -D -m 0755 $(@D)/my-perms $(TARGET_DIR)/usr/bin/my-perms
 	$(INSTALL) -D -m 0755 $(@D)/my-guard-exec $(TARGET_DIR)/usr/libexec/my-guard-exec
 	$(INSTALL) -D -m 0755 $(@D)/libmy-guard-exe.so $(TARGET_DIR)/usr/lib/libmy-guard-exe.so
 endef
@@ -53,14 +56,17 @@ endef
 # system" with the root password (see my-admin.c), unlock the screen with
 # their own password (see my-checkpass.c) and connect a VPN (my-vpnctl.c,
 # members of netdev only) and save the certificate files of a Wi-Fi network
-# (my-wificert.c, the same). my-guard-exec is setgid my-guard (2755), set by
-# usr/sbin/my-guard in post-fakeroot.sh: the group only exists from mkusers on.
+# (my-wificert.c, the same) and change their app permissions (my-perms.c,
+# their own password to give a permission back). my-guard-exec is setgid
+# my-guard (2755), set by usr/sbin/my-guard in post-fakeroot.sh: the group
+# only exists from mkusers on.
 define MY_LOGIN_PERMISSIONS
 	/usr/bin/my-power f 4755 0 0 - - - - -
 	/usr/bin/my-admin f 4755 0 0 - - - - -
 	/usr/bin/my-checkpass f 4755 0 0 - - - - -
 	/usr/bin/my-vpnctl f 4755 0 0 - - - - -
 	/usr/bin/my-wificert f 4755 0 0 - - - - -
+	/usr/bin/my-perms f 4755 0 0 - - - - -
 endef
 
 $(eval $(generic-package))
