@@ -26,6 +26,8 @@ class VM:
         for f in ('mon', 'ser'):
             try: os.remove(os.path.join(self.dir, f))
             except OSError: pass
+        if '-display' not in args and '-nographic' not in args:
+            args = args + ['-display', 'none']     # no window (screendump still works)
         cmd = ['qemu-system-x86_64'] + args + [
             '-monitor', 'unix:%s/mon,server,nowait' % self.dir,
             '-serial', 'unix:%s/ser,server,nowait' % self.dir]
