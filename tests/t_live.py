@@ -1325,22 +1325,25 @@ check('the autostart starts the session walk (find-servers --session)', 'grep -c
       '/usr/lib/my-distro/autostart', '1')
 SESSION_HOOKS = 'MY_FIND_IFACE=10.0.2.15/16 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
 CLEAN_WALK = 'rm -rf ~/.cache/my-distro/servers ~/.cache/my-distro/scan-progress ~/.cache/my-distro/scan.lock; '
-check('the session walk starts and finds the NetBIOS-only server', as_user(
-      CLEAN_WALK + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
+check('the session walk is off by default (asks nothing)', as_user(
+      CLEAN_WALK + 'MY_FIND_SETTINGS=/dev/null ' + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
+      'ls ~/.cache/my-distro/scan-progress 2>&1'), 'No such file')
+check('switched on (MY_FIND_AUTO=1), the session walk starts and finds the NetBIOS-only server', as_user(
+      CLEAN_WALK + 'MY_FIND_AUTO=1 ' + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
       'cat ~/.cache/my-distro/servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
 check('... and keeps where it stopped', as_user('cat ~/.cache/my-distro/scan-progress; echo'), '"10.0.0.0/16": {"done": 800')
 check('... the off switch (MY_FIND_AUTO=0) asks nothing', as_user(
       CLEAN_WALK + 'MY_FIND_AUTO=0 ' + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
       'ls ~/.cache/my-distro/scan-progress 2>&1'), 'No such file')
-check('... the off switch (find_servers = off in the settings) asks nothing', as_user(
+check('... switched on in the settings (find_servers = on) it walks too', as_user(
       CLEAN_WALK + 'mkdir -p ~/.config/my-distro; cp ~/.config/my-distro/settings /tmp/settings.save 2>/dev/null; '
-      'echo "find_servers = off" >> ~/.config/my-distro/settings; ' + SESSION_HOOKS +
-      '/usr/lib/my-distro/find-servers --session; ls ~/.cache/my-distro/scan-progress 2>&1; '
+      'echo "find_servers = on" >> ~/.config/my-distro/settings; ' + SESSION_HOOKS +
+      '/usr/lib/my-distro/find-servers --session; cat ~/.cache/my-distro/servers | tr "\\t" "="; '
       'if [ -f /tmp/settings.save ]; then cp /tmp/settings.save ~/.config/my-distro/settings; '
-      'else rm -f ~/.config/my-distro/settings; fi'), 'No such file')
+      'else rm -f ~/.config/my-distro/settings; fi'), 'OLDNAS=10.0.2.201', 120)
 # Network share's window takes over from a running session walk (it asks it
 # to step aside), and gets the server at its own, higher rate
-vm.run(as_user(CLEAN_WALK + '(MY_FIND_IFACE=10.0.2.15/16 MY_FIND_BG_RATE=5 /usr/lib/my-distro/find-servers --session '
+vm.run(as_user(CLEAN_WALK + '(MY_FIND_AUTO=1 MY_FIND_IFACE=10.0.2.15/16 MY_FIND_BG_RATE=5 /usr/lib/my-distro/find-servers --session '
                '>/dev/null 2>&1 &); sleep 3'), 60)
 check('the lock file names the session walk', as_user('cat ~/.cache/my-distro/scan.lock'), 'session')
 check('the window\'s walk takes over from it and finds the server', as_user(

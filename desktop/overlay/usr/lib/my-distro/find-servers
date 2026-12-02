@@ -48,10 +48,12 @@ four seconds:
     asks the session walk to step aside (SIGUSR1: it lets go of the lock
     file, which holds the process number and "session" or "window"), takes
     over, and the session walk goes on after the window closed. Found
-    servers go to ~/.cache/my-distro/servers as before. Off switch: the line
-    "find_servers = off" in ~/.config/my-distro/settings (or
-    /etc/my-distro/settings for everyone; the user's line wins), or the
-    environment variable MY_FIND_AUTO=0.
+    servers go to ~/.cache/my-distro/servers as before. Off unless switched
+    on (on a big network a steady stream of questions can look like a scan to
+    its administrators): the line "find_servers = on" in
+    ~/.config/my-distro/settings (or /etc/my-distro/settings for everyone;
+    the user's line wins), or the environment variable MY_FIND_AUTO=1
+    (MY_FIND_AUTO=0 switches it off whatever the files say).
 
 usage: find-servers [SECONDS]
        find-servers --background (walk the rest of a big network, see above;
@@ -584,11 +586,15 @@ def background(limit=None):
 
 
 def auto_enabled():
-    """1.10.0: the session walk is on unless "find_servers = off" (or no, 0,
-    false) is the last such line of the user's settings file or the
-    system's (or MY_FIND_AUTO=0 in the environment)"""
-    if os.environ.get('MY_FIND_AUTO', '').lower() in ('0', 'off', 'no', 'false'):
+    """1.10.0: the session walk is off unless "find_servers = on" (or yes, 1,
+    true) is the last such line of the system's settings file or the user's
+    (the user's comes last), or MY_FIND_AUTO=1 in the environment
+    (MY_FIND_AUTO=0: off, whatever the files say)"""
+    env = os.environ.get('MY_FIND_AUTO', '').lower()
+    if env in ('0', 'off', 'no', 'false'):
         return False
+    if env in ('1', 'on', 'yes', 'true'):
+        return True
     files = [os.environ['MY_FIND_SETTINGS']] if os.environ.get('MY_FIND_SETTINGS') else \
         ['/etc/my-distro/settings', os.path.expanduser('~/.config/my-distro/settings')]
     value = ''
@@ -600,7 +606,7 @@ def auto_enabled():
                     value = m.group(1).lower()
         except OSError:
             pass
-    return value not in ('off', 'no', '0', 'false')
+    return value in ('on', 'yes', '1', 'true')
 
 
 def on_battery():

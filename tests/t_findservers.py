@@ -192,10 +192,11 @@ with tempfile.TemporaryDirectory() as d:
 # the low rate, and stepping aside for the window's walk
 with tempfile.TemporaryDirectory() as d:
     sf = os.path.join(d, 'settings')
-    for text, want, what in (('', True, 'no line'), ('find_servers = off\n', False, 'off'),
+    for text, want, what in (('', False, 'no line: off'), ('find_servers = off\n', False, 'off'),
+                             ('find_servers = on\n', True, 'on'), ('  find_servers=Yes \n', True, 'yes, with spaces'),
                              ('find_servers = off\nfind_servers = on\n', True, 'the last line wins'),
-                             ('  find_servers=No \n', False, 'no, with spaces'),
-                             ('find_servers =\n', True, 'empty value: on'), ('theme = teal\n', True, 'other keys only')):
+                             ('find_servers = on\nfind_servers = no\n', False, 'the last line wins (no)'),
+                             ('find_servers =\n', False, 'empty value: off'), ('theme = teal\n', False, 'other keys only')):
         open(sf, 'w').write(text)
         os.environ['MY_FIND_SETTINGS'] = sf
         os.environ.pop('MY_FIND_AUTO', None)
@@ -203,6 +204,11 @@ with tempfile.TemporaryDirectory() as d:
     os.environ['MY_FIND_AUTO'] = '0'
     open(sf, 'w').write('')
     check('auto_enabled: MY_FIND_AUTO=0 switches it off', not fs.auto_enabled())
+    open(sf, 'w').write('find_servers = on\n')
+    check('auto_enabled: MY_FIND_AUTO=0 wins over "on" in the settings', not fs.auto_enabled())
+    open(sf, 'w').write('')
+    os.environ['MY_FIND_AUTO'] = '1'
+    check('auto_enabled: MY_FIND_AUTO=1 switches it on', fs.auto_enabled())
     del os.environ['MY_FIND_AUTO']
     del os.environ['MY_FIND_SETTINGS']
     pw = os.path.join(d, 'power')
@@ -229,7 +235,7 @@ with tempfile.TemporaryDirectory() as d:
     base = dict(os.environ, MY_FIND_CACHE=cache, MY_FIND_ARP='/dev/null', MY_FIND_BG_LOG=asked_log,
                 MY_FIND_SETTINGS=sf, MY_FIND_POWER=os.path.join(d, 'nothing'), MY_FIND_NET_CHECK='0.2')
     base.pop('DISPLAY', None)
-    base.pop('MY_FIND_AUTO', None)
+    base['MY_FIND_AUTO'] = '1'     # (1.10.0: off by default; the tests below switch it on)
     open(sf, 'w').write('')
 
     def lines(path):
@@ -258,8 +264,12 @@ with tempfile.TemporaryDirectory() as d:
             p.kill()
 
     # switched off: it ends at once and asks nothing
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_AUTO='')
+    p.wait(10)
+    check('--session without "on" anywhere (the default): ends at once, asks nothing',
+          p.returncode == 0 and not lines(asked_log))
     open(sf, 'w').write('find_servers = off\n')
-    p = start(MY_FIND_IFACE='10.1.77.9/16')
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_AUTO='')
     p.wait(10)
     check('--session off in the settings: ends at once, asks nothing', p.returncode == 0 and not lines(asked_log))
     open(sf, 'w').write('')

@@ -26,7 +26,7 @@ my-keepalive my-lock --watch &       # locks the screen after a while without us
 my-update watch &                    # looks for system updates (the taskbar shows them)
 my-keepalive my-bluetooth --watch &  # sound to Bluetooth headphones while they are connected
 # (1.10.0) searches a big network (/16 to /22) for file servers slowly in
-# the background, for Network share; off: "find_servers = off" in
-# ~/.config/my-distro/settings (see find-servers --session)
+# the background, for Network share; only if switched on: "find_servers = on"
+# in ~/.config/my-distro/settings (see find-servers --session; else it ends at once)
 (sleep 45; exec my-keepalive /usr/lib/my-distro/find-servers --session) >/dev/null 2>&1 &
 my-keepalive pcmanfm --desktop &     # wallpaper and the icons on the desktop

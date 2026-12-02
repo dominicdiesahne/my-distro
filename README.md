@@ -293,8 +293,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   place reached is kept in `~/.cache/my-distro/scan-progress`, so the next
   start goes on there, and a finished network is searched again after 7
   days; a network bigger than /16 is not searched in the background,
-  `/usr/lib/my-distro/find-servers`; 1.10.0: the same search also runs
-  after login without the window, `find-servers --session`, started by the
+  `/usr/lib/my-distro/find-servers`; 1.10.0: switched on (see below), the
+  same search also runs after login without the window, `find-servers --session`, started by the
   desktop's autostart 45 seconds after login: slower (10 addresses a
   second), on networks from /16 up to /22 only, paused while a laptop runs
   on its battery, stopped when the network changes (it goes on with the new
@@ -303,12 +303,15 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   session one to step aside and the session one goes on after the window
   closed, so only one search runs at a time. Servers found go to
   `~/.cache/my-distro/servers` as before, so the window and the file
-  manager's server list have them. To switch it off, put the line
-  `find_servers = off` into `~/.config/my-distro/settings` (or
+  manager's server list have them. It is off unless you switch it on (on
+  a big company or school network a steady stream of questions to every
+  address can look like a network scan to its administrators): put the
+  line `find_servers = on` into `~/.config/my-distro/settings` (or
   `/etc/my-distro/settings` for everyone; the user's line wins), or start
-  the session with `MY_FIND_AUTO=0` in the environment; it takes effect at
-  the next login (`killall` of `find-servers` and its `my-keepalive` ends
-  it at once)); a click puts one into the address and
+  the session with `MY_FIND_AUTO=1` in the environment (`MY_FIND_AUTO=0`
+  keeps it off whatever the files say); it takes effect at the next login
+  (to stop a running one at once: `killall` of `find-servers` and its
+  `my-keepalive`)); a click puts one into the address and
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
   signed messages, which Windows 11 wants); a click on a folder puts its
@@ -1640,8 +1643,8 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   stays open, the place reached is kept), so such a server turns up later
   and is remembered; on a network bigger than /16 (more than 65536
   addresses) it is still found only if it answers the broadcast or was seen
-  before. (1.10.0) The same search runs from the session too, without the
-  window, but slowly (10 addresses a second, so about 2 hours for a /16),
+  before. (1.10.0) Switched on (`find_servers = on`; off by default), the same
+  search runs from the session too, without the window, but slowly (10 addresses a second, so about 2 hours for a /16),
   not on battery, and from 45 seconds after login until logout; a laptop
   that is mostly on battery or a network that changes every day may never
   finish a /16. `smb://` links with a folder or file path open the folder
