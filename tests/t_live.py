@@ -544,7 +544,7 @@ check('... the user can\'t copy it through /proc/PID/exe', MPV_EXE, 'Permission 
 # function arguments in its backtrace (if gdb made one: it needs 1 GB free
 # in /var/crash, which the live system may not have); no core file is left,
 # the program stays unreadable.
-def guarded_crash(where):
+def guarded_crash(where, replaced=False):
     out = vm.run(MPV_P + 'echo CRASH-P=$p; n0=$(cat /var/crash/crashes.log 2>/dev/null | grep -c "  mpv crashed  "); '
                  '[ -n "$p" ] && kill -SEGV $p; i=0; '
                  'while [ $i -lt 90 ] && [ "$(cat /var/crash/crashes.log 2>/dev/null | grep -c "  mpv crashed  ")" -le "$n0" ]; '
@@ -559,7 +559,18 @@ def guarded_crash(where):
                     'mpv crashed' in body and 'guarded: started through /usr/bin/mpv ' in body and
                     'program: /usr/bin/.my-guard/mpv' in body and 'user:    dominic' in body, body.strip()[-600:]))
     print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + '\n    ' + body.strip()[-600:], flush=True)
+    if replaced:
+        # 1.9.1: an update replaced its file while it ran: the report says so and
+        # still has a backtrace (gdb reads the old file through /proc/PID/exe)
+        results.append(('... and it says an update replaced the program file ("replaced:")',
+                        re.search(r'^replaced: ', body, re.M) is not None and not re.search(r'^closed: ', body, re.M),
+                        body.strip()[-400:]))
+        print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
     bt = re.findall(r'^#\d+ .*$', body, re.M)
+    if replaced:
+        results.append(('... and has a backtrace from the old, replaced file (%d frames; gdb needs 1 GB free in /var/crash)' % len(bt),
+                        len(bt) > 0, body.strip()[-400:]))
+        print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
     args = [l for l in bt if re.search(r'\(\w+=', l)]
     results.append(('... its backtrace (%d frames) shows no function arguments' % len(bt), not args,
                     '\n'.join(args[:5]) or ('backtrace: %d frames' % len(bt))))
@@ -582,6 +593,15 @@ guarded_crash('without a sandbox')
 check('... the log stays readable for everyone (0644)',
       'ls -l /var/crash/crashes.log | cut -c 1-10', '-rw-r--r--')
 check('... no core file in /var/crash', 'ls /var/crash | grep -c "^core" || true', '0')
+# 1.9.1: an update replaces the program while it runs (copy, then rename over
+# it, as my-update does): the report still has a backtrace and says "replaced"
+vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
+vm.run('cp -p /usr/bin/.my-guard/mpv /usr/bin/.my-guard/mpv.new && mv /usr/bin/.my-guard/mpv.new /usr/bin/.my-guard/mpv', 60)
+check('a guarded program replaced while it runs: its file shows as deleted',
+      MPV_P + 'readlink /proc/$p/exe', '/usr/bin/.my-guard/mpv (deleted)')
+guarded_crash('replaced by an update while it ran', True)
+check('... the new file is root\'s and still unreadable to the user, no mpv.new left',
+      'ls -l /usr/bin/.my-guard/mpv | cut -c 1-10; ls /usr/bin/.my-guard | grep -c "mpv.new" || true', '-rwx--x--x')
 check('... and the user still can\'t read or copy the guarded program',
       'su dominic -c "cat /usr/bin/.my-guard/mpv >/dev/null; cp /usr/bin/.my-guard/mpv /tmp/mpv-copy4" 2>&1 | '
       'grep -c "Permission denied"', '2')

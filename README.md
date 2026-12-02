@@ -255,7 +255,10 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   programs (see [Permissions](#permissions)) report their crashes
   too, under their own name, with a backtrace without the values of
   function arguments; set-user-ID programs report which program, signal
-  and user, without a backtrace. Neither gives anyone a core dump.
+  and user, without a backtrace. Neither gives anyone a core dump. A
+  program an update replaced while it ran still gets its backtrace (from
+  the old file, which the kernel keeps for the running process); the
+  report says "replaced".
 - **Developer tools**: gdb, strace, ltrace, perf; KVM in the kernel, so
   virtual machines run at full speed if you add QEMU. In the Software app:
   a C compiler (Tiny C Compiler: `tcc hello.c -o hello`), Node.js and
@@ -1507,9 +1510,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   `/proc/PID/exe`: Chromium's own sandbox needs its program to be readable,
   and that opens this too. The other guarded programs can't be debugged
   without root, as nobody may read them; their crash reports (1.9.0) have
-  a backtrace without function arguments and no core dump. A guarded
-  program that crashes after an update replaced it while it ran gets a
-  report without a backtrace.
+  a backtrace without function arguments and no core dump, also when an
+  update replaced the program while it ran (the report then says so, and
+  gdb reads the old file through `/proc/PID/exe`).
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.
