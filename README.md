@@ -267,7 +267,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   much of your home folder it sees; wherever it starts by its name (Start
   menu, run dialog, *Open with*, a terminal) it goes through `my-run`,
   which puts it into such a sandbox when it lacks one of them. Without the
-  microphone it can still play sound, but not record. Kernel hardening (Yama ptrace scope, Landlock,
+  microphone it can still play sound, but not record. (1.10.0) Taking a
+  permission away needs no password, giving one back asks for yours, so a
+  program can't give itself back what you took from it. Kernel hardening (Yama ptrace scope, Landlock,
   hidden kernel addresses, protected links in `/tmp`) and an **audit log**
   (auditd: changes to users, passwords, sudo rules, every sudo; *System
   logs*, *Audit*, as root).
@@ -871,8 +873,26 @@ without asking.
 
 ### Permissions
 
-`~/.config/my-distro/permissions` (Settings, *Permissions*) has a line per
-program that lacks a permission: `mpv camera=no microphone=yes home=read`.
+Your permissions (Settings, *Permissions*) have a line per program that
+lacks a permission: `mpv camera=no microphone=yes home=read`. (1.10.0) They
+are in `/var/lib/my-distro/permissions/USER`, root's (0644: `my-run` and
+`my-guard-exec` read it with your rights), and only `my-perms`
+(`login/my-perms.c`, setuid root) changes it: `my-perms tighten` takes the
+new list on standard input and saves it only when it takes permissions
+away and gives none back (camera and microphone yes > no, the home folder
+full > read > downloads > none), `my-perms set` wants your own password
+on the first line (root: none, and `--user NAME` for another user). The
+Settings app tries `tighten` first and asks for your password only when a
+change gives a permission back (a wrong one: nothing changes, the page
+shows what is saved). Until 1.9.0 the list was
+`~/.config/my-distro/permissions`, which any program running as you could
+change, and so give itself back what you took from it. `my-perms` writes
+only what it understood (comments, odd program names and lines that take
+nothing are left out). The old file is brought over once: by the update
+(`installed-fixups`, as root, for every user that has no list there yet;
+only lines `my-perms` would write) and at every login by `my-run --sync`
+(through `my-perms tighten`, so it can't give back anything root's list
+takes), which then renames it `permissions.old`; it is never read again.
 The Start menu starts programs through `my-run`; a program with a line runs
 in a bubblewrap sandbox like `my-sandbox`: without `/dev/video*` (camera),
 without the sound devices and with only PipeWire's play-only socket
@@ -1298,7 +1318,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 |---|---|
 | `Makefile` | `make desktop` (ISO and update package), `make release-files` (signature), `make packages` / `make release-packages` (Software app), `make run-iso`; `make` / `make run` for the minimal version |
 | `init/init.c` | PID 1 |
-| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files) |
+| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0) |
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
@@ -1332,6 +1352,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
+| `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share` |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
@@ -1432,6 +1453,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   #
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
+bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1498,9 +1520,14 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   lock screens only say their fields and messages.
 - App permissions apply to the Start menu's programs however they are
   started (1.7.0: also past the guard). They limit the programs you start,
-  not you: a program running with your rights can still change your
-  permissions, or start a program that is already running in its sandbox
-  again through `/proc`. A program that is a script guards itself and the
+  not you: a program running with your rights (one without a sandbox, or
+  one that may write your whole home folder, e.g. into
+  `~/.config/openbox/autostart`) can still run code of its own with your
+  rights, and start a program that is already running in its sandbox again
+  through `/proc`. (1.10.0) It can't change your permissions without your
+  password any more, only take more away; but it shares the screen (X11)
+  with the Settings app, so a program that reads the keyboard there could
+  catch the password as you type it. A program that is a script guards itself and the
   real programs it names (`# my-guard-also:`; 1.8.0: the web browser's
   `chromium.bin`), not other files it starts. While Chromium runs, its
   user can start another copy of it past the permissions through

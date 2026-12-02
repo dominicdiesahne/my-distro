@@ -141,6 +141,19 @@ check(vm, 'swap file on', 'cat /proc/swaps', '/swapfile')
 check(vm, 'resume device set', 'cat /sys/power/resume', ':')
 check(vm, 'Hibernate in the Start menu', 'grep Hibernate /etc/my-panel/menu', 'my-hibernate')
 check(vm, 'my-power hibernate --check', 'my-power hibernate --check', 'possible')
+# 1.10.0: app permissions are root's (/var/lib/my-distro/permissions/USER);
+# an update (installed-fixups) brings a user's old ~/.config/my-distro/
+# permissions there, unless one is there already (then that one counts)
+vm.run('rm -f /var/lib/my-distro/permissions/root; mkdir -p /root/.config/my-distro; '
+       'echo "xcalc camera=no home=read" > /root/.config/my-distro/permissions', 30)
+check(vm, 'installed-fixups brings the old permissions file into root\'s place',
+      '/usr/lib/my-distro/installed-fixups / >/dev/null 2>&1; echo LINE=$(grep "^xcalc" /var/lib/my-distro/permissions/root) '
+      'MODE=$(ls -l /var/lib/my-distro/permissions/root | awk \'{ print $1 $3 }\')',
+      'LINE=xcalc camera=no microphone=yes home=read MODE=-rw-r--r--root', 900)
+check(vm, '... once: a changed old file doesn\'t replace it',
+      'echo "xcalc camera=yes" > /root/.config/my-distro/permissions; /usr/lib/my-distro/installed-fixups / >/dev/null 2>&1; '
+      'echo KEPT=$(grep -c "^xcalc camera=no" /var/lib/my-distro/permissions/root)', 'KEPT=1', 900)
+vm.run('rm -f /root/.config/my-distro/permissions', 30)
 if mode == 'crypt':
     check(vm, 'crypt config', 'cat /etc/my-distro/crypt', 'luks_uuid')
     # what an update does at the end: installed-fixups makes the initramfs again
@@ -201,7 +214,7 @@ check(vm, 'efivarfs mounted', 'grep efivarfs /proc/mounts', 'efivarfs')
 check(vm, 'my-secureboot status', 'my-secureboot status', 'installation = shim')
 # per-program permissions: my-run hides the camera (/dev/video*) and the home folder
 check(vm, 'permissions: sandbox shows /dev without camera',
-      'mkdir -p ~/.config/my-distro; echo "ls camera=no microphone=yes home=none" > ~/.config/my-distro/permissions; touch ~/secret.txt; my-run ls /dev | tr "\n" " "; echo; my-run ls ~ | grep -c secret.txt', 'null')
+      '{ echo; echo "ls camera=no microphone=yes home=none"; } | my-perms set; touch ~/secret.txt; my-run ls /dev | tr "\n" " "; echo; my-run ls ~ | grep -c secret.txt', 'null')
 vm.quit()
 
 summary()

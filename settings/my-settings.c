@@ -24,7 +24,9 @@
  *     aloud (my-speak) and the on-screen keyboard (my-keyboard); 0.9.7: the
  *     screen reader (my-reader) on or off
  *   - Permissions page (0.9.7): camera, microphone and home folder per
- *     program, applied by my-run when the Start menu starts it
+ *     program, applied by my-run when the Start menu starts it (1.10.0:
+ *     saved by my-perms, as root; giving a permission back asks for your
+ *     password)
  *
  * `my-settings --apply` only does apply_desktop and exits; Openbox's
  * autostart runs it at every login. Run it yourself after editing the
@@ -33,10 +35,13 @@
  */
 #include <dirent.h>
 #include <gtk/gtk.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "settings.h"
@@ -1116,52 +1121,189 @@ static void build_sound(GtkWidget *stack)
 /* --- Permissions (0.9.7) ---------------------------------------------------- */
 /*
  * Per program: may it use the camera, the microphone, and how much of the
- * home folder may it see. Saved in ~/.config/my-distro/permissions; my-run
- * applies it (with a sandbox) when the Start menu starts the program, and
- * since 1.3.0 also when it is started by its name from anywhere else (the
- * run dialog, "Open with", a terminal): "my-run --sync" puts a small
- * starter for it in ~/.local/share/my-run/bin, which comes first in PATH.
- * A program with every permission has no line there and starts as it always
- * did. The list: the Start menu's programs (system tools left out: they
- * need the system).
+ * home folder may it see. my-run applies it (with a sandbox) when the Start
+ * menu starts the program, and since 1.3.0 also when it is started by its
+ * name from anywhere else (the run dialog, "Open with", a terminal): "my-run
+ * --sync" puts a small starter for it in ~/.local/share/my-run/bin, which
+ * comes first in PATH. A program with every permission has no line and
+ * starts as it always did. The list: the Start menu's programs (system
+ * tools left out: they need the system).
+ *
+ * 1.10.0: saved in /var/lib/my-distro/permissions/USER, root's, through
+ * my-perms (login/my-perms.c): a change that only takes permissions away
+ * ("my-perms tighten") needs nothing; one that gives one back ("my-perms
+ * set") asks for your password here. So a program running as you can't
+ * give itself back what you took from it. Until 1.9.0 the list was
+ * ~/.config/my-distro/permissions, which any program could change.
  */
-#define PERM_FILE ".config/my-distro/permissions"
+#define PERM_DIR "/var/lib/my-distro/permissions"
+#define PERM_TOOL "/usr/bin/my-perms"
 
 struct perm {
 	char prog[64], label[64];
 	int camera, mic;
 	char home[16];                 /* full, read, downloads, none */
+	GtkWidget *cam_w, *mic_w, *home_w;
 };
 static struct perm perms[64];
 static int nperms;
+static GtkWidget *perm_page, *perm_status;
 
-static void perm_save(void)
+static char *perm_path(void)
 {
-	char *path = g_build_filename(g_get_home_dir(), PERM_FILE, NULL), *dir;
-	GString *s = g_string_new("# Permissions of programs (Settings, Permissions; my-run "
-		"applies them).\n# PROGRAM camera=yes|no "
-		"microphone=yes|no home=full|read|downloads|none\n");
+	return g_build_filename(PERM_DIR, g_get_user_name(), NULL);
+}
+
+/* The list as my-perms takes it: a line per program that lacks something */
+static GString *perm_list(void)
+{
+	GString *s = g_string_new(NULL);
 
 	for (int i = 0; i < nperms; i++)
 		if (!perms[i].camera || !perms[i].mic || strcmp(perms[i].home, "full"))
 			g_string_append_printf(s, "%s camera=%s microphone=%s home=%s\n", perms[i].prog,
 			                       perms[i].camera ? "yes" : "no", perms[i].mic ? "yes" : "no",
 			                       perms[i].home);
-	dir = g_path_get_dirname(path);
-	g_mkdir_with_parents(dir, 0755);
-	g_file_set_contents(path, s->str, -1, NULL);
-	/* the starters that apply them outside the Start menu, too */
-	g_spawn_command_line_async("my-run --sync", NULL);
-	g_free(dir);
+	return s;
+}
+
+/* my-perms CMD with INPUT on its standard input; its exit code (1: it
+ * couldn't be started) */
+static int run_perms(const char *cmd, const char *input)
+{
+	const char *argv[] = { PERM_TOOL, cmd, NULL };
+	void (*old)(int);
+	size_t len = strlen(input), done = 0;
+	ssize_t n;
+	GPid pid;
+	int in, st = 0;
+
+	if (!g_spawn_async_with_pipes(NULL, (char **)argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD, NULL,
+	                              NULL, &pid, &in, NULL, NULL, NULL))
+		return 1;
+	old = signal(SIGPIPE, SIG_IGN);      /* (it may stop reading early) */
+	while (done < len) {
+		n = write(in, input + done, len - done);
+		if (n > 0)
+			done += (size_t)n;
+		else if (n < 0 && errno != EINTR)
+			break;
+	}
+	close(in);
+	signal(SIGPIPE, old);
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+	g_spawn_close_pid(pid);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
+/* Asks for your password. NULL = cancelled. */
+static char *perm_ask_password(void)
+{
+	GtkWidget *d = gtk_dialog_new_with_buttons(_("Permissions"),
+		GTK_WINDOW(gtk_widget_get_toplevel(perm_page)), GTK_DIALOG_MODAL,
+		_("Cancel"), GTK_RESPONSE_CANCEL, _("OK"), GTK_RESPONSE_OK, NULL);
+	GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+	GtkWidget *l = gtk_label_new(_("Giving a program a permission back needs your password."));
+	GtkWidget *e = gtk_entry_new();
+	char *pw = NULL;
+
+	gtk_container_set_border_width(GTK_CONTAINER(box), 18);
+	gtk_box_set_spacing(GTK_BOX(box), 10);
+	gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+	gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+	gtk_entry_set_visibility(GTK_ENTRY(e), FALSE);
+	gtk_entry_set_activates_default(GTK_ENTRY(e), TRUE);
+	gtk_box_pack_start(GTK_BOX(box), e, FALSE, FALSE, 0);
+	gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_OK);
+	gtk_widget_show_all(d);
+	if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK)
+		pw = g_strdup(gtk_entry_get_text(GTK_ENTRY(e)));
+	gtk_widget_destroy(d);
+	return pw;
+}
+
+/* What the saved list says, into perms (every permission without a line) */
+static void perm_read(void)
+{
+	char *path = perm_path(), *text = NULL;
+
+	for (int j = 0; j < nperms; j++) {
+		perms[j].camera = perms[j].mic = 1;
+		g_strlcpy(perms[j].home, "full", sizeof perms[j].home);
+	}
+	if (g_file_get_contents(path, &text, NULL, NULL)) {
+		char **lines = g_strsplit(text, "\n", -1);
+
+		for (int i = 0; lines[i]; i++) {
+			char prog[64], cam[8] = "yes", mic[8] = "yes", home[16] = "full";
+
+			if (lines[i][0] == '#' || sscanf(lines[i], "%63s camera=%7s microphone=%7s home=%15s",
+			                                 prog, cam, mic, home) < 1)
+				continue;
+			for (int j = 0; j < nperms; j++)
+				if (!strcmp(perms[j].prog, prog)) {
+					perms[j].camera = strcmp(cam, "no") != 0;
+					perms[j].mic = strcmp(mic, "no") != 0;
+					g_strlcpy(perms[j].home, home, sizeof perms[j].home);
+				}
+		}
+		g_strfreev(lines);
+		g_free(text);
+	}
 	g_free(path);
+}
+
+/* The widgets back to what is saved (after a change that wasn't saved) */
+static void perm_show_saved(void)
+{
+	perm_read();
+	building = 1;
+	for (int i = 0; i < nperms; i++) {
+		if (!perms[i].cam_w)
+			continue;
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(perms[i].cam_w), perms[i].camera);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(perms[i].mic_w), perms[i].mic);
+		gtk_combo_box_set_active_id(GTK_COMBO_BOX(perms[i].home_w), perms[i].home);
+	}
+	building = 0;
+}
+
+static void perm_save(void)
+{
+	GString *s = perm_list();
+	int r = run_perms("tighten", s->str);
+
+	if (r == 3) {                        /* it gives a permission back */
+		char *pw = perm_ask_password(), *input;
+
+		if (!pw)
+			r = -1;
+		else {
+			input = g_strdup_printf("%s\n%s", pw, s->str);
+			r = run_perms("set", input);
+			memset(input, 0, strlen(input));
+			memset(pw, 0, strlen(pw));
+			g_free(input);
+			g_free(pw);
+		}
+	}
+	gtk_label_set_text(GTK_LABEL(perm_status), r == 0 || r == -1 ? "" :
+	                   r == 2 ? _("Wrong password: nothing was changed.") :
+	                   _("The permissions could not be saved."));
+	if (r == 0)
+		/* the starters that apply them outside the Start menu, too */
+		g_spawn_command_line_async("my-run --sync", NULL);
+	else
+		perm_show_saved();
 	g_string_free(s, TRUE);
 }
 
-/* The menu files' programs, with what the permissions file says */
+/* The menu files' programs, with what the saved list says */
 static void perm_load(void)
 {
 	const char *menus[] = { "/etc/my-panel/menu", "/var/lib/my-pkg/menu" };
-	char *path = g_build_filename(g_get_home_dir(), PERM_FILE, NULL), *text = NULL;
+	char *text = NULL;
 
 	nperms = 0;
 	for (size_t m = 0; m < G_N_ELEMENTS(menus); m++) {
@@ -1188,10 +1330,9 @@ static void perm_load(void)
 			    strcmp(prog, "openbox") && strcmp(prog, "pcmanfm")) {
 				struct perm *p = &perms[nperms++];
 
+				memset(p, 0, sizeof *p);
 				g_strlcpy(p->prog, prog, sizeof p->prog);
 				g_strlcpy(p->label, _(f[0]), sizeof p->label);
-				p->camera = p->mic = 1;
-				g_strlcpy(p->home, "full", sizeof p->home);
 			}
 			g_free(prog);
 			g_strfreev(f);
@@ -1199,30 +1340,13 @@ static void perm_load(void)
 		g_strfreev(lines);
 		g_free(text);
 	}
-	if (g_file_get_contents(path, &text, NULL, NULL)) {
-		char **lines = g_strsplit(text, "\n", -1);
-
-		for (int i = 0; lines[i]; i++) {
-			char prog[64], cam[8] = "yes", mic[8] = "yes", home[16] = "full";
-
-			if (lines[i][0] == '#' || sscanf(lines[i], "%63s camera=%7s microphone=%7s home=%15s",
-			                                 prog, cam, mic, home) < 1)
-				continue;
-			for (int j = 0; j < nperms; j++)
-				if (!strcmp(perms[j].prog, prog)) {
-					perms[j].camera = strcmp(cam, "no") != 0;
-					perms[j].mic = strcmp(mic, "no") != 0;
-					g_strlcpy(perms[j].home, home, sizeof perms[j].home);
-				}
-		}
-		g_strfreev(lines);
-		g_free(text);
-	}
-	g_free(path);
+	perm_read();
 }
 
 static void on_perm_check(GtkToggleButton *b, gpointer field)
 {
+	if (building)
+		return;
 	*(int *)field = gtk_toggle_button_get_active(b);
 	perm_save();
 }
@@ -1232,7 +1356,7 @@ static void on_perm_home(GtkComboBox *c, gpointer d)
 	struct perm *p = d;
 	const char *id = gtk_combo_box_get_active_id(c);
 
-	if (id) {
+	if (id && !building) {
 		g_strlcpy(p->home, id, sizeof p->home);
 		perm_save();
 	}
@@ -1245,14 +1369,22 @@ static void build_permissions(GtkWidget *stack)
 		"the Start menu, the run dialog, \"Open with\" or a terminal. A program without the "
 		"microphone can still play sound, but can't record anything. Without the whole home "
 		"folder it sees only Downloads (or nothing) and keeps its own settings separately."));
-	int y = 1;
+	GtkWidget *l2 = gtk_label_new(_("Taking a permission away needs no password. Giving one "
+		"back asks for yours, so a program can't give itself back what you took from it."));
+	int y = 2;
 
 	gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(l), 0);
 	gtk_label_set_max_width_chars(GTK_LABEL(l), 60);
 	gtk_style_context_add_class(gtk_widget_get_style_context(l), "dim-label");
 	gtk_grid_attach(GTK_GRID(g), l, 0, 0, 4, 1);
+	gtk_label_set_line_wrap(GTK_LABEL(l2), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(l2), 0);
+	gtk_label_set_max_width_chars(GTK_LABEL(l2), 60);
+	gtk_style_context_add_class(gtk_widget_get_style_context(l2), "dim-label");
+	gtk_grid_attach(GTK_GRID(g), l2, 0, 1, 4, 1);
 	gtk_grid_set_row_spacing(GTK_GRID(g), 8);
+	perm_page = g;
 	gtk_grid_attach(GTK_GRID(g), gtk_label_new(_("Camera")), 1, y, 1, 1);
 	gtk_grid_attach(GTK_GRID(g), gtk_label_new(_("Microphone")), 2, y, 1, 1);
 	gtk_grid_attach(GTK_GRID(g), gtk_label_new(_("Home folder")), 3, y++, 1, 1);
@@ -1279,7 +1411,13 @@ static void build_permissions(GtkWidget *stack)
 		gtk_grid_attach(GTK_GRID(g), cam, 1, y, 1, 1);
 		gtk_grid_attach(GTK_GRID(g), mic, 2, y, 1, 1);
 		gtk_grid_attach(GTK_GRID(g), home, 3, y, 1, 1);
+		p->cam_w = cam;
+		p->mic_w = mic;
+		p->home_w = home;
 	}
+	perm_status = gtk_label_new("");
+	gtk_label_set_xalign(GTK_LABEL(perm_status), 0);
+	gtk_grid_attach(GTK_GRID(g), perm_status, 0, y, 4, 1);
 }
 
 /* --- Language ------------------------------------------------------------- */

@@ -148,10 +148,12 @@ try:
         check('... its chromium.bin started directly by a user: Permission denied',
               as_user(DIRECT) + ' 2>&1 | grep -c "Permission denied"', '2')
         check('... with restricted permissions (my-run\'s sandbox, its open file there)',
-              as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=read" '
-                      '> ~/.config/my-distro/permissions; chromium --headless --disable-gpu --dump-dom '
-                      'data:text/html,RESTRICTED-NEW 2>/dev/null | grep -o RESTRICTED-NEW; '
-                      'rm -f ~/.config/my-distro/permissions'), 'RESTRICTED-NEW', 600)
+              # (1.10.0: the permissions are root's, changed through my-perms;
+              # root sets them for dominic, no password)
+              'printf "\\nchromium camera=no microphone=yes home=read\\n" | my-perms set --user dominic; ' +
+              as_user('chromium --headless --disable-gpu --dump-dom '
+                      'data:text/html,RESTRICTED-NEW 2>/dev/null | grep -o RESTRICTED-NEW') +
+              '; echo | my-perms set --user dominic', 'RESTRICTED-NEW', 600)
         vm.run(as_user('(chromium --headless --disable-gpu --remote-debugging-port=9223 about:blank '
                        '>/dev/null 2>&1 &)'), 30)
         time.sleep(20)

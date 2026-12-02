@@ -31,6 +31,23 @@ def as_user(cmd):
             "export $(tr \"\\0\" \"\\n\" < /proc/$(pidof openbox | cut -d\" \" -f1)/environ | "
             "grep DBUS_SESSION_BUS_ADDRESS); " + cmd + "'")
 
+# 1.10.0: the app permissions are root's (/var/lib/my-distro/permissions/USER,
+# 0644), changed only through my-perms: "tighten" (only takes permissions
+# away) needs nothing, "set" the user's password on its first line (root
+# needs none and names the user: --user NAME). (No single quotes: as_user.)
+PERMS = '/var/lib/my-distro/permissions/dominic'
+def perms_add(line):
+    """shell, as dominic: LINE added to his permissions (takes away only)"""
+    return '{ grep -v "^#" %s 2>/dev/null; echo "%s"; } | my-perms tighten' % (PERMS, line)
+
+def perms_del(prog):
+    """shell, as dominic: PROG's line taken out (gives back: his password)"""
+    return '{ echo dominic; grep -v "^#" %s 2>/dev/null | grep -v "^%s "; } | my-perms set' % (PERMS, prog)
+
+def perms_put(lines):
+    """shell, as root: dominic's permissions are LINES ("\\\\n" after each)"""
+    return 'printf "\\n%s" | my-perms set --user dominic' % lines
+
 def procs(text):
     """shell: P = the PIDs whose command line contains TEXT (the image's
     BusyBox has no pgrep or pkill)"""
@@ -475,8 +492,7 @@ check('... and without the reader xterm starts as it is', 'echo N=$(ps | grep -v
 vm.run(kill_f('/usr/libexec/xterm -geometry 80x20'), 30)
 # 7. permissions: mpv may not use the camera nor see the home folder
 vm.run('modprobe vivid; sleep 3; ls /dev/video*', 60)
-vm.run("su dominic -c 'mkdir -p ~/.config/my-distro; echo \"ls camera=no microphone=yes home=none\" "
-       "> ~/.config/my-distro/permissions'", 30)
+vm.run(perms_put('ls camera=no microphone=yes home=none\\n'), 30)
 # (0.9.9: on the live system too; until 0.9.8 bwrap failed here with
 # "pivot_root: Invalid argument" and this was only checked in t_install.py)
 check('camera there outside the sandbox', 'ls /dev/video*', '/dev/video')
@@ -494,6 +510,31 @@ print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], out[-300:], flu
 # (a program without a line in the permissions file: find, not ls)
 check('permissions: without a line it runs normally',
       as_user('my-run --menu "find /dev -maxdepth 1 -name video*"'), '/dev/video')
+# 1.10.0: the permissions are root's; the user (and so any program running
+# as the user) can't change the file, can't give a permission back without
+# the password, and can take one away without it
+check('permissions: the file is root\'s, 0644', 'ls -l ' + PERMS + ' | awk \'{ print $1, $3, $4 }\'',
+      '-rw-r--r-- root root')
+check('... the user can\'t write, replace or remove it',
+      'D=$(su dominic -c "echo ls > ' + PERMS + '; mv ' + PERMS + ' /tmp/p; rm -f ' + PERMS + '; '
+      'cp /dev/null ' + PERMS + '" 2>&1 | grep -c denied); echo DENIED=$D KEPT=$(grep -c "^ls camera=no" ' + PERMS + ')',
+      'DENIED=4 KEPT=1')
+check('... nor does the old file in ~/.config count: my-run doesn\'t read it',
+      as_user('mkdir -p ~/.config/my-distro; echo "ls camera=yes microphone=yes home=full" '
+              '> ~/.config/my-distro/permissions; echo SEEN=$(my-run ls ~ | grep -c secret.txt); '
+              'rm -f ~/.config/my-distro/permissions'), 'SEEN=0')
+KEPT = ' KEPT=$(grep -c "^ls camera=no" ' + PERMS + ')'
+check('a program running as the user can\'t give a permission back (my-perms tighten: 3)',
+      as_user('grep -v "^#" ' + PERMS + ' | grep -v "^ls " | my-perms tighten; echo RC=$?' + KEPT), 'RC=3 KEPT=1')
+check('... nor with a wrong password (my-perms set: 2)',
+      as_user('{ echo wrong; grep -v "^#" ' + PERMS + ' | grep -v "^ls "; } | my-perms set; echo RC=$?' + KEPT),
+      'RC=2 KEPT=1')
+check('... --user is for root only', as_user('echo | my-perms set --user root; echo RC=$?'), 'RC=1')
+SEEN = ' SEEN=$(my-run ls ~ | grep -c secret.txt)'
+check('with the right password it can (the home folder back: ls sees it)',
+      as_user(perms_del('ls') + '; echo RC=$?' + SEEN), 'RC=0 SEEN=1')
+check('taking it away again needs no password (tighten)',
+      as_user(perms_add('ls camera=no microphone=yes home=none') + '; echo RC=$?' + SEEN), 'RC=0 SEEN=0')
 # 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv; the
 # sandbox shows as a mount namespace of its own, its name stays /usr/bin/mpv.
 # 1.7.0: the program is in /usr/bin/.my-guard (root, group my-guard, 0710),
@@ -530,7 +571,7 @@ MPV_NS = (MPV_P + 'echo P=$p; tr "\\0" " " < /proc/$p/cmdline; echo; '
 # while it runs, /proc/PID/exe doesn't give it to the user either (the
 # kernel keeps a program nobody may read out of others' reach)
 MPV_EXE = MPV_P + 'su dominic -c "cat /proc/$p/exe >/tmp/mpv-copy3" 2>&1; ls -l /tmp/mpv-copy3 2>&1'
-vm.run(as_user('echo mpv camera=no microphone=yes home=none >> ~/.config/my-distro/permissions'), 30)
+vm.run(as_user(perms_add('mpv camera=no microphone=yes home=none')), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('started by its full path, mpv runs in its sandbox, named /usr/bin/mpv', MPV_NS, 'OWN-MOUNTS')
 check('... and it is the program from .my-guard (my-guard-exec\'s open file)',
@@ -567,7 +608,7 @@ def guarded_crash(where):
 
 guarded_crash('in its sandbox')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
-vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions'), 30)
+vm.run(as_user(perms_del('mpv')), 30)
 vm.run(as_user('(/usr/bin/mpv --idle=yes --vo=null --ao=null >/tmp/mpv.log 2>&1 &); sleep 8'), 60)
 check('... without its line it runs as it is', MPV_NS, 'SAME-MOUNTS')
 check('... named /usr/bin/mpv, the program from .my-guard',
@@ -588,23 +629,22 @@ check('... and the user still can\'t read or copy the guarded program',
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)
 check('the Start menu still starts it (my-run --menu)', as_user('my-run --menu "mpv --version" | head -1'), 'mplayer2')
 check('... by name and by full path, with and without a line',
-      as_user('mpv --version | head -1; /usr/bin/mpv --version | head -1; '
-              'echo mpv camera=no microphone=no home=read >> ~/.config/my-distro/permissions; '
-              'mpv --version | head -1; /usr/bin/mpv --version | head -1; '
-              'sed -i /^mpv/d ~/.config/my-distro/permissions') + ' | grep -c mplayer2', '4')
+      as_user('mpv --version | head -1; /usr/bin/mpv --version | head -1; ' +
+              perms_add('mpv camera=no microphone=no home=read') + '; '
+              'mpv --version | head -1; /usr/bin/mpv --version | head -1; ' +
+              perms_del('mpv')) + ' | grep -c mplayer2', '4')
 # my-sandbox goes past the starter (in the hidden home folder) and the guard
 # (1.7.0: through my-guard-exec --sandbox and my-run --guarded)
-vm.run(as_user('echo mpv camera=no microphone=yes home=read >> ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user(perms_add('mpv camera=no microphone=yes home=read') + '; my-run --sync'), 30)
 check('my-sandbox starts a program that has a starter and a guard',
       as_user('PATH=$HOME/.local/share/my-run/bin:$PATH my-sandbox mpv --version 2>&1 | head -1'), 'mplayer2')
-vm.run(as_user('sed -i /^mpv/d ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user(perms_del('mpv') + '; my-run --sync'), 30)
 # 1.3.0: without the microphone a program still plays sound (PipeWire's
 # play-only socket), but can't record or see the microphone (it sees the speakers);
 # and the permissions apply when it is started by name from anywhere
 # (my-run --sync's starters, first in PATH)
-vm.run("su dominic -c 'printf \"speaker-test camera=yes microphone=no home=full\\n"
-       "arecord camera=yes microphone=no home=full\\npw-cli camera=yes microphone=no home=full\\n\" "
-       "> ~/.config/my-distro/permissions'", 30)
+vm.run(perms_put('speaker-test camera=yes microphone=no home=full\\n'
+                 'arecord camera=yes microphone=no home=full\\npw-cli camera=yes microphone=no home=full\\n'), 30)
 check('my-run --sync makes the starters', as_user('my-run --sync; ls ~/.local/share/my-run/bin | tr "\\n" " "'),
       'speaker-test')
 check('the starter calls my-run with the real program', as_user('cat ~/.local/share/my-run/bin/arecord'),
@@ -648,14 +688,30 @@ vm.run('base64 -d /tmp/probe.b64 > /home/dominic/pa_probe.py; chown dominic /hom
 check('PulseAudio\'s play-only socket', 'ls -l /run/user/1000/pulse/native-play', 'native-play')
 check('control: an unrestricted PulseAudio client sees the microphone',
       as_user('python3 ~/pa_probe.py /run/user/1000/pulse/native'), 'SINKS-HAVE-OUTPUT=1 SOURCES-HAVE-INPUT=1')
-vm.run("su dominic -c 'echo \"python3 camera=yes microphone=no home=full\" >> ~/.config/my-distro/permissions'", 30)
+vm.run(as_user(perms_add('python3 camera=yes microphone=no home=full')), 30)
 vm.run(as_user('(my-run python3 ~/pa_probe.py /run/user/1000/pulse/native 20 >/tmp/pa.log 2>&1 &); sleep 8'), 60)
 check('a sandboxed PulseAudio client is play-only, even when it says otherwise',
       as_user('pw-cli ls Client | grep -B12 -A12 pa-probe | grep -o "client.access = \\"[a-z-]*\\""'), 'my-play')
 time.sleep(14)
 check('... it sees the speakers, but no microphone', 'cat /tmp/pa.log', 'SINKS-HAVE-OUTPUT=1 SOURCES-HAVE-INPUT=0')
-vm.run("su dominic -c 'rm -f ~/.config/my-distro/permissions'; " + as_user('my-run --sync'), 30)
+vm.run(perms_put('') + '; ' + as_user('my-run --sync'), 30)
 check('no starters left without permissions', as_user('echo N=$(ls ~/.local/share/my-run/bin | wc -l)'), 'N=0')
+# 1.10.0: the old ~/.config/my-distro/permissions of 1.9.0 is brought over
+# once by "my-run --sync" (each login): as "my-perms tighten", so only when
+# it takes away from what root's file says; then renamed permissions.old
+vm.run(as_user('mkdir -p ~/.config/my-distro; echo "xcalc camera=no microphone=yes home=none" '
+               '> ~/.config/my-distro/permissions; my-run --sync'), 30)
+check('migration: my-run --sync brings the old file into root\'s place',
+      'echo LINE=$(grep "^xcalc" ' + PERMS + ') MODE=$(ls -l ' + PERMS + ' | cut -c 1-10)',
+      'LINE=xcalc camera=no microphone=yes home=none MODE=-rw-r--r--')
+check('... renames the old one, makes the starter',
+      as_user('echo OLD=$(ls ~/.config/my-distro/ | grep permissions) STARTER=$(ls ~/.local/share/my-run/bin)'),
+      'OLD=permissions.old STARTER=xcalc')
+vm.run(as_user('echo "xcalc camera=yes microphone=yes home=full" > ~/.config/my-distro/permissions; my-run --sync'), 30)
+check('... an old file that gives back changes nothing (root\'s counts), and is renamed too',
+      'echo KEPT=$(grep -c "^xcalc camera=no" ' + PERMS + ') OLD=$(ls /home/dominic/.config/my-distro/permissions '
+      '2>/dev/null | wc -l)', 'KEPT=1 OLD=0')
+vm.run(perms_put('') + '; ' + as_user('rm -f ~/.config/my-distro/permissions.old; my-run --sync'), 30)
 vm.run(as_user('my-settings --page permissions >/dev/null 2>&1 &'), 30)
 time.sleep(40)
 vm.shot(SHOTS + '/07-settings-permissions.png')
@@ -784,8 +840,7 @@ check('... the starter behind it, started directly, goes through the guard',
 # sandbox, chromium.bin from its open file there, Chromium's sandbox inside
 # (home=downloads: a home of its own it can write; with home=read Chromium
 # can't make its profile, also not headless's temporary one)
-vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=downloads" '
-               '>> ~/.config/my-distro/permissions'), 30)
+vm.run(as_user(perms_add('chromium camera=no microphone=yes home=downloads')), 30)
 check('with restricted permissions Chromium shows a page (headless, in its sandbox)',
       as_user('chromium --headless --disable-gpu --dump-dom data:text/html,RESTRICTED-PAGE 2>/tmp/chr-perm.log | '
               'grep -o RESTRICTED-PAGE; echo NOSANDBOX=$(grep -c "No usable sandbox" /tmp/chr-perm.log)'),
@@ -797,7 +852,7 @@ check('... it runs in a mount namespace of its own (my-run\'s sandbox), from .my
       'done; echo B=$B; readlink /proc/$B/exe; [ -n "$B" ] && '
       '[ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
 vm.run(kill_f('remote-debugging-port=9226') + '; sleep 2; ' +
-       as_user('sed -i /^chromium/d ~/.config/my-distro/permissions'), 30)
+       as_user(perms_del('chromium')), 30)
 # its window, with the screen reader on: Chromium then tells AT-SPI what is
 # on the page (the chromium wrapper adds --force-renderer-accessibility).
 # Which page it shows: asked through its debugging port (test only; that
@@ -1027,8 +1082,7 @@ vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop')
 # sandbox's home (~/.local/share/my-sandbox/chromium), where its tabs stay.
 vm.run('mkdir -p /home/dominic/Downloads; cp /tmp/page.html /home/dominic/Downloads/page.html; '
        'chown -R dominic /home/dominic/Downloads', 30)
-vm.run(as_user('mkdir -p ~/.config/my-distro; echo "chromium camera=no microphone=yes home=downloads" '
-               '>> ~/.config/my-distro/permissions; my-run --sync'), 30)
+vm.run(as_user(perms_add('chromium camera=no microphone=yes home=downloads') + '; my-run --sync'), 30)
 vm.run(as_user('(chromium --no-first-run --remote-debugging-port=9222 file:///home/dominic/Downloads/page.html '
                '>/tmp/chr-sbx.log 2>&1 &)'), 30)
 time.sleep(90)
@@ -1061,7 +1115,7 @@ nav('ctrl-alt-shift-h', '... and its page (its window names the PID it has in th
 # ... and "Web browser (sandbox)" (my-sandbox chromium, no permissions line):
 # through my-sandbox again, with its options
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; ' +
-       as_user('my-reader --stop; sed -i /^chromium/d ~/.config/my-distro/permissions; my-run --sync'), 60)
+       as_user('my-reader --stop; ' + perms_del('chromium') + '; my-run --sync'), 60)
 time.sleep(5)
 vm.run(as_user('(my-sandbox chromium --no-first-run --remote-debugging-port=9222 '
                'file:///home/dominic/Downloads/page.html >/tmp/chr-sbx.log 2>&1 &)'), 30)

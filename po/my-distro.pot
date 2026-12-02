@@ -674,6 +674,9 @@ msgstr ""
 msgid "German (Switzerland)"
 msgstr ""
 
+msgid "Giving a program a permission back needs your password."
+msgstr ""
+
 msgid "Go back"
 msgstr ""
 
@@ -1521,6 +1524,9 @@ msgstr ""
 msgid "TIME"
 msgstr ""
 
+msgid "Taking a permission away needs no password. Giving one back asks for yours, so a program can't give itself back what you took from it."
+msgstr ""
+
 msgid "Taskbar"
 msgstr ""
 
@@ -1620,6 +1626,9 @@ msgid "The name can't contain \":\"."
 msgstr ""
 
 msgid "The old settings are back."
+msgstr ""
+
+msgid "The permissions could not be saved."
 msgstr ""
 
 msgid "The previous version is back. Restart the computer to finish."
@@ -1885,6 +1894,9 @@ msgid "Wrong password"
 msgstr ""
 
 msgid "Wrong password."
+msgstr ""
+
+msgid "Wrong password: nothing was changed."
 msgstr ""
 
 msgid "Wrong password: nothing was done."
