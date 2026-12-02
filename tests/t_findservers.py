@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Host-level test of find-servers' choice of addresses (1.8.0): no VM needed.
 python3 tests/t_findservers.py"""
-import fcntl, importlib.machinery, importlib.util, ipaddress, os, struct, subprocess, sys, tempfile, time
+import fcntl, importlib.machinery, importlib.util, ipaddress, json, os, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, '..', 'desktop', 'overlay', 'usr', 'lib', 'my-distro', 'find-servers')
@@ -187,5 +187,167 @@ with tempfile.TemporaryDirectory() as d:
     t0 = time.time()
     bg(MY_FIND_BG_RATE='200', MY_FIND_BG_LIMIT='200')
     check('real rate: 200 addresses at 200 per second take 0.8 s or more', time.time() - t0 >= 0.8)
+
+# 1.10.0: the walk from the session (--session): off switch, battery, network change,
+# the low rate, and stepping aside for the window's walk
+with tempfile.TemporaryDirectory() as d:
+    sf = os.path.join(d, 'settings')
+    for text, want, what in (('', True, 'no line'), ('find_servers = off\n', False, 'off'),
+                             ('find_servers = off\nfind_servers = on\n', True, 'the last line wins'),
+                             ('  find_servers=No \n', False, 'no, with spaces'),
+                             ('find_servers =\n', True, 'empty value: on'), ('theme = teal\n', True, 'other keys only')):
+        open(sf, 'w').write(text)
+        os.environ['MY_FIND_SETTINGS'] = sf
+        os.environ.pop('MY_FIND_AUTO', None)
+        check('auto_enabled: %s' % what, fs.auto_enabled() == want)
+    os.environ['MY_FIND_AUTO'] = '0'
+    open(sf, 'w').write('')
+    check('auto_enabled: MY_FIND_AUTO=0 switches it off', not fs.auto_enabled())
+    del os.environ['MY_FIND_AUTO']
+    del os.environ['MY_FIND_SETTINGS']
+    pw = os.path.join(d, 'power')
+    for name, typ, status in (('AC', 'Mains', 'Unknown'), ('BAT0', 'Battery', 'Charging')):
+        os.makedirs(os.path.join(pw, name))
+        open(os.path.join(pw, name, 'type'), 'w').write(typ + '\n')
+        open(os.path.join(pw, name, 'status'), 'w').write(status + '\n')
+    os.environ['MY_FIND_POWER'] = pw
+    check('battery charging: not on battery', not fs.on_battery())
+    open(os.path.join(pw, 'BAT0', 'status'), 'w').write('Discharging\n')
+    check('battery discharging: on battery', fs.on_battery())
+    open(os.path.join(pw, 'BAT0', 'status'), 'w').write('Full\n')
+    check('battery full: not on battery', not fs.on_battery())
+    os.environ['MY_FIND_POWER'] = os.path.join(d, 'nothing')
+    check('no power supplies (a desktop): not on battery', not fs.on_battery())
+    del os.environ['MY_FIND_POWER']
+    check('network_key changes with the address', fs.network_key([I('10.1.0.9/16')]) != fs.network_key([I('10.1.0.10/16')]))
+
+    state = os.path.join(d, 'st')
+    cache = os.path.join(state, 'servers')
+    asked_log = os.path.join(d, 'asked')
+    win_log = os.path.join(d, 'win')
+    ifile = os.path.join(d, 'ifaces')
+    base = dict(os.environ, MY_FIND_CACHE=cache, MY_FIND_ARP='/dev/null', MY_FIND_BG_LOG=asked_log,
+                MY_FIND_SETTINGS=sf, MY_FIND_POWER=os.path.join(d, 'nothing'), MY_FIND_NET_CHECK='0.2')
+    base.pop('DISPLAY', None)
+    base.pop('MY_FIND_AUTO', None)
+    open(sf, 'w').write('')
+
+    def lines(path):
+        try:
+            return open(path).read().split()
+        except OSError:
+            return []
+
+    def start(args=('--session',), **kw):
+        return subprocess.Popen([sys.executable, PATH] + list(args), env=dict(base, **kw),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def until(f, secs=15):
+        end = time.time() + secs
+        while time.time() < end:
+            if f():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def stop(p):
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+    # switched off: it ends at once and asks nothing
+    open(sf, 'w').write('find_servers = off\n')
+    p = start(MY_FIND_IFACE='10.1.77.9/16')
+    p.wait(10)
+    check('--session off in the settings: ends at once, asks nothing', p.returncode == 0 and not lines(asked_log))
+    open(sf, 'w').write('')
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_AUTO='0')
+    p.wait(10)
+    check('--session with MY_FIND_AUTO=0: ends at once, asks nothing', p.returncode == 0 and not lines(asked_log))
+
+    # a network that is too small or too big: nothing, but it stays (the network may change)
+    for ifc in ('192.168.1.5/24', '10.0.0.1/8'):
+        p = start(MY_FIND_IFACE=ifc)
+        time.sleep(1.5)
+        check('--session on %s: asks nothing' % ifc, p.poll() is None and not lines(asked_log))
+        stop(p)
+
+    # on the battery: pauses
+    os.makedirs(os.path.join(d, 'bp', 'BAT0'))
+    open(os.path.join(d, 'bp', 'BAT0', 'type'), 'w').write('Battery\n')
+    open(os.path.join(d, 'bp', 'BAT0', 'status'), 'w').write('Discharging\n')
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_POWER=os.path.join(d, 'bp'))
+    time.sleep(2)
+    check('--session on battery: asks nothing', p.poll() is None and not lines(asked_log))
+    stop(p)
+
+    # the low rate: 10 per second in chunks of 5, from the network start
+    p = start(MY_FIND_IFACE='10.1.77.9/16')
+    time.sleep(4)
+    stop(p)
+    n = len(lines(asked_log))
+    check('--session rate: about 10 addresses a second (got %d in 4 s)' % n, 25 <= n <= 50
+          and lines(asked_log)[0] == '10.1.0.1')
+    check('--session keeps the place', True and
+          json.load(open(os.path.join(state, 'scan-progress')))['10.1.0.0/16']['done'] >= 25)
+
+    # pausing on the battery in the middle, going on when it is mains again
+    open(asked_log, 'w').close()
+    bp = os.path.join(d, 'bp')
+    open(os.path.join(bp, 'BAT0', 'status'), 'w').write('Charging\n')
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_POWER=bp, MY_FIND_BG_RATE='100')
+    until(lambda: len(lines(asked_log)) > 20)
+    open(os.path.join(bp, 'BAT0', 'status'), 'w').write('Discharging\n')
+    time.sleep(1)
+    n1 = len(lines(asked_log))
+    time.sleep(1.5)
+    check('--session: stops asking when the battery discharges', len(lines(asked_log)) == n1 and p.poll() is None)
+    open(os.path.join(bp, 'BAT0', 'status'), 'w').write('Charging\n')
+    check('--session: goes on when on mains again (within 30 s)', until(lambda: len(lines(asked_log)) > n1 + 20, 40))
+    stop(p)
+
+    # the network changes: it goes on with the new one; the old one keeps its place
+    os.remove(os.path.join(state, 'scan-progress'))
+    open(asked_log, 'w').close()
+    open(ifile, 'w').write('10.1.77.9/16')
+    p = start(MY_FIND_IFACE='@' + ifile, MY_FIND_BG_RATE='100')
+    check('--session: walks the first network', until(lambda: len(lines(asked_log)) > 30))
+    open(ifile, 'w').write('10.2.0.9/20')
+    check('--session: the network changed, it walks the new one from its start',
+          until(lambda: '10.2.0.1' in lines(asked_log)))
+    prog = json.load(open(os.path.join(state, 'scan-progress')))
+    check('--session: the old network keeps its place', prog['10.1.0.0/16']['done'] >= 25)
+    stop(p)
+    n_old = prog['10.1.0.0/16']['done']
+    open(asked_log, 'w').close()
+    open(ifile, 'w').write('10.1.77.9/16')
+    p = start(MY_FIND_IFACE='@' + ifile, MY_FIND_BG_RATE='100')
+    until(lambda: len(lines(asked_log)) > 5)
+    stop(p)
+    check('--session: back on the first network it goes on where it stopped',
+          lines(asked_log)[0] == str(ipaddress.ip_network('10.1.0.0/16')[n_old + 1]))
+
+    # the window takes over: the session walk steps aside, the window walks faster, the session goes on after
+    for f in (asked_log, win_log):
+        open(f, 'w').close()
+    p = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_BG_RATE='100')
+    until(lambda: len(lines(asked_log)) > 20)
+    check('lock file names the session walk', open(os.path.join(state, 'scan.lock')).read().endswith(' session\n'))
+    w = start(('--background',), MY_FIND_IFACE='10.1.77.9/16', MY_FIND_BG_LOG=win_log, MY_FIND_BG_RATE='1000',
+              MY_FIND_BG_LIMIT='300')
+    w.wait(30)
+    check('window: walks although the session walk had the lock (300 addresses)', w.returncode == 0
+          and len(lines(win_log)) == 300)
+    s1 = len(lines(asked_log))
+    check('session goes on after the window closed', until(lambda: len(lines(asked_log)) > s1 + 20, 30))
+    check('session is the only one left, holds the lock', p.poll() is None
+          and open(os.path.join(state, 'scan.lock')).read().endswith(' session\n'))
+    # a second session walk does not start
+    p2 = start(MY_FIND_IFACE='10.1.77.9/16', MY_FIND_BG_LOG=os.path.join(d, 'second'))
+    p2.wait(10)
+    check('a second --session ends at once', p2.returncode == 0 and not lines(os.path.join(d, 'second')))
+    stop(p)
 
 sys.exit(1 if bad else 0)

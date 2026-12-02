@@ -688,6 +688,25 @@ vm.run(as_user('my-share smb://nas/files/photos >/dev/null 2>&1 &'), 30)
 time.sleep(15)
 vm.shot(SHOTS + '/08c-smb-mounted-already.png')
 check('a mounted share opens without asking', 'echo N=$(ps | grep -v grep | grep -c "my-share smb")', 'N=0')
+# 1.10.0: smb://server/share/sub/dir opens the file manager inside the mount
+# (the folder is written to MY_SHARE_OPEN_LOG too); %20 is a space; a file
+# opens its folder; a path that isn't there opens the share's top folder
+vm.run('mkdir -p "/media/nas-files/photos/2024 holiday" /media/nas-files/docs && '
+       'echo x > "/media/nas-files/photos/2024 holiday/a b.txt" && chmod -R a+rX /media/nas-files; true', 30)
+OPENED = 'rm -f /tmp/ms.log; MY_SHARE_OPEN_LOG=/tmp/ms.log my-share "%s" >/dev/null 2>&1; sleep 1; cat /tmp/ms.log | tr "\\n" "|"'
+check('smb:// with a sub folder opens it in the mount', as_user(OPENED % 'smb://nas/files/photos'),
+      '/media/nas-files/photos|')
+check('... a deeper folder, with %20', as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/'),
+      '/media/nas-files/photos/2024 holiday|')
+check('... with a user name in the link', as_user(OPENED % 'smb://anna@nas/files/photos/2024%20holiday'),
+      '/media/nas-files/photos/2024 holiday|')
+check('... a file opens its folder', as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/a%20b.txt'),
+      '/media/nas-files/photos/2024 holiday|')
+check('... a missing path opens the share\'s top folder', as_user(OPENED % 'smb://nas/files/photos/nothere/deeper'),
+      '/media/nas-files|')
+check('... a path going up opens the share\'s top folder', as_user(OPENED % 'smb://nas/files/photos/../../etc'),
+      '/media/nas-files|')
+check('... the share alone opens its top folder', as_user(OPENED % 'smb://nas/files'), '/media/nas-files|')
 vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
 # 1.7.0: udev's "remove" for a partition (also when the installer changes a
 # partition table) unmounts it only if automount mounted it in /media; the
@@ -1125,6 +1144,36 @@ check('find-servers --background walks the pretend /16 and finds the NetBIOS-onl
       'OLDNAS=10.0.2.201', 120)
 check('... remembers it', as_user('cat ~/.cache/my-distro/servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201')
 check('... and where it stopped', as_user('cat ~/.cache/my-distro/scan-progress; echo'), '"10.0.0.0/16": {"done": 800')
+# 1.10.0: the same walk from the session, without the window (find-servers
+# --session, started by the autostart ~45 s after login: stop that one first,
+# keepalive too, or it starts again)
+vm.run(kill_f('my-keepalive /usr/lib/my-distro/find-servers') + '; ' + kill_f('find-servers --session') + '; sleep 2; '
+       + kill_f('find-servers --session'), 30)
+check('the autostart starts the session walk (find-servers --session)', 'grep -c "find-servers --session" '
+      '/usr/lib/my-distro/autostart', '1')
+SESSION_HOOKS = 'MY_FIND_IFACE=10.0.2.15/16 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
+CLEAN_WALK = 'rm -rf ~/.cache/my-distro/servers ~/.cache/my-distro/scan-progress ~/.cache/my-distro/scan.lock; '
+check('the session walk starts and finds the NetBIOS-only server', as_user(
+      CLEAN_WALK + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
+      'cat ~/.cache/my-distro/servers | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
+check('... and keeps where it stopped', as_user('cat ~/.cache/my-distro/scan-progress; echo'), '"10.0.0.0/16": {"done": 800')
+check('... the off switch (MY_FIND_AUTO=0) asks nothing', as_user(
+      CLEAN_WALK + 'MY_FIND_AUTO=0 ' + SESSION_HOOKS + '/usr/lib/my-distro/find-servers --session; '
+      'ls ~/.cache/my-distro/scan-progress 2>&1'), 'No such file')
+check('... the off switch (find_servers = off in the settings) asks nothing', as_user(
+      CLEAN_WALK + 'mkdir -p ~/.config/my-distro; cp ~/.config/my-distro/settings /tmp/settings.save 2>/dev/null; '
+      'echo "find_servers = off" >> ~/.config/my-distro/settings; ' + SESSION_HOOKS +
+      '/usr/lib/my-distro/find-servers --session; ls ~/.cache/my-distro/scan-progress 2>&1; '
+      'if [ -f /tmp/settings.save ]; then cp /tmp/settings.save ~/.config/my-distro/settings; '
+      'else rm -f ~/.config/my-distro/settings; fi'), 'No such file')
+# Network share's window takes over from a running session walk (it asks it
+# to step aside), and gets the server at its own, higher rate
+vm.run(as_user(CLEAN_WALK + '(MY_FIND_IFACE=10.0.2.15/16 MY_FIND_BG_RATE=5 /usr/lib/my-distro/find-servers --session '
+               '>/dev/null 2>&1 &); sleep 3'), 60)
+check('the lock file names the session walk', as_user('cat ~/.cache/my-distro/scan.lock'), 'session')
+check('the window\'s walk takes over from it and finds the server', as_user(
+      SESSION_HOOKS + '/usr/lib/my-distro/find-servers --background | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
+vm.run(kill_f('find-servers --session'), 30)
 vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)

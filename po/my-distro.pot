@@ -2395,3 +2395,10 @@ msgid "%d item"
 msgid_plural "%d items"
 msgstr[0] ""
 msgstr[1] ""
+
+#, c-format
+msgid "\"%s\" is not on the share. Its top folder is open instead."
+msgstr ""
+
+msgid "Folder not found"
+msgstr ""
