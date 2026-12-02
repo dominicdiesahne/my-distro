@@ -22,6 +22,11 @@
  * \\SERVER) lists that server's shared folders at once, the same way as a
  * click on the server.
  *
+ * 1.10.0: smb://SERVER/SHARE/SUB/DIR (%20 and the like decoded) mounts the
+ * whole share as before and then opens the file manager at SUB/DIR inside
+ * the mount; a link to a file opens its folder; a path that isn't there
+ * opens the share's top folder, with a notification saying so.
+ *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
  * it with mount.cifs at /media/SERVER-SHARE, so that only you can open it;
@@ -31,6 +36,7 @@
  * This PC doesn't share anything itself: the firewall lets no one in.
  */
 #include <gtk/gtk.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -161,18 +167,65 @@ static int is_mounted(const char *dir)
 	return found;
 }
 
-/* The file manager in DIR, or in the folder REST inside it if that exists */
+/* 1.10.0: a note on the desktop (this window may be gone at once) */
+static void note(const char *title, const char *body)
+{
+	const char *argv[] = { "my-notify", "-i", "folder-remote", title, body, NULL };
+
+	g_spawn_async(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+	              G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+}
+
+/* Does the path REST (inside a share) go up with ".." anywhere? */
+static gboolean goes_up(const char *rest)
+{
+	char **parts = g_strsplit(rest, "/", -1);
+	gboolean up = FALSE;
+
+	for (int i = 0; parts[i]; i++)
+		if (!strcmp(parts[i], ".."))
+			up = TRUE;
+	g_strfreev(parts);
+	return up;
+}
+
+/* The file manager in DIR (where the share is mounted), or, 1.10.0, at REST
+ * inside it (smb://server/share/sub/dir): a folder opens itself, a file
+ * opens its folder (PCManFM can't select a file), a path that isn't there
+ * opens the share's top folder, with a note saying so. MY_SHARE_OPEN_LOG
+ * (test hook): the folder is also written to that file. */
 static void open_folder(const char *dir, const char *rest)
 {
-	char *path = rest && *rest ? g_build_filename(dir, rest, NULL) : g_strdup(dir);
+	char *path = g_strdup(dir), *full = NULL;
 	const char *files[] = { "pcmanfm", NULL, NULL };
 
-	if (!g_file_test(path, G_FILE_TEST_IS_DIR)) {
-		g_free(path);
-		path = g_strdup(dir);
+	if (rest && *rest) {
+		full = goes_up(rest) ? NULL : g_build_filename(dir, rest, NULL);
+		if (full && g_file_test(full, G_FILE_TEST_IS_DIR)) {
+			g_free(path);
+			path = g_strdup(full);
+		} else if (full && g_file_test(full, G_FILE_TEST_EXISTS)) {
+			g_free(path);
+			path = g_path_get_dirname(full);      /* a file: its folder */
+		} else {
+			char *body = g_strdup_printf(_("\"%s\" is not on the share. Its top folder is open instead."),
+			                             rest);
+
+			note(_("Folder not found"), body);
+			g_free(body);
+		}
+	}
+	if (g_getenv("MY_SHARE_OPEN_LOG")) {
+		FILE *f = fopen(g_getenv("MY_SHARE_OPEN_LOG"), "a");
+
+		if (f) {
+			fprintf(f, "%s\n", path);
+			fclose(f);
+		}
 	}
 	files[1] = path;
 	g_spawn_async(NULL, (char **)files, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+	g_free(full);
 	g_free(path);
 }
 

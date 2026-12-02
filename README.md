@@ -291,7 +291,22 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   place reached is kept in `~/.cache/my-distro/scan-progress`, so the next
   start goes on there, and a finished network is searched again after 7
   days; a network bigger than /16 is not searched in the background,
-  `/usr/lib/my-distro/find-servers`); a click puts one into the address and
+  `/usr/lib/my-distro/find-servers`; 1.10.0: the same search also runs
+  after login without the window, `find-servers --session`, started by the
+  desktop's autostart 45 seconds after login: slower (10 addresses a
+  second), on networks from /16 up to /22 only, paused while a laptop runs
+  on its battery, stopped when the network changes (it goes on with the new
+  network, and a network searched before goes on where it stopped), ended
+  at logout; when Network share opens, its own, faster search asks the
+  session one to step aside and the session one goes on after the window
+  closed, so only one search runs at a time. Servers found go to
+  `~/.cache/my-distro/servers` as before, so the window and the file
+  manager's server list have them. To switch it off, put the line
+  `find_servers = off` into `~/.config/my-distro/settings` (or
+  `/etc/my-distro/settings` for everyone; the user's line wins), or start
+  the session with `MY_FIND_AUTO=0` in the environment; it takes effect at
+  the next login (`killall` of `find-servers` and its `my-keepalive` ends
+  it at once)); a click puts one into the address and
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
   signed messages, which Windows 11 wants); a click on a folder puts its
@@ -299,7 +314,13 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   (`smb://SERVER`, `smb://USER@SERVER`, `\\SERVER`), from the file manager
   or a link, lists that server's shared folders at once, as a guest first;
   if the server wants a login, type the user name and password and press
-  Enter or Connect, then click a folder. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
+  Enter or Connect, then click a folder. (1.10.0) A link with a folder
+  inside the share, `smb://SERVER/SHARE/sub/dir` (`%20` and the like are
+  decoded), mounts the whole share in `/media` as before and then opens
+  the file manager at `sub/dir` inside the mount; a link to a file opens
+  its folder (PCManFM has no way to select a file); a path that isn't on
+  the share (or goes up with `..`) opens the share's top folder, and a
+  notification says so. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
   on); off by default, and the firewall opens only while it is on, only for
@@ -1535,7 +1556,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   stays open, the place reached is kept), so such a server turns up later
   and is remembered; on a network bigger than /16 (more than 65536
   addresses) it is still found only if it answers the broadcast or was seen
-  before.
+  before. (1.10.0) The same search runs from the session too, without the
+  window, but slowly (10 addresses a second, so about 2 hours for a /16),
+  not on battery, and from 45 seconds after login until logout; a laptop
+  that is mostly on battery or a network that changes every day may never
+  finish a /16. `smb://` links with a folder or file path open the folder
+  inside the share only (a file is not selected), and the whole share is
+  still mounted.
 
 ## License
 

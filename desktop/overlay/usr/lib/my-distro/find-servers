@@ -36,17 +36,43 @@ four seconds:
     program that started it is gone (Network share closed, session over) or
     nothing is left to ask.
 
+  (1.10.0) --session: the same walk, started at every login by the desktop's
+    autostart, without Network share's window: 10 addresses per second (a
+    fifth of the window's speed), only on networks from /16 up to /22
+    (exclusive), at low priority. It pauses while a laptop runs on its
+    battery (/sys/class/power_supply: a battery that is "Discharging"), stops
+    asking when the network changes (another address or network: it goes on
+    with the new one; a network walked before goes on where it stopped, the
+    place is in scan-progress) and ends when the X server is gone (logout).
+    When Network share opens, its own walk (--background, the higher rate)
+    asks the session walk to step aside (SIGUSR1: it lets go of the lock
+    file, which holds the process number and "session" or "window"), takes
+    over, and the session walk goes on after the window closed. Found
+    servers go to ~/.cache/my-distro/servers as before. Off switch: the line
+    "find_servers = off" in ~/.config/my-distro/settings (or
+    /etc/my-distro/settings for everyone; the user's line wins), or the
+    environment variable MY_FIND_AUTO=0.
+
 usage: find-servers [SECONDS]
        find-servers --background (walk the rest of a big network, see above;
                                   test hooks: MY_FIND_BG_LOG=file writes the
                                   addresses there and sends nothing,
                                   MY_FIND_BG_RATE=n per second,
                                   MY_FIND_BG_LIMIT=n stops after n addresses)
+       find-servers --session    (1.10.0, see above; the same hooks, and
+                                  MY_FIND_IFACE=@file reads the networks from
+                                  that file again at each check,
+                                  MY_FIND_NET_CHECK=seconds between the checks
+                                  of network and battery (10),
+                                  MY_FIND_POWER=dir instead of
+                                  /sys/class/power_supply,
+                                  MY_FIND_SETTINGS=file instead of the two
+                                  settings files)
        find-servers --targets    (test hook: print the addresses it would ask;
                                   MY_FIND_IFACE=10.1.0.9/16,... MY_FIND_ARP=file
                                   MY_FIND_CACHE=file replace the real ones)
 """
-import fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, threading, time, uuid
+import fcntl, glob, ipaddress, json, os, re, signal, socket, struct, subprocess, sys, threading, time, uuid
 import urllib.request
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
@@ -54,6 +80,7 @@ WAIT = float(ARGS[0]) if ARGS else 3.0
 BUDGET = 1024                                # addresses asked per network
 CACHE = os.environ.get('MY_FIND_CACHE') or os.path.expanduser('~/.cache/my-distro/servers')
 BG_RATE = 50                                 # background: addresses per second
+SESSION_RATE = 10                            # session walk: addresses per second
 BG_CHUNK = 25                                # ... sent together, every CHUNK/RATE seconds
 BG_MIN_PREFIX = 16                           # background: nothing bigger than /16
 BG_AGAIN = 7 * 86400                         # background: a finished network again after
@@ -164,8 +191,14 @@ def wsd():
 
 def networks():
     """The IPv4 interfaces (address/prefix) but the loopback, from ip"""
-    if os.environ.get('MY_FIND_IFACE'):      # (test hook)
-        return [ipaddress.IPv4Interface(a) for a in os.environ['MY_FIND_IFACE'].split(',')]
+    if os.environ.get('MY_FIND_IFACE'):      # (test hook; @file: read from a file)
+        v = os.environ['MY_FIND_IFACE']
+        if v.startswith('@'):
+            try:
+                v = open(v[1:]).read().strip()
+            except OSError:
+                v = ''
+        return [ipaddress.IPv4Interface(a) for a in v.split(',') if a]
     try:
         out = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True,
                              text=True, timeout=3).stdout
@@ -448,32 +481,62 @@ def handle_answer(data, ip, port, own):
     return True
 
 
-def background(limit=None):
-    global ANNOUNCE
-    log = os.environ.get('MY_FIND_BG_LOG')   # (test hook: write the addresses here, send nothing)
-    rate = float(os.environ.get('MY_FIND_BG_RATE') or BG_RATE)
+LOCK = 'scan.lock'
+yield_req = False
+
+
+def take_lock(kind, signal_session=False):
+    """The lock of the walk (only one at a time): the open file, or None. The
+    file holds "PID session" or "PID window". The window's walk asks a
+    session walk that holds it to step aside (SIGUSR1) and waits for it."""
     try:
         os.makedirs(state_dir(), mode=0o700, exist_ok=True)
-        lockf = open(os.path.join(state_dir(), 'scan.lock'), 'w')
-        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f = open(os.path.join(state_dir(), LOCK), 'a+')
     except OSError:
-        return                               # another one is walking (or no place to keep it)
+        return None
+    asked, deadline = False, time.time() + 8
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if signal_session and not asked:
+                try:
+                    f.seek(0)
+                    pid, what = f.read().split()[:2]
+                    with open('/proc/%d/cmdline' % int(pid), 'rb') as c:
+                        mine = b'find-servers' in c.read()
+                    if what == 'session' and mine:
+                        os.kill(int(pid), signal.SIGUSR1)
+                        asked = True
+                except (OSError, ValueError):
+                    pass
+                signal_session = False       # (once)
+            if not asked or time.time() >= deadline:
+                f.close()
+                return None
+            time.sleep(0.2)
     try:
-        os.nice(10)
+        f.seek(0)
+        f.truncate()
+        f.write('%d %s\n' % (os.getpid(), kind))
+        f.flush()
     except OSError:
         pass
-    ANNOUNCE = True
-    ifaces, parent = networks(), os.getppid()
+    return f
+
+
+def walker_io(log, own):
+    """(socket, send, pause) of a walk: log = the test hook (addresses into
+    a file, nothing sent)"""
     s = None if log else nb_socket()
-    own = {str(i.ip) for i in ifaces}
-    req = nbstat_request(False)
 
     def send(a):
         if log:
             open(log, 'a').write(a + '\n')
             return True
         try:
-            s.sendto(req, (a, 137))
+            s.sendto(nbstat_request(False), (a, 137))
         except BlockingIOError:
             return False
         except OSError:
@@ -484,7 +547,7 @@ def background(limit=None):
         end = time.time() + secs
         while time.time() < end:
             if not s:
-                time.sleep(end - time.time())
+                time.sleep(max(0, end - time.time()))
                 return
             s.settimeout(max(0.001, min(end - time.time(), 0.1)))
             try:
@@ -497,15 +560,162 @@ def background(limit=None):
 
     if s:
         s.setblocking(False)                 # (sends never block; the reads set their own timeout)
+    return s, send, pause
+
+
+def background(limit=None):
+    global ANNOUNCE
+    log = os.environ.get('MY_FIND_BG_LOG')   # (test hook: write the addresses here, send nothing)
+    rate = float(os.environ.get('MY_FIND_BG_RATE') or BG_RATE)
+    lockf = take_lock('window', signal_session=True)
+    if not lockf:
+        return                               # another one is walking (or no place to keep it)
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    ANNOUNCE = True
+    ifaces, parent = networks(), os.getppid()
+    s, send, pause = walker_io(log, {str(i.ip) for i in ifaces})
     background_walk(send, pause, ifaces, rate, max(1, int(BG_CHUNK * rate / BG_RATE)),
                     alive=lambda: os.getppid() == parent, limit=limit)
     if s:
         pause(3)                             # (the last answers)
 
 
+def auto_enabled():
+    """1.10.0: the session walk is on unless "find_servers = off" (or no, 0,
+    false) is the last such line of the user's settings file or the
+    system's (or MY_FIND_AUTO=0 in the environment)"""
+    if os.environ.get('MY_FIND_AUTO', '').lower() in ('0', 'off', 'no', 'false'):
+        return False
+    files = [os.environ['MY_FIND_SETTINGS']] if os.environ.get('MY_FIND_SETTINGS') else \
+        ['/etc/my-distro/settings', os.path.expanduser('~/.config/my-distro/settings')]
+    value = ''
+    for path in files:
+        try:
+            for line in open(path, encoding='utf-8', errors='replace'):
+                m = re.match(r'\s*find_servers\s*=\s*(\S*)\s*$', line)
+                if m and m.group(1):
+                    value = m.group(1).lower()
+        except OSError:
+            pass
+    return value not in ('off', 'no', '0', 'false')
+
+
+def on_battery():
+    """True while a battery is discharging (a laptop off the mains)"""
+    for d in glob.glob(os.path.join(os.environ.get('MY_FIND_POWER') or '/sys/class/power_supply', '*')):
+        try:
+            if (open(os.path.join(d, 'type')).read().strip() == 'Battery' and
+                    open(os.path.join(d, 'status')).read().strip() == 'Discharging'):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def network_key(ifaces):
+    return sorted((str(i.network), str(i.ip)) for i in ifaces)
+
+
+def x_alive():
+    """False when the X server of this session is gone (logout)"""
+    m = re.match(r'^[\w.-]*:(\d+)', os.environ.get('DISPLAY', ''))
+    if not m:
+        return True                          # (no display: tests, a console)
+    c = socket.socket(socket.AF_UNIX)
+    try:
+        c.connect('/tmp/.X11-unix/X' + m.group(1))
+        return True
+    except OSError:
+        return False
+    finally:
+        c.close()
+
+
+def on_yield(signum, frame):
+    global yield_req
+    yield_req = True
+
+
+def session(limit=None):
+    """1.10.0: the walk from the session, slowly; see the header"""
+    global yield_req
+    if not auto_enabled():
+        return
+    signal.signal(signal.SIGUSR1, on_yield)  # (before the lock: the window may ask at once)
+    lockf = take_lock('session')
+    if not lockf:
+        return                               # a walk is running (the window's, or another session's)
+    log = os.environ.get('MY_FIND_BG_LOG')
+    rate = float(os.environ.get('MY_FIND_BG_RATE') or SESSION_RATE)
+    check = float(os.environ.get('MY_FIND_NET_CHECK') or 10)
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    total = 0
+
+    def nap(secs):
+        """Wait, but wake up for the window's request; False when the session is over"""
+        end, nextx = time.time() + secs, 0
+        while time.time() < end and not yield_req:
+            if time.time() >= nextx:
+                if not x_alive():
+                    return False
+                nextx = time.time() + 5
+            time.sleep(min(0.5, max(0, end - time.time())))
+        return True
+
+    while x_alive():
+        if yield_req:                        # Network share opened: it walks faster; wait until it is done
+            yield_req = False
+            lockf.close()
+            lockf = None
+            while not lockf:
+                if not nap(2):
+                    return
+                lockf = take_lock('session')
+            continue
+        if on_battery():
+            nap(30)
+            continue
+        ifaces = networks()
+        key = network_key(ifaces)
+        if not background_targets(ifaces):
+            nap(60)                          # no net of /16../22 yet (or any): look again
+            continue
+        s, send, pause = walker_io(log, {str(i.ip) for i in ifaces})
+        state = {'next': time.time() + check}
+
+        def alive():
+            if yield_req:
+                return False
+            if time.time() >= state['next']:
+                state['next'] = time.time() + check
+                if not x_alive() or on_battery() or network_key(networks()) != key:
+                    return False
+            return True
+
+        n = background_walk(send, pause, ifaces, rate, max(1, int(BG_CHUNK * rate / BG_RATE)),
+                            alive=alive, limit=None if limit is None else limit - total)
+        total += n
+        if s:
+            pause(3)                         # (the last answers)
+            s.close()
+        if limit is not None and total >= limit:
+            return
+        if n == 0 and not yield_req and network_key(networks()) == key and not on_battery():
+            nap(600)                         # everything walked lately: look again later
+
+
 def main():
     if '--background' in sys.argv:
         background(int(os.environ['MY_FIND_BG_LIMIT']) if os.environ.get('MY_FIND_BG_LIMIT') else None)
+        return
+    if '--session' in sys.argv:
+        session(int(os.environ['MY_FIND_BG_LIMIT']) if os.environ.get('MY_FIND_BG_LIMIT') else None)
         return
     if '--targets' in sys.argv:
         for a in addresses_to_ask(networks(), remembered(), arp_neighbours()):
