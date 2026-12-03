@@ -911,6 +911,24 @@ with a window, and no terminals. A program with a "*" in a window title
 alone: the reader asks you to save it, close it and open it again. **Other
 unsaved work is lost**: a program that doesn't show it in its title is
 closed (SIGTERM) and started again without it, like a form in Chromium.
+(1.11.0) Qt 5 and 6 programs too (`libQt5Gui`/`libQt6Gui` in
+`/proc/PID/maps`; `my-guard` lists guarded ones that name them): Qt talks
+to the accessibility bus only with its accessibility switched on, so the
+reader starts them again with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and
+`QT_ACCESSIBILITY=1`, and `my-run` sets both in the sandboxes it makes
+while the reader runs. And scripts: a script's process is its interpreter
+(`/usr/bin/python3 /path/tool`), which `my-run` would have started without
+its sandbox (your permissions name the script), so until 1.10.0 it was
+left. Now the reader starts the script itself again, if its path is a
+full one and its first line (`#!`) names the same interpreter, directly or
+through `env`; a guarded script (it runs from an open file,
+`/proc/self/fd/N`) by its guard's path, which the reader takes from
+bubblewrap's `--argv0`. A GTK or Qt program in Python (PyGObject, PyQt) is
+one when the interpreter has their libraries in its maps. One the reader
+can't start again (code given with `-c`, `-m`, a relative path, a script
+that doesn't name its interpreter) is left, and the reader says so ("tool
+runs under an interpreter, which the screen reader can't start again:
+close it and open it again ...").
 While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
@@ -1529,6 +1547,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  #
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; no VM, no root
+bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1593,11 +1612,16 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
   lost, unless the program shows it with a "*" in its title: then it is
-  left, and you are asked to close and open it). Programs in a sandbox that
-  aren't GTK programs, or that run under an interpreter (Python, a script
-  that doesn't hand over to the program) are read only if they were started
-  while the reader runs. A guarded program counts as a GTK program only if
-  it names GTK's libraries itself (`/var/lib/my-guard/accessible`). In
+  left, and you are asked to close and open it); (1.11.0) Qt programs and
+  scripts (Python and other interpreters) too. Programs in a sandbox that
+  are neither GTK nor Qt programs (other toolkits: SDL, Tk, plain X11 have
+  nothing for a screen reader anyway), and scripts that can't be started
+  again by themselves (a relative path, code given with `-c`; the reader
+  says so) are read only if they were started while the reader runs. A
+  guarded program counts as a GTK or Qt program only if it names their
+  libraries itself (`/var/lib/my-guard/accessible`). No Qt program comes
+  with my-distro or its Software app yet; the Qt part is tested only on
+  the host (`tests/t_reader_restart.sh`). In
   full-screen
   terminal programs it says what a key changed, which
   fits editors, lists and menus better than busy screens; the login and

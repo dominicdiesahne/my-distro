@@ -1270,6 +1270,78 @@ m = mark(); vm.keys('tab'); time.sleep(5)
 check('the reader reads the restarted program: Tab reads its button', said_since(m), 'Refresh')
 vm.run(kill_f('/usr/bin/my-logs') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2; ' +
        as_user('my-reader --stop; ' + perms_del('my-logs') + '; ' + perms_del('xcalc') + '; my-run --sync') + '; rm -f /tmp/xcalc.pid /tmp/xcalc.pid2', 60)
+# 1.11.0: a script (#!/usr/bin/python3) in a my-run sandbox made before the
+# reader ran: its process is "/usr/bin/python3 SCRIPT", which my-run would
+# start without its sandbox (your permissions name the script). The reader
+# starts the script itself again (its full path, its first line names
+# python3), back in its sandbox. The image has no PyGObject: the script
+# draws its GTK 3 window through ctypes (GTK in its maps, like a PyGObject
+# program's). Started by a relative path (./a11y-rel) it can't be: the
+# reader leaves it and says so. (No Qt program in the image: the Qt part of
+# the detection is checked on the host, tests/t_reader_restart.sh; here
+# that the restarted program gets Qt's accessibility switch.)
+A11Y_TOOL = '''#!/usr/bin/python3
+import ctypes, os, sys
+name = os.path.basename(sys.argv[0]).encode()
+glib = ctypes.CDLL("libglib-2.0.so.0")
+gtk = ctypes.CDLL("libgtk-3.so.0")
+glib.g_set_prgname(name)
+gtk.gtk_init(None, None)
+gtk.gtk_window_new.restype = ctypes.c_void_p
+gtk.gtk_button_new_with_label.restype = ctypes.c_void_p
+w = ctypes.c_void_p(gtk.gtk_window_new(0))
+gtk.gtk_window_set_title(w, name + b" window")
+b = ctypes.c_void_p(gtk.gtk_button_new_with_label(b"Script button"))
+gtk.gtk_container_add(w, b)
+gtk.gtk_widget_show_all(w)
+gtk.gtk_main()
+'''
+TOOL_B64 = base64.b64encode(A11Y_TOOL.encode()).decode()
+vm.run('rm -f /tmp/tool.b64', 30)
+for i in range(0, len(TOOL_B64), 600):
+    vm.run('printf %s ' + TOOL_B64[i:i + 600] + ' >> /tmp/tool.b64', 30)
+vm.run('base64 -d /tmp/tool.b64 > /home/dominic/a11y-tool; cp /home/dominic/a11y-tool /home/dominic/a11y-rel; '
+       'chown dominic /home/dominic/a11y-tool /home/dominic/a11y-rel; chmod 755 /home/dominic/a11y-tool /home/dominic/a11y-rel', 30)
+vm.run(as_user(perms_add('a11y-tool camera=no microphone=yes home=read') + '; ' +
+               perms_add('a11y-rel camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(as_user('(my-run /home/dominic/a11y-tool >/tmp/a11y-tool.log 2>&1 &); '
+               '(cd /home/dominic && my-run ./a11y-rel >/tmp/a11y-rel.log 2>&1 &)'), 30)
+time.sleep(30)
+TOOL_BOX = (procs('MY_RUN_SANDBOX permissions') +
+            'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /home/dominic/a11y-tool | head -1')
+TOOL = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+        '"/usr/bin/python3 /home/dominic/a11y-tool"*) B=${d#/proc/};; esac; done; echo B=$B; ')
+REL = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+       '"/usr/bin/python3 ./a11y-rel"*) echo ${d#/proc/};; esac; done')
+check('a Python script runs in a permissions sandbox, as "/usr/bin/python3 SCRIPT"', TOOL +
+      '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+check('... made without the reader', TOOL_BOX + ' | grep -c MY_READER_RUNS | sed "s/^/N=/"', 'N=0')
+check('... with GTK 3 in its maps (a GTK program for the reader)',
+      TOOL + 'grep -q libgtk-3 /proc/$B/maps && echo GTK-MAPPED', 'GTK-MAPPED')
+check('the same script by a relative path runs in a sandbox too', REL + ' > /tmp/rel.pid; cat /tmp/rel.pid; [ -s /tmp/rel.pid ] && '
+      '[ "$(readlink /proc/$(head -1 /tmp/rel.pid)/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(40)
+vm.shot(SHOTS + '/11h-sandboxed-script-restarted.png')
+check('the reader switched on later starts the script again, its sandbox with the accessibility bus',
+      TOOL_BOX, 'MY_READER_RUNS 1')
+check('... and Qt\'s accessibility switched on in it (my-run while the reader runs)',
+      TOOL_BOX, 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1')
+check('... as "/usr/bin/python3 SCRIPT" again (my-run started the script, the kernel its interpreter), in a sandbox',
+      TOOL + '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+check('... with Qt\'s accessibility in its environment (the reader\'s restart)',
+      TOOL + 'tr "\\0" "\\n" < /proc/$B/environ | grep QT_LINUX_ACCESSIBILITY_ALWAYS_ON', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1')
+check('... and says so, by the script\'s name', 'cat /tmp/reader.log', 'Restarting a11y-tool for the screen reader')
+check('the script by a relative path is left as it was (the same process)',
+      REL + ' > /tmp/rel.pid2; [ -s /tmp/rel.pid ] && cmp -s /tmp/rel.pid /tmp/rel.pid2 && echo SAME''PID', 'SAMEPID')
+check('... and the reader says it can\'t start it again', 'cat /tmp/reader.log',
+      'a11y-rel runs under an interpreter, which the screen reader can\'t start again')
+m = mark(); vm.keys('tab'); time.sleep(5)
+check('the reader reads the restarted script: Tab reads its button', said_since(m), 'Script button')
+vm.run(kill_f('/home/dominic/a11y-tool') + '; ' + kill_f('./a11y-rel') + '; sleep 2; ' +
+       as_user('my-reader --stop; ' + perms_del('a11y-tool') + '; ' + perms_del('a11y-rel') + '; my-run --sync') +
+       '; rm -f /tmp/rel.pid /tmp/rel.pid2 /tmp/tool.b64 /home/dominic/a11y-tool /home/dominic/a11y-rel', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

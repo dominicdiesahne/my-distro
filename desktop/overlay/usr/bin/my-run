@@ -199,12 +199,17 @@ fi
 # Chromium's starter (/usr/bin/chromium), which can't see the reader's PID
 # file nor its PID from in here. The bus lets a program see and work the
 # other programs' windows, as the screen (X11) it has anyway does.
+# 1.11.0: and Qt's accessibility switched on: a Qt 5 or 6 program talks to
+# the bus only with QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 (QT_ACCESSIBILITY=1:
+# older Qt 5) or when org.a11y.Status says so as it starts (the reader
+# restarts one from before it with the same, my-reader.c, restart).
 reader=""
 rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
 if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
 	[ -d "$XDG_RUNTIME_DIR/at-spi" ] &&
 		reader="--ro-bind $XDG_RUNTIME_DIR/at-spi $XDG_RUNTIME_DIR/at-spi"
 	reader="$reader --setenv MY_READER_RUNS 1"
+	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
 fi
 # 1.9.0: which sandbox this is, for the screen reader, which starts a
 # Chromium that was open before it again the same way (my-reader.c,

@@ -248,12 +248,16 @@ mkdir -p "${LIST%/*}" &&
 # them in a sandbox made before the reader ran is started again (my-reader.c,
 # talks_at_spi). The reader can't look into a guarded program, nor into its
 # running process (the kernel makes it "not dumpable"), so it reads this.
+# 1.11.0: Qt 5 and 6 programs too (libQt5Gui, libQt6Gui among the libraries
+# they name; the reader starts them again with Qt's accessibility on). A
+# guarded script isn't listed: its interpreter's process can be read.
 ACCESSIBLE=$R/var/lib/my-guard/accessible
 if [ -d "${ACCESSIBLE%/*}" ]; then
 	for g in $want; do
 		s=${g%/*}/$PRIV/${g##*/}
 		[ -L "$s" ] && s=$R$(readlink "$s")      # (a link: its full target, see put)
-		[ -f "$s" ] && grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so "$s" &&
+		[ -f "$s" ] && grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so \
+			-e libQt5Gui.so -e libQt6Gui.so "$s" &&
 			echo "${g#"$R"}"
 	done > "$ACCESSIBLE.new"
 	chmod 644 "$ACCESSIBLE.new" && mv -f "$ACCESSIBLE.new" "$ACCESSIBLE"
