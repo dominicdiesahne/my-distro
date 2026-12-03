@@ -2458,6 +2458,22 @@ static void say_unit(AtspiText *t, int at, AtspiTextGranularity gran)
 	AtspiTextRange *r = atspi_text_get_string_at_offset(t, at, gran, NULL);
 	char *s = r && r->content ? g_strstrip(g_strdup(r->content)) : NULL;
 
+	/* At the very end of the text (Ctrl+End) Chromium gives no line: it is
+	 * the line of the last character, unless that is a newline (as Orca) */
+	if (!(s && *s) && at > 0 && at == atspi_text_get_character_count(t, NULL)) {
+		char *c = atspi_text_get_text(t, at - 1, at, NULL);
+
+		if (c && strcmp(c, "\n") != 0) {
+			if (r) {
+				g_free(r->content);
+				g_free(r);
+			}
+			g_free(s);
+			r = atspi_text_get_string_at_offset(t, at - 1, gran, NULL);
+			s = r && r->content ? g_strstrip(g_strdup(r->content)) : NULL;
+		}
+		g_free(c);
+	}
 	say(s && *s ? s : _("blank"));
 	g_free(s);
 	if (r) {

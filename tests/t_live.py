@@ -552,11 +552,11 @@ check('... root still changes the list (--user: no password, not counted)',
       '{ echo; grep -v "^#" ' + PERMS + '; } | my-perms set --user dominic; echo RC=$?' + KEPT, 'RC=0 KEPT=1')
 check('... the count is root\'s, the user can\'t read it',
       'echo $(ls -ld ' + FAILS + ' | awk \'{ print $1, $3 }\') $(ls -l ' + FAILS + '/dominic | awk \'{ print $1, $3 }\') '
-      'COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic); su dominic -c "cat ' + FAILS + '/dominic" 2>&1 | grep -c denied',
+      'COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic) $(su dominic -c "cat ' + FAILS + '/dominic" >/dev/null 2>&1 || echo 1)',
       'drwx------ root -rw------- root COUNT=2 1')
 time.sleep(6)                                    # (4 s after the 2nd wrong one)
 check('after the wait the right password works and sets the count back',
-      as_user(SAME + '; echo RC=$?') + '; echo COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic)', 'RC=0 COUNT=0')
+      'echo $(' + as_user(SAME + ' >/dev/null 2>&1; echo RC=$?') + ') COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic)', 'RC=0 COUNT=0')
 # 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv; the
 # sandbox shows as a mount namespace of its own, its name stays /usr/bin/mpv.
 # 1.7.0: the program is in /usr/bin/.my-guard (root, group my-guard, 0710),
@@ -1235,6 +1235,7 @@ key_says('backspace', 'Backspace says what it deleted (the selected c)', 'c')
 key_says('delete', 'Delete: the character now at the caret (the end: "blank")', 'blank')
 m = key_says('e', 'a typed letter is said once (not as a caret move too)', 'e')
 nav('tab', 'Tab to the text area', 'Notes')
+vm.keys('ctrl-home'); time.sleep(3)              # (so that Ctrl+End moves, wherever the caret was)
 key_says('ctrl-end', 'Ctrl+End: the line', 'Fourth row')
 key_says('ctrl-home', 'Ctrl+Home: the line', 'First row text')
 key_says('down', 'Down: the next line', 'Second row words')
