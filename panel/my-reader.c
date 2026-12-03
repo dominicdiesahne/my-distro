@@ -35,6 +35,11 @@
  *   - (1.10.0) other GTK programs in a my-run sandbox that were open before
  *     the reader are started again too (their sandbox lacked the
  *     accessibility bus), see "Programs that were open before the reader"
+ *   - (1.11.0) the text around the caret as it moves in a text field, by
+ *     the key that moved it (a character, word, line; what got selected),
+ *     see "Reading text as the caret moves"; and focus mode comes also when
+ *     a Chromium window comes to the front with a text field focused
+ *     ("The focus in a window that comes to the front")
  * Outside terminals and web pages it has no "read the whole window" or
  * review commands like Orca. Something new interrupts what is being said.
  * (1.3.0: windows that run as root are read while it runs, my-admin then
@@ -72,6 +77,7 @@
 
 #include "settings.h"
 #include "i18n.h"
+#include "my-reader-caret.h"
 
 static Display *dpy;
 static Window root;
@@ -811,15 +817,15 @@ static int is_active_program(guint pid)
 	return inner_pid(pid) == (int)active_pid;
 }
 
-/* The page that the active window shows: Chromium's window (a "frame"
- * named like the window) has it a few levels down, the one that is showing
- * (the other tabs' pages aren't). (1.9.0: two programs in sandboxes may
- * have the same PID in theirs: the one with a window of that name wins.) */
-static AtspiAccessible *find_doc(void)
+/* The active window on AT-SPI: its program's "frame" named like the window
+ * (or else one that is active), or NULL. (1.9.0: two programs in sandboxes
+ * may have the same PID in theirs: the one with a window of that name
+ * wins.) (1.11.0: out of find_doc, for the focus in a window that comes to
+ * the front.) */
+static AtspiAccessible *active_frame(void)
 {
-	AtspiAccessible *desk = atspi_get_desktop(0), *frame = NULL, *found = NULL;
-	GQueue todo = G_QUEUE_INIT;
-	int n, looked = 0, named = 0;
+	AtspiAccessible *desk = atspi_get_desktop(0), *frame = NULL;
+	int n, named = 0;
 
 	if (!desk)
 		return NULL;
@@ -852,6 +858,18 @@ static AtspiAccessible *find_doc(void)
 		g_object_unref(app);
 	}
 	g_object_unref(desk);
+	return frame;
+}
+
+/* The page that the active window shows: Chromium's window (a "frame"
+ * named like the window) has it a few levels down, the one that is showing
+ * (the other tabs' pages aren't) */
+static AtspiAccessible *find_doc(void)
+{
+	AtspiAccessible *frame = active_frame(), *found = NULL;
+	GQueue todo = G_QUEUE_INIT;
+	int n, looked = 0;
+
 	if (!frame)
 		return NULL;
 	g_queue_push_tail(&todo, frame);
@@ -928,7 +946,9 @@ static int lines_ready(void)
 
 /* "Read all": the lines one after the other, from the reading line on,
  * until the page ends or a key is pressed. Keys: XInput 2's raw key
- * events, which come for every key without taking it from the program. */
+ * events, which come for every key without taking it from the program.
+ * (1.11.0: they are on all the time: the key that moved a text's caret
+ * says what is read, see "Reading text as the caret moves".) */
 static int sayall_on;
 static guint sayall_timer;
 static Time sayall_since;            /* the key that started it */
@@ -941,8 +961,10 @@ static void raw_keys(int on)
 
 	if (xi_opcode < 0 || !dpy)
 		return;
-	if (on)
+	if (on) {
 		XISetMask(bits, XI_RawKeyPress);
+		XISetMask(bits, XI_RawKeyRelease);
+	}
 	m.deviceid = XIAllMasterDevices;
 	m.mask_len = sizeof bits;
 	m.mask = bits;
@@ -958,7 +980,6 @@ static void stop_sayall(void)
 	if (sayall_timer)
 		g_source_remove(sayall_timer);
 	sayall_timer = 0;
-	raw_keys(0);
 }
 
 /* The keys down as "read all" started (Ctrl, Shift, Home): a key that is
@@ -1031,7 +1052,6 @@ static void start_sayall(Time t)
 {
 	sayall_on = 1;
 	sayall_since = t;
-	raw_keys(1);
 	if (dpy)
 		XQueryKeymap(dpy, sayall_keys);
 	speak(LINE(line_at)->text);
@@ -2015,7 +2035,9 @@ static void list_key(KeySym sym)
  * browse mode, so Ctrl+Shift+F goes on from there), and browse mode comes
  * back when it leaves it; "Focus mode" or "Browse mode" is said before what
  * got the focus. Focus mode chosen with the key stays until the key again,
- * a page that loads or another window. In Chromium's own text fields (the
+ * a page that loads or another window. (1.11.0: a Chromium window that
+ * comes to the front goes by the same rule, with the focus it has, see "The
+ * focus in a window that comes to the front".) In Chromium's own text fields (the
  * address bar) the reader's keys are left out too, without a word.
  *
  * The key: Chromium has no Ctrl+Shift+Space, nor GTK's text fields, nor
@@ -2263,13 +2285,495 @@ static void on_changed(AtspiEvent *e, void *d)
 	lines_stale = 1;
 }
 
+/* --- Reading text as the caret moves (1.11.0) ------------------------------------------ */
+
+/* In a text that has the focus (GTK's text fields and views, Chromium's
+ * fields in focus mode, its address bar) the caret moving is read like NVDA
+ * does it, by the key that moved it (my-reader-caret.h):
+ *
+ *   Left / Right               the character at the caret ("space", "blank"
+ *                              at the end of a line or of the text)
+ *   Ctrl+Left / Right          the word moved over
+ *   Up / Down, Page Up / Down  the line ("blank": an empty one)
+ *   Ctrl+Up / Down             the paragraph
+ *   Home / End                 the character at the caret
+ *   Ctrl+Home / End            the line
+ *   with Shift, Ctrl+A         what got selected or unselected ("abc
+ *                              selected", "c unselected")
+ *
+ * The key: XInput 2's raw key events (the program gets it as always). A
+ * caret moved by typing, Backspace, Delete, Enter, a click or the program
+ * itself isn't read: typed letters are said as they come (on_insert),
+ * Backspace says what it deleted and Delete the character now at the caret
+ * (on_delete). Moves close together (a key held down) are read once, when
+ * they stop. Not in password fields, not in browse mode on a page (the
+ * reader has its own reading line there), not in Up / Down of spin buttons
+ * and combo boxes (their value or entry is said), and not in terminals:
+ * xterm isn't on AT-SPI, my-term says what a key changed. */
+#define CARET_QUIET_MS 100            /* caret moves closer together are one burst */
+#define KEY_RECENT_US  (700 * 1000)   /* a move this long after the key is the key's */
+
+static KeySym key_sym = NoSymbol;    /* the last key pressed (level 0: without Shift), */
+static unsigned int key_mods;        /* the modifiers held with it, */
+static int key_code, key_held;       /* its key code, whether it is still down, */
+static gint64 key_when;              /* and when it went down or up */
+
+static AtspiAccessible *focused;     /* what got the focus last (any program) */
+static AtspiAccessible *caret_obj;   /* the text whose caret is followed, */
+static int caret_at = -1;            /* its caret as last seen (-1: not known), */
+static int sel_start, sel_end;       /* its selection then (start == end: none) */
+static int burst_from = -1;          /* the caret before the moves not read yet */
+static guint caret_timer;
+
+/* A raw key press: noted with the modifiers (still down now, the raw event
+ * comes at once) */
+static void key_pressed(int keycode)
+{
+	KeySym s = XkbKeycodeToKeysym(dpy, (KeyCode)keycode, 0, 0);
+	XkbStateRec st;
+
+	if (s == NoSymbol || IsModifierKey(s))
+		return;
+	key_sym = s;
+	key_code = keycode;
+	key_held = 1;
+	key_when = g_get_monotonic_time();
+	key_mods = XkbGetState(dpy, XkbUseCoreKbd, &st) == Success ? st.mods : 0;
+}
+
+static void key_released(int keycode)
+{
+	if (keycode == key_code && key_held) {
+		key_held = 0;
+		key_when = g_get_monotonic_time();
+	}
+}
+
+/* Was the caret (or text) just changed by the last key? (held: also while
+ * it repeats; a release that got lost counts no longer than a minute) */
+static int key_recent(void)
+{
+	gint64 ago = g_get_monotonic_time() - key_when;
+
+	return key_sym != NoSymbol && (ago < KEY_RECENT_US || (key_held && ago < 60 * G_USEC_PER_SEC));
+}
+
+/* T's text from S to E (500 characters at most), or NULL */
+static char *text_part(AtspiText *t, int s, int e)
+{
+	if (e > s + 500)
+		e = s + 500;
+	return s < e ? atspi_text_get_text(t, s, e, NULL) : NULL;
+}
+
+/* T's selection now: *S .. *E (*S == *E: none; CARET: the caret) */
+static void text_selection(AtspiText *t, int caret, int *s, int *e)
+{
+	*s = *e = caret;
+	if (atspi_text_get_n_selections(t, NULL) > 0) {
+		AtspiRange *r = atspi_text_get_selection(t, 0, NULL);
+
+		if (r) {
+			*s = r->start_offset;
+			*e = r->end_offset;
+			g_free(r);
+		}
+	}
+}
+
+/* The focus went to A: its caret and selection are where moves start */
+static void caret_follow(AtspiAccessible *a)
+{
+	AtspiText *t = a ? atspi_accessible_get_text_iface(a) : NULL;
+
+	if (caret_timer)                  /* (moves in the text before: not read now) */
+		g_source_remove(caret_timer);
+	caret_timer = 0;
+	set_object(&caret_obj, t ? a : NULL);
+	caret_at = -1;
+	sel_start = sel_end = 0;
+	burst_from = -1;
+	if (t) {
+		caret_at = atspi_text_get_caret_offset(t, NULL);
+		text_selection(t, caret_at, &sel_start, &sel_end);
+		g_object_unref(t);
+	}
+}
+
+/* Is A the focus, or (an editable page: the caret is in a paragraph of it)
+ * in it? Not a password field. */
+static int in_focus(AtspiAccessible *a)
+{
+	AtspiRole r = atspi_accessible_get_role(a, NULL);
+
+	if (r == ATSPI_ROLE_PASSWORD_TEXT || r == ATSPI_ROLE_TERMINAL || !focused)
+		return 0;
+	if (a == focused)
+		return 1;
+	return inside(a, focused) && has_state(focused, ATSPI_STATE_EDITABLE) &&
+	       atspi_accessible_get_role(focused, NULL) != ATSPI_ROLE_PASSWORD_TEXT;
+}
+
+/* Is the caret of A (a text) to be read? LINE_MOVE: Up / Down and the like */
+static int caret_reads(AtspiAccessible *a, int line_move)
+{
+	AtspiRole r = atspi_accessible_get_role(a, NULL);
+
+	if (!in_focus(a) || !has_state(a, ATSPI_STATE_EDITABLE))
+		return 0;
+	if (line_move) {
+		AtspiAccessible *p = atspi_accessible_get_parent(a, NULL);
+		int value = r == ATSPI_ROLE_SPIN_BUTTON || r == ATSPI_ROLE_COMBO_BOX ||
+		            (p && atspi_accessible_get_role(p, NULL) == ATSPI_ROLE_COMBO_BOX);
+
+		if (p)
+			g_object_unref(p);
+		if (value)
+			return 0;
+	}
+	if (browser_active && !focus_mode) {
+		AtspiAccessible *doc = doc_of(a);
+
+		if (doc) {
+			g_object_unref(doc);
+			return 0;         /* (browse mode on a page) */
+		}
+	}
+	return 1;
+}
+
+/* The character at AT: "b", "space", "blank" */
+static void say_char(AtspiText *t, int at)
+{
+	char *c = at >= 0 ? atspi_text_get_text(t, at, at + 1, NULL) : NULL;
+	const char *name = caret_char_name(c);
+
+	say(name ? _(name) : c);
+	g_free(c);
+}
+
+/* The line or paragraph (GRAN) at AT; "blank" if it is empty */
+static void say_unit(AtspiText *t, int at, AtspiTextGranularity gran)
+{
+	AtspiTextRange *r = atspi_text_get_string_at_offset(t, at, gran, NULL);
+	char *s = r && r->content ? g_strstrip(g_strdup(r->content)) : NULL;
+
+	say(s && *s ? s : _("blank"));
+	g_free(s);
+	if (r) {
+		g_free(r->content);
+		g_free(r);
+	}
+}
+
+/* The moves have stopped: read what the key moved to or over */
+static gboolean caret_say(gpointer d)
+{
+	AtspiAccessible *a = caret_obj;
+	AtspiText *t;
+	int from = burst_from, at, os = sel_start, oe = sel_end, s, e, how;
+	enum caret_unit unit;
+
+	(void)d;
+	caret_timer = 0;
+	burst_from = -1;
+	if (!a || !(t = atspi_accessible_get_text_iface(a)))
+		return G_SOURCE_REMOVE;
+	at = atspi_text_get_caret_offset(t, NULL);
+	caret_at = at;
+	text_selection(t, at, &sel_start, &sel_end);
+	unit = key_recent() ? caret_unit(key_sym, key_mods) : CARET_NONE;
+	/* (no move: the caret a text has when it gets the focus, a selection
+	 * event that changed nothing) */
+	if (from >= 0 && at == from && os == sel_start && oe == sel_end)
+		unit = CARET_NONE;
+	if (unit == CARET_NONE || at < 0 ||
+	    !caret_reads(a, unit == CARET_LINE || unit == CARET_PARAGRAPH)) {
+		g_object_unref(t);
+		return G_SOURCE_REMOVE;
+	}
+	if ((key_mods & ShiftMask) || unit == CARET_ALL) {
+		how = caret_selection_change(os, oe, sel_start, sel_end, &s, &e);
+		if (how) {
+			char *part = text_part(t, s, e);
+			const char *name = part && g_utf8_strlen(part, -1) == 1 ? caret_char_name(part) : NULL;
+			char *msg = g_strdup_printf(how > 0 ? _("%s selected") : _("%s unselected"),
+			                            name ? _(name) : part ? part : "");
+
+			say(msg);
+			g_free(msg);
+			g_free(part);
+		}
+	} else if (unit == CARET_WORD) {
+		char *w = NULL;
+
+		if (from >= 0 && from != at) {
+			w = text_part(t, MIN(from, at), MAX(from, at));
+		} else {
+			AtspiTextRange *r = atspi_text_get_string_at_offset(t, at, ATSPI_TEXT_GRANULARITY_WORD, NULL);
+
+			if (r) {
+				w = r->content;
+				g_free(r);
+			}
+		}
+		if (w && *g_strstrip(w))
+			say(w);
+		else
+			say_char(t, at);
+		g_free(w);
+	} else if (unit == CARET_LINE || unit == CARET_PARAGRAPH) {
+		say_unit(t, at, unit == CARET_LINE ? ATSPI_TEXT_GRANULARITY_LINE : ATSPI_TEXT_GRANULARITY_PARAGRAPH);
+	} else {
+		say_char(t, at);
+	}
+	g_object_unref(t);
+	return G_SOURCE_REMOVE;
+}
+
+/* The caret of A moved or its selection changed: read it once the moves
+ * stop (only the focus' text is followed) */
+static void caret_event(AtspiAccessible *a)
+{
+	if (!a || !focused)
+		return;
+	if (a != caret_obj) {
+		if (!in_focus(a))
+			return;
+		set_object(&caret_obj, a);  /* (a paragraph of an editable page) */
+		caret_at = -1;
+		sel_start = sel_end = 0;
+		burst_from = -1;
+	}
+	if (burst_from < 0)
+		burst_from = caret_at;
+	if (caret_timer)
+		g_source_remove(caret_timer);
+	caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
+}
+
 /* The caret moved (a click into the text, caret browsing): reading goes on
- * from there */
+ * from there; (1.11.0) in the focus' text it is read */
 static void on_caret(AtspiEvent *e, void *d)
 {
 	(void)d;
 	if (browser_active && e->source)
 		set_object(&moved_to, e->source);
+	caret_event(e->source);
+}
+
+/* (1.11.0) The selection changed (Ctrl+A doesn't always move the caret) */
+static void on_text_selection(AtspiEvent *e, void *d)
+{
+	(void)d;
+	caret_event(e->source);
+}
+
+/* (1.11.0) Text deleted in the focus: by Backspace, what it deleted; by
+ * Delete, the character now at the caret (not in password fields) */
+static void on_delete(AtspiEvent *e, void *d)
+{
+	AtspiAccessible *a = e->source;
+	const char *gone;
+
+	(void)d;
+	lines_stale = 1;                  /* (a page's text may have changed) */
+	if (!a || !key_recent() || (key_sym != XK_BackSpace && key_sym != XK_Delete &&
+	                            key_sym != XK_KP_Delete) || !in_focus(a))
+		return;
+	if (key_sym == XK_BackSpace) {
+		if (G_VALUE_HOLDS_STRING(&e->any_data) && (gone = g_value_get_string(&e->any_data)) &&
+		    *gone && g_utf8_strlen(gone, -1) <= 200) {
+			const char *name = g_utf8_strlen(gone, -1) == 1 ? caret_char_name(gone) : NULL;
+
+			say(name ? _(name) : gone);
+		}
+	} else {
+		AtspiText *t = atspi_accessible_get_text_iface(a);
+
+		if (t) {
+			say_char(t, atspi_text_get_caret_offset(t, NULL));
+			g_object_unref(t);
+		}
+	}
+}
+
+/* --- The focus in a window that comes to the front (1.11.0) --------------------------- */
+
+/* Focus mode comes by itself when the focus moves (a focus event). A window
+ * that comes to the front (Alt+Tab back to Chromium) doesn't always say
+ * so: Chromium may tell where its focus is before the window manager names
+ * its window the active one (the reader didn't know yet it was Chromium's
+ * then), or not at all. So when a Chromium window comes to the front
+ * (_NET_ACTIVE_WINDOW, or AT-SPI's window:activate) the reader asks it
+ * where its focus is and goes by the rule of a focus change: a text field
+ * or combo box on a page brings focus mode, anything else browse mode if
+ * focus mode came by itself (focus mode chosen with the key ends with the
+ * window). "Focus mode" or "Browse mode" is said only if the mode changes,
+ * then with what has the focus (after the window's title). Chromium may
+ * not know its focus at once: it is asked again a few times. */
+#define WINDOW_TRIES  4
+#define WINDOW_TRY_MS 250
+
+static guint window_timer;
+static int window_tries;
+static AtspiAccessible *announced;   /* the focus said with the mode, */
+static gint64 announced_when;        /* when (its focus event then says it no more) */
+
+static void window_stop(void)
+{
+	if (window_timer)
+		g_source_remove(window_timer);
+	window_timer = 0;
+	window_tries = 0;
+}
+
+/* The window (frame) A is in, or NULL */
+static AtspiAccessible *frame_of(AtspiAccessible *a)
+{
+	AtspiAccessible *p = a ? g_object_ref(a) : NULL;
+
+	for (int depth = 0; p && depth < 100; depth++) {
+		AtspiAccessible *up;
+		AtspiRole r = atspi_accessible_get_role(p, NULL);
+
+		if (r == ATSPI_ROLE_FRAME || r == ATSPI_ROLE_DIALOG || r == ATSPI_ROLE_WINDOW)
+			return p;
+		if (r == ATSPI_ROLE_APPLICATION || r == ATSPI_ROLE_INVALID)
+			break;
+		up = atspi_accessible_get_parent(p, NULL);
+		g_object_unref(p);
+		p = up;
+	}
+	if (p)
+		g_object_unref(p);
+	return NULL;
+}
+
+/* What has the focus in the active window, or NULL: the last focus if it is
+ * there and still has it, else asked (AT-SPI's Collection: the first object
+ * with the state "focused") */
+static AtspiAccessible *focus_in_window(void)
+{
+	AtspiAccessible *frame = active_frame(), *found = NULL;
+	AtspiCollection *c;
+
+	if (!frame)
+		return NULL;
+	if (focused && has_state(focused, ATSPI_STATE_FOCUSED)) {
+		AtspiAccessible *f = frame_of(focused);
+
+		if (f == frame)
+			found = g_object_ref(focused);
+		if (f)
+			g_object_unref(f);
+	}
+	if (!found && (c = atspi_accessible_get_collection_iface(frame))) {
+		GArray *states = g_array_new(FALSE, FALSE, sizeof(AtspiStateType));
+		AtspiStateType st = ATSPI_STATE_FOCUSED;
+		AtspiStateSet *set;
+		AtspiMatchRule *rule;
+		GArray *got;
+
+		g_array_append_val(states, st);
+		set = atspi_state_set_new(states);
+		rule = atspi_match_rule_new(set, ATSPI_Collection_MATCH_ALL, NULL, ATSPI_Collection_MATCH_ANY,
+		                            NULL, ATSPI_Collection_MATCH_ANY, NULL, ATSPI_Collection_MATCH_ALL,
+		                            FALSE);
+		got = atspi_collection_get_matches(c, rule, ATSPI_Collection_SORT_ORDER_CANONICAL, 1, TRUE, NULL);
+		if (got) {
+			for (guint i = 0; i < got->len; i++) {
+				AtspiAccessible *m = g_array_index(got, AtspiAccessible *, i);
+
+				if (m && !found)
+					found = g_object_ref(m);
+				if (m)
+					g_object_unref(m);
+			}
+			g_array_free(got, TRUE);
+		}
+		g_object_unref(rule);
+		g_object_unref(set);
+		g_array_free(states, TRUE);
+		g_object_unref(c);
+	}
+	g_object_unref(frame);
+	return found;
+}
+
+/* A has the focus in the window that came to the front: the rule of a
+ * focus change (on_focus). Returns what to say ("Focus mode. Name, entry"),
+ * or NULL: the mode stays */
+static char *window_focus(AtspiAccessible *a)
+{
+	AtspiAccessible *doc = doc_of(a);
+	const char *mode = NULL;
+	int field = wants_focus_mode(a);
+	GString *s;
+
+	ui_text = 0;
+	if (doc) {
+		set_object(&last_doc, doc);
+		set_object(&moved_to, a);
+		g_object_unref(doc);
+		if (field)
+			mode = set_focus_mode(1, 1);
+		else if (focus_auto)
+			mode = set_focus_mode(0, 0);
+	} else {
+		ui_text = field;          /* (the address bar) */
+	}
+	update_grab();
+	if (a != focused) {
+		set_object(&focused, a);
+		caret_follow(a);
+	}
+	if (!mode)
+		return NULL;
+	if (atspi_accessible_get_role(a, NULL) == ATSPI_ROLE_DOCUMENT_WEB)
+		return g_strdup(mode);    /* (the page: its title is the window's) */
+	s = describe_text(a);
+	g_string_prepend(s, ". ");
+	g_string_prepend(s, mode);
+	set_object(&announced, a);
+	announced_when = g_get_monotonic_time();
+	return g_string_free(s, FALSE);
+}
+
+/* Asks the active Chromium window where its focus is (again, if it didn't
+ * know); says the mode if it changed */
+static gboolean window_try(gpointer d)
+{
+	AtspiAccessible *a;
+
+	(void)d;
+	window_timer = 0;
+	if (!browser_active)
+		return G_SOURCE_REMOVE;
+	if ((a = focus_in_window())) {
+		char *s = window_focus(a);
+
+		say(s);
+		g_free(s);
+		g_object_unref(a);
+		window_tries = 0;
+	} else if (++window_tries < WINDOW_TRIES) {
+		window_timer = g_timeout_add(WINDOW_TRY_MS, window_try, NULL);
+	} else {
+		window_tries = 0;
+	}
+	return G_SOURCE_REMOVE;
+}
+
+/* AT-SPI: a window of the active program came to the front */
+static void on_window_activate(AtspiEvent *e, void *d)
+{
+	(void)d;
+	if (!browser_active || !e->source ||
+	    !is_active_program(atspi_accessible_get_process_id(e->source, NULL)))
+		return;
+	window_stop();
+	window_try(NULL);
 }
 
 /* --- What GTK programs tell AT-SPI: the events ------------------------------------------ */
@@ -2282,6 +2786,12 @@ static void on_focus(AtspiEvent *e, void *d)
 	(void)d;
 	if (!e->detail1 || !e->source)
 		return;
+	/* (1.11.0) where caret moves start; a window that came to the front
+	 * needn't be asked for its focus any more */
+	set_object(&focused, e->source);
+	caret_follow(e->source);
+	if (browser_active)
+		window_stop();
 	if (jumped_to) {
 		/* (1.8.0) a jump gave it the focus and said it already */
 		int fresh = g_get_monotonic_time() - jumped_when < 3 * G_USEC_PER_SEC;
@@ -2314,6 +2824,16 @@ static void on_focus(AtspiEvent *e, void *d)
 	update_grab();
 	if (jumped)
 		return;
+	if (announced) {
+		/* (1.11.0) the window that came to the front said it with the
+		 * mode a moment ago */
+		int said = e->source == announced &&
+		           g_get_monotonic_time() - announced_when < 2 * G_USEC_PER_SEC;
+
+		set_object(&announced, NULL);
+		if (said && !mode)
+			return;
+	}
 	if (atspi_accessible_get_role(e->source, NULL) == ATSPI_ROLE_DOCUMENT_WEB) {
 		say_title(e->source, mode);
 	} else {
@@ -2404,6 +2924,7 @@ static void active_window_changed(void)
 	unsigned long n, left;
 	unsigned char *data = NULL;
 	Window w = None;
+	char *extra = NULL;               /* (1.11.0) "Focus mode. Name, entry" */
 
 	if (XGetWindowProperty(dpy, root, a_active, 0, 1, False, XA_WINDOW, &type, &format,
 	                       &n, &left, &data) == Success && data && n == 1)
@@ -2439,7 +2960,7 @@ static void active_window_changed(void)
 				XFree(tp.value);
 			}
 		}
-		say(title);
+		/* (said at the end: 1.11.0, with the mode the focus brings) */
 		g_free(active_title);
 		active_title = title;
 	}
@@ -2460,6 +2981,32 @@ static void active_window_changed(void)
 		focus_mode = focus_auto = 0;
 	close_list();                     /* (1.9.0) */
 	update_grab();
+	/* (1.11.0) a Chromium window: where is its focus? A text field brings
+	 * focus mode (its focus event may have come before the window was
+	 * known to be Chromium's, or not at all); focus mode chosen with the
+	 * key ends with the window */
+	window_stop();
+	if (browser_active) {
+		AtspiAccessible *a;
+
+		if (focus_mode)
+			focus_auto = 1;
+		if ((a = focus_in_window())) {
+			extra = window_focus(a);
+			g_object_unref(a);
+		} else {
+			window_timer = g_timeout_add(WINDOW_TRY_MS, window_try, NULL);
+		}
+	}
+	if (extra && active_title) {
+		char *s = g_strdup_printf("%s. %s", active_title, extra);
+
+		say(s);
+		g_free(s);
+	} else {
+		say(extra ? extra : active_title);
+	}
+	g_free(extra);
 }
 
 static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
@@ -2478,7 +3025,10 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 			if (e.xcookie.evtype == XI_RawKeyPress) {
 				XIRawEvent *r = e.xcookie.data;
 
+				key_pressed(r->detail);    /* (1.11.0) */
 				raw_key(r->detail, r->time);
+			} else if (e.xcookie.evtype == XI_RawKeyRelease) {
+				key_released(((XIRawEvent *)e.xcookie.data)->detail);
 			}
 			XFreeEventData(dpy, &e.xcookie);
 			continue;
@@ -3661,6 +4211,7 @@ static int run(void)
 	if (!XQueryExtension(dpy, "XInputExtension", &xi_opcode, &ev, &err) ||
 	    XIQueryVersion(dpy, &major, &minor) != Success)
 		xi_opcode = -1;
+	raw_keys(1);                      /* (1.11.0: all the time) */
 
 	pid_path(path, sizeof path);
 	if ((f = fopen(path, "w"))) {
@@ -3695,6 +4246,14 @@ static int run(void)
 	                              "object:children-changed", NULL);
 	atspi_event_listener_register(atspi_event_listener_new(on_caret, NULL, NULL),
 	                              "object:text-caret-moved", NULL);
+	/* (1.11.0) reading text as the caret moves, the focus in a window that
+	 * comes to the front */
+	atspi_event_listener_register(atspi_event_listener_new(on_text_selection, NULL, NULL),
+	                              "object:text-selection-changed", NULL);
+	atspi_event_listener_register(atspi_event_listener_new(on_delete, NULL, NULL),
+	                              "object:text-changed:delete", NULL);
+	atspi_event_listener_register(atspi_event_listener_new(on_window_activate, NULL, NULL),
+	                              "window:activate", NULL);
 
 	ch = g_io_channel_unix_new(ConnectionNumber(dpy));
 	g_io_add_watch(ch, G_IO_IN, on_x, NULL);
