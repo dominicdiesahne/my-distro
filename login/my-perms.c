@@ -38,8 +38,24 @@
  * "my-run --sync" bring an old ~/.config/my-distro/permissions here once;
  * a first list for a user only takes away, so that is "tighten" too.
  *
+ * (1.11.0) Wrong passwords in a row make the next try wait: one check at a
+ * time per user (a lock), and after the Nth wrong one in a row no password
+ * of that user is checked for 2^N seconds (2, 4, 8, 16, 32, then 60 at
+ * most); the right one starts again from 0. The count is in FAIL_DIR/USER
+ * (root's, the folder 0700): "COUNT UNTIL" (UNTIL in milliseconds since
+ * 1970, when the next check may come). A try is counted as wrong before
+ * the password is checked and set back only when it was right, so stopping
+ * my-perms during a check (kill) gains nothing; a wrong one still takes 2
+ * seconds, with the lock held, so tries started side by side wait for each
+ * other and then find the wait. A file that makes no sense counts as 0,
+ * and a wait is never longer than 60 seconds from now (the clock went
+ * back), so the count can't lock anyone out for good. Root needs no
+ * password and so isn't counted.
+ *
  * Exit codes: 0 = saved, 2 = wrong password, 3 = needs the password
- * ("tighten" only), 1 = other error.
+ * ("tighten" only), 4 = (1.11.0) too many wrong passwords in a row: not
+ * checked, try again in the seconds it says (or another check took too
+ * long), 1 = other error.
  */
 #define _GNU_SOURCE
 #include <crypt.h>
@@ -52,11 +68,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef PERMS_DIR
 #define PERMS_DIR "/var/lib/my-distro/permissions"   /* (the tests build it with another one) */
+#endif
+#ifndef FAIL_DIR
+#define FAIL_DIR "/var/lib/my-distro/perms-fail"     /* (1.11.0; the same) */
 #endif
 #define MAX_PROGS 256
 #define MAX_INPUT (64 * 1024)
@@ -66,6 +87,20 @@
 #ifndef OWNER
 #define OWNER 0
 #endif
+/* The waits' unit in milliseconds. The tests build it with a shorter one
+ * (-DUNIT_MS=100) so they don't take minutes; only in their build without
+ * root (the environment of a setuid program is the caller's, so nothing
+ * there may shorten a wait) */
+#ifndef UNIT_MS
+#define UNIT_MS 1000
+#endif
+#if OWNER == 0 && UNIT_MS != 1000
+#error "UNIT_MS is for the tests' build (-DOWNER) only"
+#endif
+#define WRONG_WAIT 2     /* units a wrong password takes, the lock held */
+#define MAX_WAIT 60      /* units: the longest wait after wrong passwords */
+#define LOCK_WAIT 10     /* units to wait for another check to end */
+#define REC 32           /* bytes of the count's file: "%10d %20lld\n" */
 
 struct entry {
 	char prog[64];
@@ -207,21 +242,159 @@ static int fail(const char *why)
 	return 1;
 }
 
-/* A folder of root's that only root may change (made if missing); not a link */
-static int root_dir(const char *path)
+/* A folder of root's that only root may change (made if missing, with the
+ * folder above it); not a link. MODE: what the others may do at most
+ * (0755: look in; 0700: nothing). */
+static int root_dir(const char *path, mode_t mode)
 {
+	char parent[512], *slash;
 	struct stat st;
 
-	if (mkdir(path, 0755) < 0 && errno != EEXIST)
+	snprintf(parent, sizeof parent, "%s", path);
+	slash = strrchr(parent, '/');
+	if (slash && slash != parent) {
+		*slash = '\0';
+		mkdir(parent, 0755);             /* /var/lib/my-distro (not there before the first login) */
+	}
+	if (mkdir(path, mode) < 0 && errno != EEXIST)
 		return 0;
 	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == OWNER &&
-	       !(st.st_mode & 022);
+	       !(st.st_mode & 0777 & ~mode);
+}
+
+/* --- 1.11.0: wrong passwords in a row (see the top) ------------------------ */
+
+static long long now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_REALTIME, &t);
+	return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void wait_ms(long long ms)
+{
+	struct timespec t = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000 };
+
+	while (nanosleep(&t, &t) < 0 && errno == EINTR)
+		;
+}
+
+/* The wait after the Nth wrong password in a row, in units */
+static long long wait_after(int n)
+{
+	long long w = WRONG_WAIT;
+
+	while (--n > 0 && w < MAX_WAIT)
+		w *= 2;
+	return w < MAX_WAIT ? w : MAX_WAIT;
+}
+
+/* The count's file of user NAME, locked: one check at a time. -1: it
+ * can't be (the folder or the file isn't root's, a link, ...); -2: another
+ * check holds it longer than LOCK_WAIT. */
+static int count_open(const char *name)
+{
+	char path[600];
+	struct stat st;
+	int fd;
+
+	if (!root_dir(FAIL_DIR, 0700))
+		return -1;
+	snprintf(path, sizeof path, "%s/%s", FAIL_DIR, name);
+	fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != OWNER) {
+		close(fd);
+		return -1;
+	}
+	/* (not a blocking flock: a check stopped with SIGSTOP holds the lock) */
+	for (int i = 0; flock(fd, LOCK_EX | LOCK_NB) < 0; i++) {
+		if (errno != EWOULDBLOCK || i >= LOCK_WAIT * 10) {
+			int busy = errno == EWOULDBLOCK;
+
+			close(fd);
+			return busy ? -2 : -1;
+		}
+		wait_ms(UNIT_MS / 10);
+	}
+	return fd;
+}
+
+/* What it says: the count (0 to 100) and UNTIL; nonsense counts as 0 */
+static void count_read(int fd, int *count, long long *until)
+{
+	char buf[REC + 1], *end, *end2;
+	ssize_t r = pread(fd, buf, REC, 0);
+	long long c, u;
+
+	*count = 0;
+	*until = 0;
+	if (r <= 0)
+		return;
+	buf[r] = '\0';
+	c = strtoll(buf, &end, 10);
+	u = strtoll(end, &end2, 10);
+	if (end == buf || end2 == end || c < 0 || u < 0 || (*end2 && *end2 != '\n'))
+		return;
+	*count = c > 100 ? 100 : (int)c;
+	*until = u;
+}
+
+static int count_write(int fd, int count, long long until)
+{
+	char buf[64];
+
+	return snprintf(buf, sizeof buf, "%10d %20lld\n", count, until) == REC &&
+	       pwrite(fd, buf, REC, 0) == REC;
+}
+
+/* "set" by a user: is TYPED the password? 0 = yes, else the exit code
+ * (2: wrong, 4: not checked now, 1: an error) */
+static int check_password(const struct passwd *pw, const char *typed)
+{
+	struct rlimit big = { RLIM_INFINITY, RLIM_INFINITY };
+	long long now, until;
+	int count, fd;
+
+	/* the limits are the caller's: no file size limit may keep the count
+	 * from being saved (in the tests' build, without root, as it may) */
+	if (setrlimit(RLIMIT_FSIZE, &big) != 0 && OWNER == 0)
+		return fail("can't lift the file size limit");
+	fd = count_open(pw->pw_name);
+	if (fd == -2) {
+		fprintf(stderr, "my-perms: another password check is still running: try again later\n");
+		return 4;
+	}
+	if (fd < 0)
+		return fail("can't count wrong passwords (" FAIL_DIR ")");
+	count_read(fd, &count, &until);
+	now = now_ms();
+	if (until > now + MAX_WAIT * UNIT_MS)
+		until = now + MAX_WAIT * UNIT_MS;    /* (the clock went back) */
+	if (until > now) {
+		fprintf(stderr, "my-perms: too many wrong passwords: try again in %lld s\n",
+		        (until - now + UNIT_MS - 1) / UNIT_MS);
+		return 4;
+	}
+	/* counted as wrong before the check: stopping it gains nothing */
+	if (!count_write(fd, count + 1, now + wait_after(count + 1) * UNIT_MS))
+		return fail("can't count wrong passwords");
+	if (!password_ok(pw, typed)) {
+		wait_ms(WRONG_WAIT * UNIT_MS);   /* the lock held: the next one waits */
+		fprintf(stderr, "my-perms: wrong password\n");
+		return 2;
+	}
+	count_write(fd, 0, 0);
+	close(fd);
+	return 0;
 }
 
 int main(int argc, char **argv)
 {
 	static struct entry old[MAX_PROGS], new[MAX_PROGS];
-	char pass[256] = "", path[512], tmp[540], *text, *oldtext = NULL, parent[512], *slash;
+	char pass[256] = "", path[512], tmp[540], *text, *oldtext = NULL;
 	const char *cmd = argc > 1 ? argv[1] : "", *who = NULL;
 	struct passwd *pw;
 	struct stat st;
@@ -249,11 +422,15 @@ int main(int argc, char **argv)
 	text = read_all(stdin);
 	if (!text)
 		return fail("the list is too long");
-	if (!strcmp(cmd, "set") && getuid() != 0 && !password_ok(pw, pass)) {
+	umask(022);
+	if (!strcmp(cmd, "set") && getuid() != 0) {
+		/* (root's group already: what it makes is root's alone) */
+		int r = OWNER == 0 && setgid(0) != 0 ? fail("not installed setuid root")
+		                                     : check_password(pw, pass);
+
 		memset(pass, 0, sizeof pass);
-		sleep(2);                        /* slows down guessing */
-		fprintf(stderr, "my-perms: wrong password\n");
-		return 2;
+		if (r != 0)
+			return r;
 	}
 	memset(pass, 0, sizeof pass);
 	nnew = parse(text, new);
@@ -262,14 +439,7 @@ int main(int argc, char **argv)
 
 	if (OWNER == 0 && (setgid(0) != 0 || setuid(0) != 0))
 		return fail("not installed setuid root");
-	umask(022);
-	snprintf(parent, sizeof parent, "%s", PERMS_DIR);
-	slash = strrchr(parent, '/');
-	if (slash && slash != parent) {
-		*slash = '\0';
-		mkdir(parent, 0755);             /* /var/lib/my-distro (not there before the first login) */
-	}
-	if (!root_dir(PERMS_DIR))
+	if (!root_dir(PERMS_DIR, 0755))
 		return fail(PERMS_DIR " is missing or not root's");
 	/* one change at a time: Settings saves at every click */
 	dfd = open(PERMS_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

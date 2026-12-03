@@ -26,7 +26,7 @@
  *   - Permissions page (0.9.7): camera, microphone and home folder per
  *     program, applied by my-run when the Start menu starts it (1.10.0:
  *     saved by my-perms, as root; giving a permission back asks for your
- *     password)
+ *     password; 1.11.0: its dialog has the keyboard to itself)
  *
  * `my-settings --apply` only does apply_desktop and exits; Openbox's
  * autostart runs it at every login. Run it yourself after editing the
@@ -1197,6 +1197,64 @@ static int run_perms(const char *cmd, const char *input)
 	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
 
+/* (1.11.0) While the password dialog is shown it has the keyboard to
+ * itself (a keyboard grab, owner_events: our own windows get their keys as
+ * usual): the X server sends no key events to other programs' windows,
+ * also not to one that asked for the keys of ours. (It doesn't stop
+ * everything: XInput 2.1 raw key events still go to every program that
+ * asks, see README, Limitations.) Right after a keyboard shortcut Openbox
+ * or the panel may hold the keyboard for a moment: tried every 100 ms;
+ * after 2 s without it the dialog says so and you decide (type all the
+ * same, or Cancel), while it goes on trying. The screen reader still
+ * speaks the dialog: it follows the focus through AT-SPI, not the keys. */
+struct pw_grab {
+	GtkWidget *dialog, *warning;
+	guint timer;
+	int tries, held;
+};
+
+static gboolean pw_grab_try(gpointer data)
+{
+	struct pw_grab *g = data;
+	GdkWindow *w = gtk_widget_get_window(g->dialog);
+	GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(g->dialog));
+
+	if (w && seat && gdk_window_is_viewable(w) &&
+	    gdk_seat_grab(seat, w, GDK_SEAT_CAPABILITY_KEYBOARD, TRUE, NULL, NULL, NULL,
+	                  NULL) == GDK_GRAB_SUCCESS) {
+		g->held = 1;
+		g->timer = 0;
+		gtk_widget_hide(g->warning);
+		return G_SOURCE_REMOVE;
+	}
+	if (++g->tries == 20)
+		gtk_widget_show(g->warning);
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean pw_grab_start(GtkWidget *w, GdkEvent *ev, gpointer data)
+{
+	struct pw_grab *g = data;
+
+	(void)w; (void)ev;
+	if (!g->held && !g->timer && pw_grab_try(g) == G_SOURCE_CONTINUE)
+		g->timer = g_timeout_add(100, pw_grab_try, g);
+	return FALSE;
+}
+
+static void pw_grab_end(GtkWidget *w, gpointer data)
+{
+	struct pw_grab *g = data;
+
+	(void)w;
+	if (g->timer)
+		g_source_remove(g->timer);
+	g->timer = 0;
+	if (g->held)
+		gdk_seat_ungrab(gdk_display_get_default_seat(gtk_widget_get_display(g->dialog)));
+	g->held = 0;
+}
+
 /* Asks for your password. NULL = cancelled. */
 static char *perm_ask_password(void)
 {
@@ -1206,6 +1264,10 @@ static char *perm_ask_password(void)
 	GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
 	GtkWidget *l = gtk_label_new(_("Giving a program a permission back needs your password."));
 	GtkWidget *e = gtk_entry_new();
+	GtkWidget *warn = gtk_label_new(_("The keyboard could not be reserved for this window: "
+		"other programs might see what you type. Type your password only if you trust "
+		"the programs that are running, or cancel and try again."));
+	struct pw_grab g = { d, warn, 0, 0, 0 };
 	char *pw = NULL;
 
 	gtk_container_set_border_width(GTK_CONTAINER(box), 18);
@@ -1215,10 +1277,19 @@ static char *perm_ask_password(void)
 	gtk_entry_set_visibility(GTK_ENTRY(e), FALSE);
 	gtk_entry_set_activates_default(GTK_ENTRY(e), TRUE);
 	gtk_box_pack_start(GTK_BOX(box), e, FALSE, FALSE, 0);
+	gtk_label_set_line_wrap(GTK_LABEL(warn), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(warn), 50);
+	gtk_style_context_add_class(gtk_widget_get_style_context(warn), "error");
+	gtk_widget_set_no_show_all(warn, TRUE);      /* (shown only when the grab fails) */
+	gtk_box_pack_start(GTK_BOX(box), warn, FALSE, FALSE, 0);
 	gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_OK);
+	g_signal_connect(d, "map-event", G_CALLBACK(pw_grab_start), &g);
+	g_signal_connect(d, "unmap", G_CALLBACK(pw_grab_end), &g);
 	gtk_widget_show_all(d);
 	if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK)
 		pw = g_strdup(gtk_entry_get_text(GTK_ENTRY(e)));
+	pw_grab_end(d, &g);
+	g_signal_handlers_disconnect_by_data(d, &g);  /* (g ends with this function) */
 	gtk_widget_destroy(d);
 	return pw;
 }
@@ -1290,6 +1361,9 @@ static void perm_save(void)
 	}
 	gtk_label_set_text(GTK_LABEL(perm_status), r == 0 || r == -1 ? "" :
 	                   r == 2 ? _("Wrong password: nothing was changed.") :
+	                   /* (1.11.0) my-perms didn't check it: too many wrong ones in a row */
+	                   r == 4 ? _("Too many wrong passwords in a row: wait up to a minute, "
+	                              "then try again. Nothing was changed.") :
 	                   _("The permissions could not be saved."));
 	if (r == 0)
 		/* the starters that apply them outside the Start menu, too */

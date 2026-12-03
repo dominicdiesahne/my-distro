@@ -10,6 +10,10 @@
 # ~/.config/my-distro/permissions nor MY_GUARD_CONF, and "my-run --sync"
 # brings the old file over once and renames it. And installed-fixups' part
 # that does the same as root at an update reads lists the way my-perms does.
+# (1.11.0) Wrong passwords in a row: one check at a time, a growing wait,
+# set back by the right one, a count's file that makes no sense; built
+# with a wait unit of 0.1 s instead of 1 s (-DUNIT_MS=100, which only a
+# build with -DOWNER takes).
 # That root owns the files, that a user can't write them and the setuid
 # part are only checked on the live system (tests/t_live.py).
 set -u
@@ -36,8 +40,10 @@ EOF
 gcc -o "$W/hash" "$W/hash.c" -lcrypt || { echo "FAIL can't build (gcc and libcrypt needed)"; exit 1; }
 HASH=$("$W/hash")
 mkdir -p "$W/var/lib"
+C=$W/var/lib/my-distro/perms-fail/$ME          # (1.11.0) the count of wrong passwords
 gcc -Wall -Wextra -Werror -o "$W/my-perms" "$SRC/login/my-perms.c" -lcrypt \
-	-DPERMS_DIR="\"$P\"" -DOWNER="$(id -u)" -DTEST_HASH="\"$HASH\"" ||
+	-DPERMS_DIR="\"$P\"" -DFAIL_DIR="\"${C%/*}\"" -DUNIT_MS=100 \
+	-DOWNER="$(id -u)" -DTEST_HASH="\"$HASH\"" ||
 	{ echo "FAIL my-perms.c doesn't build"; exit 1; }
 perms() { "$W/my-perms" "$@" 2>"$W/err"; echo $?; }
 lines() { grep -v '^#' "$F" 2>/dev/null | tr '\n' ';'; }
@@ -68,6 +74,7 @@ same "set with the wrong password: 2" \
 same "... nothing changed" "$(lines)" \
 	"mpv camera=no microphone=no home=none;vlc camera=no microphone=yes home=full;"
 same "set without a password: 2" "$(printf 'vlc camera=no\n' | perms set)" 2
+sleep 0.3                     # (1.11.0: two wrong ones in a row: 4 units' wait, 2 of them over)
 same "set with the right password gives mpv everything back" \
 	"$(printf 'right one\nvlc camera=no\n' | perms set)" 0
 same "... saved" "$(lines)" "vlc camera=no microphone=yes home=full;"
@@ -109,6 +116,91 @@ rm "$P" && mv "$P.real" "$P"
 chmod 775 "$P"
 same "the folder is writable for its group: refused" "$(printf 'x camera=no\n' | perms tighten)" 1
 chmod 755 "$P"
+
+# --- 1.11.0: wrong passwords in a row ---------------------------------------
+# (units of 0.1 s here; the setuid build's are seconds)
+ms() { echo $(($(date +%s%N) / 1000000)); }
+count() { awk '{ print $1 }' "$C" 2>/dev/null; }
+RIGHT='right one\nkdenlive camera=no\n'
+WRONG='wrong one\nkdenlive camera=no\n'
+same "the count's folder is 0700" "$(stat -c %a "${C%/*}")" 700
+same "... its file 0600" "$(stat -c %a "$C")" 600
+same "... and the right password set it back to 0" "$(count)" 0
+t=$(ms); r=$(printf "$WRONG" | perms set); t=$(($(ms) - t))
+same "a wrong password: 2" "$r" 2
+if [ "$t" -ge 200 ]; then ok "... after 2 units ($t ms)"; else bad "... after only $t ms (want 200)"; fi
+same "... counted" "$(count)" 1
+same "a second wrong one right after: checked (its 2 units were the wait), 2" "$(printf "$WRONG" | perms set)" 2
+same "then even the right one is not checked: 4" "$(printf "$RIGHT" | perms set)" 4
+has  "... and it says how long to wait (4 units after the 2nd, 2 of them over)" "$W/err" "try again in [12] s"
+same "... the refused try isn't counted" "$(count)" 2
+sleep 0.3
+same "after the wait a third wrong one: 2" "$(printf "$WRONG" | perms set)" 2
+printf "$RIGHT" | perms set >/dev/null
+has  "... now the wait is 8 units (6 left)" "$W/err" "try again in [56] s"
+sleep 0.7
+same "after it the right password: 0" "$(printf "$RIGHT" | perms set)" 0
+same "... the count back to 0" "$(count)" 0
+same "... and the list saved" "$(lines)" "kdenlive camera=no microphone=yes home=full;"
+printf "$WRONG" | perms set >/dev/null
+same "after the right one the waits start again from 2 units" "$(printf "$WRONG" | perms set)" 2
+sleep 0.3; printf "$RIGHT" | perms set >/dev/null
+
+# side by side: one check at a time; who comes after the 2nd wrong one finds the wait
+t=$(ms)
+for i in 1 2 3 4; do (printf "$WRONG" | "$W/my-perms" set 2>/dev/null; echo $? >"$W/rc$i") & done
+wait
+t=$(($(ms) - t))
+same "4 wrong tries side by side: 2 checked, 2 refused (4)" "$(cat "$W"/rc[1-4] | sort | tr '\n' ' ')" "2 2 4 4 "
+if [ "$t" -ge 400 ]; then ok "... one after the other ($t ms)"; else bad "... side by side ($t ms, want 400 at least)"; fi
+same "... 2 counted" "$(count)" 2
+sleep 0.3; printf "$RIGHT" | perms set >/dev/null
+
+# stopped during the check (kill): counted all the same
+printf "$WRONG" | "$W/my-perms" set 2>/dev/null &
+pid=$!
+sleep 0.1; kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+same "a check killed half way is counted as wrong" "$(count)" 1
+same "... and the next one waits all the same: 4" "$(printf "$RIGHT" | perms set)" 4
+sleep 0.25; printf "$RIGHT" | perms set >/dev/null
+
+# taking away needs no password: not counted, never refused
+printf '         1 99999999999999\n' >"$C"
+same "while the wait lasts, tighten still saves (0)" "$(printf 'kdenlive camera=no\nvlc camera=no\n' | perms tighten)" 0
+
+# a count's file that makes no sense: no lockout for good
+printf '         3 99999999999999999999999\n' >"$C"
+printf "$RIGHT" | perms set >/dev/null
+has  "a wait far ahead (the clock went back) is 60 units at most" "$W/err" "try again in 60 s"
+printf '    999999 0\n' >"$C"
+printf "$WRONG" | perms set >/dev/null
+printf "$RIGHT" | perms set >/dev/null
+has  "a huge count waits 60 units at most" "$W/err" "try again in 5[89] s"
+echo 'garbage' >"$C"
+same "garbage in the file counts as 0" "$(printf "$RIGHT" | perms set)" 0
+: >"$C"
+printf "$WRONG" | perms set >/dev/null
+same "... an empty one too (and the count goes on from it)" "$(count)" 1
+sleep 0.25
+printf '%s\n' '-5 -7' >"$C"
+same "... and negative numbers" "$(printf "$RIGHT" | perms set)" 0
+
+# a link in the count's place, a folder others may look into: refused
+rm -f "$C"; ln -s "$W/elsewhere" "$C"
+same "the count's file is a link: refused (1)" "$(printf "$RIGHT" | perms set)" 1
+if [ -e "$W/elsewhere" ]; then bad "... it wrote through the link"; else ok "... nothing written through it"; fi
+rm -f "$C"
+chmod 750 "${C%/*}"
+same "the count's folder is open to its group: refused (1)" "$(printf "$RIGHT" | perms set)" 1
+chmod 700 "${C%/*}"
+same "... 0700 again: 0" "$(printf "$RIGHT" | perms set)" 0
+
+# the setuid build (no -DOWNER) can't have a shorter wait
+if gcc -fsyntax-only "$SRC/login/my-perms.c" -DUNIT_MS=100 2>/dev/null; then
+	bad "a build for root takes -DUNIT_MS"
+else
+	ok "a build for root doesn't take -DUNIT_MS"
+fi
 
 # --- my-run reads only that file ------------------------------------------
 mkdir -p "$W/stub" "$W/home/.config/my-distro" "$W/bin"
