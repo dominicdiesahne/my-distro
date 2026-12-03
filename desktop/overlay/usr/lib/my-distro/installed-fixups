@@ -167,7 +167,8 @@ while IFS=: read -r u id h; do
 	old="$R$h/.config/my-distro/permissions"
 	case $u in '' | .* | */*) continue ;; esac
 	[ -f "$old" ] && [ ! -L "$old" ] && [ ! -e "$P/$u" ] || continue
-	[ "$(stat -c %u "$old" 2>/dev/null)" = "$id" ] || continue
+	# (the owner's number; the image has no stat)
+	[ "$(ls -ln "$old" 2>/dev/null | awk '{ print $3 }')" = "$id" ] || continue
 	awk -v u="$u" 'BEGIN {
 		print "# App permissions of " u " (Settings, Permissions; my-run applies them)."
 		print "# Changed only through my-perms: giving a permission back needs the password."
