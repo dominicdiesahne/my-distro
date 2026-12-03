@@ -1170,6 +1170,82 @@ nav('shift-tab', 'into the text field again: "Focus mode"', 'Focus mode')
 m = nav('tab', 'out of it: "Browse mode" by itself', 'Browse mode')
 check('... before what got the focus', said_since(m), 'Agree box')
 nav('ctrl-alt-shift-h', '... and the reader\'s keys work again', 'Deep heading three')
+# 1.11.0: the text around the caret is read as it moves, by the key that
+# moved it (Left/Right the character, Ctrl+Left/Right the word moved over,
+# Up/Down the line, Home/End the character, Ctrl+Home/End the line, with
+# Shift what got selected), Backspace says what it deleted, Delete the
+# character now at the caret; not in password fields, not in browse mode.
+# And a Chromium window that comes back to the front with a text field
+# focused brings focus mode. (Keys only, no letters but e, q, w: the
+# session's layout is German.)
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; rm -rf /tmp/chr-profile', 60)
+EDIT = base64.b64encode(b'<!doctype html><html><head><title>Edit page</title></head><body>'
+                        b'<h1>Edit test</h1><p><label>Words <input type="text" value="ab cd"></label></p>'
+                        b'<p><label>Notes <textarea rows="5">First row text\nSecond row words\n\nFourth row'
+                        b'</textarea></label></p>'
+                        b'<p><label>Secret <input type="password"></label></p>'
+                        b'<p><a href="#e">Edit link</a></p></body></html>').decode()
+vm.run('echo %s | base64 -d > /tmp/edit.html; chmod 644 /tmp/edit.html' % EDIT, 30)
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/edit.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+check('the edit page is open', 'wget -qO- http://127.0.0.1:9222/json/list', 'Edit page')
+def said_x(m, text):
+    """shell: N = how many lines said since M are exactly TEXT"""
+    return 'echo N=$(' + said_since(m) + ' | grep -c -x "%s")' % text
+def key_says(keys, name, text, n=1, wait=5):
+    """press KEYS, check that the reader said the line TEXT (N times)"""
+    m = mark(); vm.keys(keys); time.sleep(wait)
+    check(name, said_x(m, text), 'N=%d' % n)
+    return m
+nav('tab', 'Tab into the text field: "Focus mode"', 'Focus mode')
+key_says('end', 'End: the character at the caret, at the end "blank"', 'blank')
+key_says('home', 'Home: the first character', 'a')
+key_says('right', 'Right: the character at the caret', 'b')
+key_says('right', '... a space is said as "space"', 'space')
+vm.keys('home'); time.sleep(3)
+key_says('ctrl-right', 'Ctrl+Right: the word moved over', 'ab')
+vm.keys('end'); time.sleep(3)
+key_says('ctrl-left', 'Ctrl+Left: the word moved over', 'cd')
+key_says('shift-right', 'Shift+Right: what got selected', 'c selected')
+key_says('shift-right', '... and the next', 'd selected')
+key_says('shift-left', 'Shift+Left: what got unselected', 'd unselected')
+key_says('backspace', 'Backspace says what it deleted (the selected c)', 'c')
+key_says('delete', 'Delete: the character now at the caret (the end: "blank")', 'blank')
+m = key_says('e', 'a typed letter is said once (not as a caret move too)', 'e')
+nav('tab', 'Tab to the text area', 'Notes')
+key_says('ctrl-end', 'Ctrl+End: the line', 'Fourth row')
+key_says('ctrl-home', 'Ctrl+Home: the line', 'First row text')
+key_says('down', 'Down: the next line', 'Second row words')
+key_says('down', '... an empty line: "blank"', 'blank')
+key_says('up', 'Up: the line above', 'Second row words')
+key_says('end', 'End: at the end of the line "blank"', 'blank')
+key_says('ctrl-left', 'Ctrl+Left: the word', 'words')
+nav('tab', 'Tab to the password field', 'Secret')
+m = mark(); vm.type('qw'); vm.keys('left'); time.sleep(5)
+check('a password field: neither typing nor the caret is said', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=0')
+nav('shift-tab', 'back in the text area (still focus mode)', 'Notes')
+# ... another window and back: focus mode again, said with the field
+vm.run(as_user('my-settings >/dev/null 2>&1 &'), 30)
+time.sleep(40)
+vm.shot(SHOTS + '/11f-reader-other-window.png')
+m = mark(); vm.run('killall my-settings; true', 30); time.sleep(10)
+check('back in Chromium (another window closed): "Focus mode" with the text field', said_since(m), 'Focus mode')
+check('... the field is said', said_since(m), 'Notes')
+check('... "Focus mode" once', 'echo N=$(' + said_since(m) + ' | grep -c "Focus mode")', 'N=1')
+m = mark(); vm.keys('ctrl-shift-h'); time.sleep(5)
+check('... it is focus mode: Ctrl+Shift+H is the page\'s', 'echo N=$(' + said_since(m) + ' | grep -c heading)', 'N=0')
+nav('ctrl-shift-spc', 'the key: "Browse mode"', 'Browse mode')
+m = mark(); vm.keys('left'); time.sleep(5)
+check('in browse mode the caret moving in a text field isn\'t read', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=0')
+nav('tab', 'Tab to the link (the password field: Tab again)', 'Secret')
+nav('tab', '... the link', 'Edit link')
+vm.run(as_user('my-settings >/dev/null 2>&1 &'), 30)
+time.sleep(40)
+m = mark(); vm.run('killall my-settings; true', 30); time.sleep(10)
+check('back in Chromium on a link: no mode said (it stays browse mode)',
+      'echo N=$(' + said_since(m) + ' | grep -c -E "Focus mode|Browse mode")', 'N=0')
+nav('ctrl-alt-shift-h', '... the reader\'s keys work', 'Edit test')
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
 # when the reader is switched on is started again too, through

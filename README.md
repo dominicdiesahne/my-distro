@@ -741,7 +741,9 @@ in the session's language:
 - in GTK programs, what gets the keyboard focus: buttons, check boxes
   (ticked or not), text fields with their text (never passwords), sliders
   with their value, list rows, tabs and menu items, and each letter you
-  type. GTK programs tell the accessibility bus (AT-SPI, at-spi2-core)
+  type; (1.11.0) the text at the caret as it moves (*Reading text at the
+  caret* below). GTK programs tell the
+  accessibility bus (AT-SPI, at-spi2-core)
   about it; my-reader listens there (`libatspi`). That covers the file
   manager, the web browser's window and all of my-distro's own windows.
 - the highlighted entry of the Start menu (the taskbar is not GTK: it puts
@@ -842,11 +844,46 @@ mode" is said before what got the focus. A field you jump to with
 Ctrl+Shift+F stays in browse mode (Ctrl+Shift+F goes on to the next field;
 typing letters still goes into it, Ctrl+Shift+Space switches). Focus mode
 chosen with the key stays until the key again, a page that loads or another
-window. In Chromium's own text fields (the address bar) the reader's keys
+window. (1.11.0) A Chromium window that comes to the front (Alt+Tab, another
+window closed) goes by the same rule: the reader asks it where its focus
+is, and a text field there brings focus mode, anything else browse mode if
+focus mode had come by itself. Until 1.10.0 that came only with a focus
+event, which Chromium sends before the window is the active one or not at
+all, so after another window and back it could be in browse mode in a text
+field. "Focus mode" or "Browse mode" is said only if the mode changes,
+after the window's title and before what has the focus ("Edit page -
+Chromium. Focus mode. Notes, entry, ..."). In Chromium's own text fields (the address bar) the reader's keys
 are left out too, without a word. Chromium has no Ctrl+Shift+Space, nor
 GTK's text fields or Openbox (Super+Space is the Start menu); IBus uses
 Super+Space (old versions Ctrl+Space). The key is the reader's in both
 modes.
+
+**Reading text at the caret** (1.11.0): in a text field that has the
+focus (GTK's text fields and text views, Chromium's fields in focus mode,
+its address bar) the reader says what the caret moved to or over, by the
+key that moved it, like NVDA:
+
+| Keys | Says |
+|---|---|
+| Left / Right | the character at the caret ("space"; "blank" at the end of a line or of the text) |
+| Ctrl+Left / Right | the word moved over |
+| Up / Down, Page Up / Down | the line ("blank": an empty line) |
+| Ctrl+Up / Down | the paragraph |
+| Home / End | the character at the caret (NVDA does the same) |
+| Ctrl+Home / End | the line |
+| Shift with any of them, Ctrl+A | what got selected or unselected ("c selected", "d unselected") |
+| Backspace | the character (or the selection) it deleted |
+| Delete | the character now at the caret |
+
+The reader sees the keys through XInput 2's raw key events (the program
+gets them as always). Moves that come close together (a key held down) are
+read once, when they stop. A caret moved by typing (each letter is said as
+before, once), Enter, a click or the program itself is not read. Nothing is
+read in password fields, in browse mode on a page (the reading line is the
+reader's own there, the keys above are Chromium's and move only its caret),
+for Up / Down in spin buttons and combo boxes (their value or entry is
+said), and in terminals: xterm isn't on the accessibility bus, `my-term`
+says what a key changed (see above).
 
 (1.9.0) Ctrl+Shift+F7 opens a list of the page's headings, each with its
 level; Left and Right switch to the list of its links and back. The reader
@@ -915,7 +952,8 @@ While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
 read a whole window or move a review cursor. Tab and the arrow keys move
-the focus; what gets it is spoken. `MY_READER_LOG=FILE` also writes
+the focus; what gets it is spoken; (1.11.0) in a text field, the text at
+the caret as it moves (*Reading text at the caret* above). `MY_READER_LOG=FILE` also writes
 everything it says into FILE.
 
 ### Sharing
@@ -1415,6 +1453,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sound.c`, `desktop/overlay/usr/lib/my-distro/sound` | The Sound window and what it asks PipeWire |
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
+| `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (tested on the host) |
 | `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
@@ -1529,6 +1568,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  #
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; no VM, no root
+bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes; no VM, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1586,9 +1626,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   and speaks a list of the page's headings or links ((1.10.0) also shown
   in a window, which follows the reader; it can't be reached with Tab or
   Alt+Tab, as it never takes the keyboard). (1.10.0) Its focus mode comes by
-  itself only when the focus moves (Tab, a click): after a switch to another
-  window and back it may be in browse mode in a text field (Ctrl+Shift+Space
-  switches); it doesn't read the text around the caret as it moves. A
+  itself when the focus moves (Tab, a click) and (1.11.0) when a Chromium
+  window comes to the front with a text field focused. (1.11.0) It reads the
+  text at the caret as it moves only by the keys (a character, a word, a
+  line, the selection; a click into the text says nothing), not in browse
+  mode, and not in terminals (xterm isn't on the accessibility bus). A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
