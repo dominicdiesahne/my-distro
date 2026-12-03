@@ -272,7 +272,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   which puts it into such a sandbox when it lacks one of them. Without the
   microphone it can still play sound, but not record. (1.10.0) Taking a
   permission away needs no password, giving one back asks for yours, so a
-  program can't give itself back what you took from it. Kernel hardening (Yama ptrace scope, Landlock,
+  program can't give itself back what you took from it. (1.11.0) Each wrong
+  password in a row makes the next try wait longer (up to a minute), and
+  the password dialog has the keyboard to itself while it is shown. Kernel hardening (Yama ptrace scope, Landlock,
   hidden kernel addresses, protected links in `/tmp`) and an **audit log**
   (auditd: changes to users, passwords, sudo rules, every sudo; *System
   logs*, *Audit*, as root).
@@ -974,7 +976,25 @@ full > read > downloads > none), `my-perms set` wants your own password
 on the first line (root: none, and `--user NAME` for another user). The
 Settings app tries `tighten` first and asks for your password only when a
 change gives a permission back (a wrong one: nothing changes, the page
-shows what is saved). Until 1.9.0 the list was
+shows what is saved). (1.11.0) Guessing is slow: `my-perms` checks one
+password of a user at a time (the others wait for it), a wrong one takes
+2 seconds, and after the Nth wrong one in a row no password of that user
+is checked for 2^N seconds (2, 4, 8, 16, 32, then 60 at most): `my-perms`
+then ends with exit code 4 ("too many wrong passwords: try again in N s";
+exit code 2 stays "wrong password"), and the Settings app says to wait up
+to a minute. The right password starts again from 0. The count is root's
+(`/var/lib/my-distro/perms-fail/USER`, the folder 0700); a try counts as
+wrong before the password is checked, so killing `my-perms` during a check
+gains nothing, and a count's file that makes no sense counts as 0 and a
+wait never lasts more than a minute from now, so no one is locked out for
+good. Taking permissions away (`tighten`) and root are never counted nor
+held up; a program running as you can make you wait up to a minute this
+way, though. While the Settings app's password dialog is shown it grabs
+the keyboard (X11): other programs' windows get no key events then (see
+[Limitations](#limitations) for what that doesn't stop). Right after a
+keyboard shortcut another program may hold the keyboard for a moment, so
+it keeps trying; after 2 seconds without it the dialog says so, and you
+can type all the same or cancel. Until 1.9.0 the list was
 `~/.config/my-distro/permissions`, which any program running as you could
 change, and so give itself back what you took from it. `my-perms` writes
 only what it understood (comments, odd program names and lines that take
@@ -1445,7 +1465,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
-| `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password |
+| `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones) |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share` |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
@@ -1546,8 +1566,8 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   #
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
-bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
+bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1635,7 +1655,19 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   through `/proc`. (1.10.0) It can't change your permissions without your
   password any more, only take more away; but it shares the screen (X11)
   with the Settings app, so a program that reads the keyboard there could
-  catch the password as you type it. A program that is a script guards itself and the
+  catch the password as you type it. (1.11.0) The password dialog grabs the
+  keyboard, which keeps key events from other programs' windows (also from
+  one that asked for the keys of the dialog's window), but X11 has other
+  ways to see keys that a grab doesn't stop: XInput 2.1 raw key events go
+  to every program that asks for them, grab or not (the screen reader and
+  the panel use them themselves), any program can poll which keys are down
+  (`XQueryKeymap`), and the image's Xorg has the RECORD extension, which
+  can watch the input of all programs. RECORD can't be switched off on its
+  own: in Xorg it shares its switch with XTEST, which the on-screen keyboard
+  (xvkbd) and the AT-SPI registry need. So a program that sets out to read
+  the keyboard can still catch the password; the grab only stops the
+  simplest way. It can't guess it quickly either (1.11.0: one check at a
+  time, growing waits), but it can make you wait up to a minute. A program that is a script guards itself and the
   real programs it names (`# my-guard-also:`; 1.8.0: the web browser's
   `chromium.bin`), not other files it starts. While Chromium runs, its
   user can start another copy of it past the permissions through

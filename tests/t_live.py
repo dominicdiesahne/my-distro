@@ -536,6 +536,27 @@ check('with the right password it can (the home folder back: ls sees it)',
       as_user(perms_del('ls') + '; echo RC=$?' + SEEN), 'RC=0 SEEN=1')
 check('taking it away again needs no password (tighten)',
       as_user(perms_add('ls camera=no microphone=yes home=none') + '; echo RC=$?' + SEEN), 'RC=0 SEEN=0')
+# 1.11.0: wrong passwords in a row: one check at a time per user, and after
+# the Nth wrong one no password of his is checked for 2^N s (exit 4, the
+# right one neither); the count is root's (/var/lib/my-distro/perms-fail,
+# 0700), the right password sets it back, root (--user) is never counted.
+# (The right password above set it to 0.)
+FAILS = '/var/lib/my-distro/perms-fail'
+SAME = '{ echo dominic; grep -v "^#" ' + PERMS + '; } | my-perms set'    # (the right password, the same list)
+check('3 wrong passwords side by side: one check at a time, the 3rd finds the wait (2, 2, 4)',
+      as_user('{ for i in 1 2 3; do (echo wrong | my-perms set 2>/dev/null; echo RC=$?) & done; wait; } | '
+              'sort | tr "\\n" " "'), 'RC=2 RC=2 RC=4 ')
+check('... then the right one isn\'t checked either (4, it says how long)',
+      as_user(SAME + ' 2>&1; echo RC=$?' + KEPT), 'RC=4 KEPT=1')
+check('... root still changes the list (--user: no password, not counted)',
+      '{ echo; grep -v "^#" ' + PERMS + '; } | my-perms set --user dominic; echo RC=$?' + KEPT, 'RC=0 KEPT=1')
+check('... the count is root\'s, the user can\'t read it',
+      'echo $(ls -ld ' + FAILS + ' | awk \'{ print $1, $3 }\') $(ls -l ' + FAILS + '/dominic | awk \'{ print $1, $3 }\') '
+      'COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic); su dominic -c "cat ' + FAILS + '/dominic" 2>&1 | grep -c denied',
+      'drwx------ root -rw------- root COUNT=2 1')
+time.sleep(6)                                    # (4 s after the 2nd wrong one)
+check('after the wait the right password works and sets the count back',
+      as_user(SAME + '; echo RC=$?') + '; echo COUNT=$(awk \'{ print $1 }\' ' + FAILS + '/dominic)', 'RC=0 COUNT=0')
 # 1.5.0: by full path too: my-guard put a guard at /usr/bin/mpv; the
 # sandbox shows as a mount namespace of its own, its name stays /usr/bin/mpv.
 # 1.7.0: the program is in /usr/bin/.my-guard (root, group my-guard, 0710),
