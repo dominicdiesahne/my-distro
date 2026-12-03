@@ -2287,3 +2287,24 @@ msgstr "%s może mieć niezapisaną pracę: zapisz ją, zamknij program i otwór
 
 msgid "Go there"
 msgstr "Przejdź tam"
+
+msgid "tab"
+msgstr "tabulator"
+
+#, c-format
+msgid "%s selected"
+msgstr "%s zaznaczone"
+
+#, c-format
+msgid "%s unselected"
+msgstr "%s odznaczone"
+
+#, c-format
+msgid "%s runs under an interpreter, which the screen reader can't start again: close it and open it again, so that the screen reader can read it"
+msgstr "%s działa pod interpreterem, którego czytnik ekranu nie może uruchomić ponownie: zamknij go i otwórz ponownie, aby czytnik ekranu mógł go czytać"
+
+msgid "The keyboard could not be reserved for this window: other programs might see what you type. Type your password only if you trust the programs that are running, or cancel and try again."
+msgstr "Nie udało się zarezerwować klawiatury dla tego okna: inne programy mogą widzieć, co piszesz. Wpisz hasło tylko wtedy, gdy ufasz uruchomionym programom, albo anuluj i spróbuj ponownie."
+
+msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
+msgstr "Zbyt wiele błędnych haseł z rzędu: odczekaj do minuty, a potem spróbuj ponownie. Nic nie zostało zmienione."

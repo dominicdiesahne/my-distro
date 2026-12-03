@@ -2282,3 +2282,24 @@ msgstr "%s kaydedilmemiş çalışma içerebilir: kaydedin, kapatın ve yeniden 
 
 msgid "Go there"
 msgstr "Oraya git"
+
+msgid "tab"
+msgstr "sekme"
+
+#, c-format
+msgid "%s selected"
+msgstr "%s seçildi"
+
+#, c-format
+msgid "%s unselected"
+msgstr "%s seçimi kaldırıldı"
+
+#, c-format
+msgid "%s runs under an interpreter, which the screen reader can't start again: close it and open it again, so that the screen reader can read it"
+msgstr "%s, ekran okuyucunun yeniden başlatamadığı bir yorumlayıcı altında çalışıyor: ekran okuyucunun okuyabilmesi için kapatıp yeniden açın"
+
+msgid "The keyboard could not be reserved for this window: other programs might see what you type. Type your password only if you trust the programs that are running, or cancel and try again."
+msgstr "Klavye bu pencere için ayrılamadı: diğer programlar yazdıklarınızı görebilir. Parolanızı yalnızca çalışan programlara güveniyorsanız yazın ya da iptal edip yeniden deneyin."
+
+msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
+msgstr "Arka arkaya çok fazla yanlış parola: bir dakikaya kadar bekleyin, sonra yeniden deneyin. Hiçbir şey değiştirilmedi."

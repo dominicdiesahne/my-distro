@@ -2282,3 +2282,24 @@ msgstr "%s a peut-être du travail non enregistré : enregistrez-le, fermez-le e
 
 msgid "Go there"
 msgstr "Y aller"
+
+msgid "tab"
+msgstr "tabulation"
+
+#, c-format
+msgid "%s selected"
+msgstr "%s sélectionné"
+
+#, c-format
+msgid "%s unselected"
+msgstr "%s désélectionné"
+
+#, c-format
+msgid "%s runs under an interpreter, which the screen reader can't start again: close it and open it again, so that the screen reader can read it"
+msgstr "%s s'exécute sous un interpréteur que le lecteur d'écran ne peut pas redémarrer : fermez-le et rouvrez-le pour que le lecteur d'écran puisse le lire"
+
+msgid "The keyboard could not be reserved for this window: other programs might see what you type. Type your password only if you trust the programs that are running, or cancel and try again."
+msgstr "Le clavier n'a pas pu être réservé à cette fenêtre : d'autres programmes pourraient voir ce que vous tapez. Ne tapez votre mot de passe que si vous faites confiance aux programmes en cours d'exécution, ou annulez et réessayez."
+
+msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
+msgstr "Trop de mots de passe incorrects d'affilée : attendez jusqu'à une minute, puis réessayez. Rien n'a été modifié."

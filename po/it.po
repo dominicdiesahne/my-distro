@@ -2282,3 +2282,24 @@ msgstr "%s potrebbe avere lavoro non salvato: salvalo, chiudilo e riaprilo, cos�
 
 msgid "Go there"
 msgstr "Vai lì"
+
+msgid "tab"
+msgstr "tabulazione"
+
+#, c-format
+msgid "%s selected"
+msgstr "%s selezionato"
+
+#, c-format
+msgid "%s unselected"
+msgstr "%s deselezionato"
+
+#, c-format
+msgid "%s runs under an interpreter, which the screen reader can't start again: close it and open it again, so that the screen reader can read it"
+msgstr "%s è eseguito da un interprete che il lettore di schermo non può riavviare: chiudilo e riaprilo, così il lettore di schermo potrà leggerlo"
+
+msgid "The keyboard could not be reserved for this window: other programs might see what you type. Type your password only if you trust the programs that are running, or cancel and try again."
+msgstr "Non è stato possibile riservare la tastiera a questa finestra: altri programmi potrebbero vedere ciò che digiti. Digita la password solo se ti fidi dei programmi in esecuzione, oppure annulla e riprova."
+
+msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
+msgstr "Troppe password errate di fila: attendi fino a un minuto, poi riprova. Non è stato cambiato nulla."

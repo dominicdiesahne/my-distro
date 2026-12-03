@@ -2287,3 +2287,24 @@ msgstr "%s poate avea lucru nesalvat: salvați-l, închideți-l și deschideți-
 
 msgid "Go there"
 msgstr "Mergi acolo"
+
+msgid "tab"
+msgstr "tab"
+
+#, c-format
+msgid "%s selected"
+msgstr "%s selectat"
+
+#, c-format
+msgid "%s unselected"
+msgstr "%s deselectat"
+
+#, c-format
+msgid "%s runs under an interpreter, which the screen reader can't start again: close it and open it again, so that the screen reader can read it"
+msgstr "%s rulează sub un interpretor pe care cititorul de ecran nu îl poate reporni: închideți-l și deschideți-l din nou, ca cititorul de ecran să-l poată citi"
+
+msgid "The keyboard could not be reserved for this window: other programs might see what you type. Type your password only if you trust the programs that are running, or cancel and try again."
+msgstr "Tastatura nu a putut fi rezervată pentru această fereastră: alte programe ar putea vedea ce tastați. Introduceți parola doar dacă aveți încredere în programele care rulează, sau anulați și încercați din nou."
+
+msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
+msgstr "Prea multe parole greșite la rând: așteptați până la un minut, apoi încercați din nou. Nu s-a schimbat nimic."
