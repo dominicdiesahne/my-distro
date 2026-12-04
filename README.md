@@ -325,7 +325,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   inside the share, `smb://SERVER/SHARE/sub/dir` (`%20` and the like are
   decoded), mounts the whole share in `/media` as before and then opens
   the file manager at `sub/dir` inside the mount; a link to a file opens
-  its folder (PCManFM has no way to select a file); a path that isn't on
+  its folder, and (1.12.0) with that file selected (`pcmanfm --select
+  FILE`, a patch to PCManFM; also when PCManFM runs already); a path that isn't on
   the share (or goes up with `..`) opens the share's top folder, and a
   notification says so. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
@@ -999,7 +1000,15 @@ and `xdg-open smb://...` reach it, and a patch to PCManFM
 typed into the address bar to it, as there is no gvfs. It takes
 `smb://USER@SERVER/SHARE/FOLDER` (the user filled in, the folder opened
 after the share is mounted) and opens a share that is mounted already
-without asking.
+without asking. (1.12.0) A second patch
+(`desktop/patches/pcmanfm/0002-select-a-file.patch`) gives PCManFM
+`--select FILE`: FILE's folder opens (a new tab in the last window, or a
+new window) and FILE is selected, with the cursor on it, once the folder
+has loaded; a running PCManFM gets the option over its socket like the
+others. `my-share` uses it for an `smb://` link to a file. Test hook:
+`MY_SHARE_OPEN_LOG=FILE` makes `my-share` write the folder it opens to
+FILE, and pass PCManFM the hidden `--select-log FILE`, which adds
+`selected: PATH` (what the view has selected then).
 
 ### Permissions
 
@@ -1506,7 +1515,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones) |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
-| `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share` |
+| `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
@@ -1746,8 +1755,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   not on battery, and from 45 seconds after login until logout; a laptop
   that is mostly on battery or a network that changes every day may never
   finish a /16. `smb://` links with a folder or file path open the folder
-  inside the share only (a file is not selected), and the whole share is
-  still mounted.
+  inside the share only (since 1.12.0 a file in it is selected), and the
+  whole share is still mounted. A PCManFM that was started before an
+  update to 1.12.0 (the desktop's, until you log in again) doesn't know
+  `--select` yet: a link to a file then opens a window of the folder
+  `my-share` was started in instead.
 
 ## License
 

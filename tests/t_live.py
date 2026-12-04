@@ -806,6 +806,23 @@ check('... with a user name in the link', as_user(OPENED % 'smb://anna@nas/files
       '/media/nas-files/photos/2024 holiday|')
 check('... a file opens its folder', as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/a%20b.txt'),
       '/media/nas-files/photos/2024 holiday|')
+# 1.12.0: ... with the file selected (pcmanfm --select, our PCManFM patch
+# 0002; its hidden --select-log, which my-share passes on when
+# MY_SHARE_OPEN_LOG is set, adds "selected: PATH" once the view has selected
+# it). PCManFM runs already here (pcmanfm --desktop, and the window above),
+# so the option goes to it over its socket; then a first instance (its own
+# XDG_RUNTIME_DIR, so its own socket) with a new window. (The check above
+# selected the same file too, a moment later: sleep 5 before the rm.)
+SELFILE = '/media/nas-files/photos/2024 holiday/a b.txt'
+check('... with the file selected (PCManFM running already)',
+      as_user('sleep 5; rm -f /tmp/ms.log; MY_SHARE_OPEN_LOG=/tmp/ms.log my-share "smb://nas/files/photos/2024%20holiday/a%20b.txt" '
+              '>/dev/null 2>&1; sleep 8; echo SEL=$(grep -cx "selected: ' + SELFILE + '" /tmp/ms.log)'), 'SEL=1')
+vm.shot(SHOTS + '/08c2-smb-file-selected.png')
+check('... and in a new PCManFM (pcmanfm --select, first instance)',
+      as_user('rm -rf /tmp/ms.log /tmp/pcm-rt; mkdir -m 700 /tmp/pcm-rt; XDG_RUNTIME_DIR=/tmp/pcm-rt pcmanfm '
+              '--select-log /tmp/ms.log --select "' + SELFILE + '" >/dev/null 2>&1 & P=$!; sleep 10; kill $P; '
+              'echo SEL=$(grep -cx "selected: ' + SELFILE + '" /tmp/ms.log)'), 'SEL=1')
+vm.run('rm -rf /tmp/pcm-rt /tmp/ms.log; true', 30)
 check('... a missing path opens the share\'s top folder', as_user(OPENED % 'smb://nas/files/photos/nothere/deeper'),
       '/media/nas-files|')
 check('... a path going up opens the share\'s top folder', as_user(OPENED % 'smb://nas/files/photos/../../etc'),
