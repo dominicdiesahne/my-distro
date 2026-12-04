@@ -1206,7 +1206,11 @@ static int run_perms(const char *cmd, const char *input)
  * or the panel may hold the keyboard for a moment: tried every 100 ms;
  * after 2 s without it the dialog says so and you decide (type all the
  * same, or Cancel), while it goes on trying. The screen reader still
- * speaks the dialog: it follows the focus through AT-SPI, not the keys. */
+ * speaks the dialog: it follows the focus through AT-SPI, not the keys.
+ * (1.12.0) The warning is an alert (ATK_ROLE_ALERT, like a GtkInfoBar's
+ * error) and is announced when it shows up (ATK's "notification" signal,
+ * assertive: AT-SPI's object:announcement, which my-reader says; the focus
+ * stays in the password field). */
 struct pw_grab {
 	GtkWidget *dialog, *warning;
 	guint timer;
@@ -1227,8 +1231,11 @@ static gboolean pw_grab_try(gpointer data)
 		gtk_widget_hide(g->warning);
 		return G_SOURCE_REMOVE;
 	}
-	if (++g->tries == 20)
+	if (++g->tries == 20) {
 		gtk_widget_show(g->warning);
+		g_signal_emit_by_name(gtk_widget_get_accessible(g->warning), "notification",
+		                      gtk_label_get_text(GTK_LABEL(g->warning)), ATK_LIVE_ASSERTIVE);
+	}
 	return G_SOURCE_CONTINUE;
 }
 
@@ -1281,6 +1288,7 @@ static char *perm_ask_password(void)
 	gtk_label_set_max_width_chars(GTK_LABEL(warn), 50);
 	gtk_style_context_add_class(gtk_widget_get_style_context(warn), "error");
 	gtk_widget_set_no_show_all(warn, TRUE);      /* (shown only when the grab fails) */
+	atk_object_set_role(gtk_widget_get_accessible(warn), ATK_ROLE_ALERT);   /* (1.12.0) */
 	gtk_box_pack_start(GTK_BOX(box), warn, FALSE, FALSE, 0);
 	gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_OK);
 	g_signal_connect(d, "map-event", G_CALLBACK(pw_grab_start), &g);

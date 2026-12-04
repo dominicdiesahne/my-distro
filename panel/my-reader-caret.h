@@ -12,9 +12,16 @@
  *   Home / End                    the character at the caret
  *   Ctrl+Home / End               the line
  *   with Shift (and Ctrl+A)       what got selected or unselected
+ *   (1.12.0) a click              the line at the caret
+ *   a drag, a double click,       what got selected
+ *     Shift+click
+ *   a click that also gave the    nothing more: the focus is said, with
+ *     text the focus                the text (a selection still is)
  *
  * Any other key (typing, Backspace, Delete, Tab, Enter) moves it without a
- * word here: typed letters are said as they come, deleted ones too.
+ * word here: typed letters are said as they come, deleted ones too. A move
+ * neither a key nor a click came just before (the program itself) isn't
+ * read; of a key and a click, the later one counts (caret_cause).
  */
 #ifndef MY_READER_CARET_H
 #define MY_READER_CARET_H
@@ -60,6 +67,46 @@ static inline enum caret_unit caret_unit(KeySym sym, unsigned int mods)
 	default:
 		return CARET_NONE;
 	}
+}
+
+/* (1.12.0) What moved the caret: the key or the left mouse button that was
+ * pressed or let go last, if that was less than RECENT_US ago (or it is
+ * still held, for at most HELD_US: a key that repeats, a drag), else
+ * nothing (the program itself). *_KNOWN: there was one at all; *_WHEN: when
+ * it went down or up (microseconds, NOW's clock). */
+enum caret_cause { CAUSE_NONE, CAUSE_KEY, CAUSE_CLICK };
+
+#define CARET_RECENT_US (700 * (gint64)1000)
+#define CARET_HELD_US   (60 * (gint64)G_USEC_PER_SEC)
+
+static inline int caret_recent(gint64 now, int known, gint64 when, int held)
+{
+	gint64 ago = now - when;
+
+	return known && (ago < CARET_RECENT_US || (held && ago < CARET_HELD_US));
+}
+
+static inline enum caret_cause caret_cause(gint64 now, int key_known, gint64 key_when, int key_held,
+                                           int button_known, gint64 button_when, int button_held)
+{
+	int key = caret_recent(now, key_known, key_when, key_held);
+	int button = caret_recent(now, button_known, button_when, button_held);
+
+	if (key && button)
+		return button_when > key_when ? CAUSE_CLICK : CAUSE_KEY;
+	return key ? CAUSE_KEY : button ? CAUSE_CLICK : CAUSE_NONE;
+}
+
+/* (1.12.0) What a click reads once the caret has stopped (the button let
+ * go): what is selected now (NS..NE; CARET_ALL: say what got selected, as
+ * with Shift), else the line at the caret; nothing if the click also gave
+ * the text the focus (FOCUS_MOVED): the focus is said then, with the text,
+ * and the line would be said twice. */
+static inline enum caret_unit caret_click_unit(int focus_moved, int ns, int ne)
+{
+	if (ns != ne)
+		return CARET_ALL;
+	return focus_moved ? CARET_NONE : CARET_LINE;
 }
 
 /* The selection went from OS..OE to NS..NE (character offsets, end not

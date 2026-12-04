@@ -39,7 +39,11 @@
  *     the key that moved it (a character, word, line; what got selected),
  *     see "Reading text as the caret moves"; and focus mode comes also when
  *     a Chromium window comes to the front with a text field focused
- *     ("The focus in a window that comes to the front")
+ *     ("The focus in a window that comes to the front"). 1.12.0: also the
+ *     line a click put the caret on, what a drag selected
+ *   - (1.12.0) announcements (AT-SPI's object:announcement): alerts a
+ *     program shows that aren't a window of their own, e.g. the Settings
+ *     app's warning that the keyboard couldn't be reserved
  * Outside terminals and web pages it has no "read the whole window" or
  * review commands like Orca. Something new interrupts what is being said.
  * (1.3.0: windows that run as root are read while it runs, my-admin then
@@ -954,6 +958,8 @@ static guint sayall_timer;
 static Time sayall_since;            /* the key that started it */
 static int xi_opcode = -1;
 
+/* (1.12.0) also the mouse buttons: a click that moves a text's caret reads
+ * the line there */
 static void raw_keys(int on)
 {
 	unsigned char bits[XIMaskLen(XI_LASTEVENT)] = { 0 };
@@ -964,6 +970,8 @@ static void raw_keys(int on)
 	if (on) {
 		XISetMask(bits, XI_RawKeyPress);
 		XISetMask(bits, XI_RawKeyRelease);
+		XISetMask(bits, XI_RawButtonPress);
+		XISetMask(bits, XI_RawButtonRelease);
 	}
 	m.deviceid = XIAllMasterDevices;
 	m.mask_len = sizeof bits;
@@ -2301,15 +2309,22 @@ static void on_changed(AtspiEvent *e, void *d)
  *   with Shift, Ctrl+A         what got selected or unselected ("abc
  *                              selected", "c unselected")
  *
- * The key: XInput 2's raw key events (the program gets it as always). A
- * caret moved by typing, Backspace, Delete, Enter, a click or the program
- * itself isn't read: typed letters are said as they come (on_insert),
- * Backspace says what it deleted and Delete the character now at the caret
- * (on_delete). Moves close together (a key held down) are read once, when
- * they stop. Not in password fields, not in browse mode on a page (the
- * reader has its own reading line there), not in Up / Down of spin buttons
- * and combo boxes (their value or entry is said), and not in terminals:
- * xterm isn't on AT-SPI, my-term says what a key changed. */
+ * (1.12.0) A click (the left button) reads the line it put the caret on;
+ * a drag, a double click or Shift+click what it selected, once the button
+ * is let go. A click that also gave the text the focus says nothing more:
+ * the focus is said, with the text (only what it selected, if anything).
+ *
+ * The key: XInput 2's raw key and button events (the program gets them as
+ * always); of a key and a click the later one counts (caret_cause). A caret
+ * moved by typing, Backspace, Delete, Enter or the program itself isn't
+ * read: typed letters are said as they come (on_insert), Backspace says
+ * what it deleted and Delete the character now at the caret (on_delete).
+ * Moves close together (a key held down) are read once, when they stop.
+ * Not in password fields, not in browse mode on a page (the reader has its
+ * own reading line there), not in Up / Down of spin buttons and combo
+ * boxes (their value or entry is said; nor the line a click put the caret
+ * on there), and not in terminals: xterm isn't on AT-SPI, my-term says
+ * what a key changed. */
 #define CARET_QUIET_MS 100            /* caret moves closer together are one burst */
 #define KEY_RECENT_US  (700 * 1000)   /* a move this long after the key is the key's */
 
@@ -2317,6 +2332,11 @@ static KeySym key_sym = NoSymbol;    /* the last key pressed (level 0: without S
 static unsigned int key_mods;        /* the modifiers held with it, */
 static int key_code, key_held;       /* its key code, whether it is still down, */
 static gint64 key_when;              /* and when it went down or up */
+static int button_known, button_held; /* (1.12.0) the left button: pressed at all, held now, */
+static gint64 button_when;           /* when it went down or up, */
+static gint64 button_down_when;      /* when it went down last */
+static gint64 follow_when;           /* when the focus last moved (caret_follow) */
+static int caret_wait;               /* moves wait for the button to be let go */
 
 static AtspiAccessible *focused;     /* what got the focus last (any program) */
 static AtspiAccessible *caret_obj;   /* the text whose caret is followed, */
@@ -2347,6 +2367,19 @@ static void key_released(int keycode)
 		key_held = 0;
 		key_when = g_get_monotonic_time();
 	}
+}
+
+/* (1.12.0) The left mouse button (raw: the device's own number, before a
+ * left-handed mapping) */
+static void button_event(int button, int down)
+{
+	if (button != 1)
+		return;
+	button_known = 1;
+	button_held = down;
+	button_when = g_get_monotonic_time();
+	if (down)
+		button_down_when = button_when;
 }
 
 /* Was the caret (or text) just changed by the last key? (held: also while
@@ -2389,6 +2422,8 @@ static void caret_follow(AtspiAccessible *a)
 	if (caret_timer)                  /* (moves in the text before: not read now) */
 		g_source_remove(caret_timer);
 	caret_timer = 0;
+	caret_wait = 0;
+	follow_when = g_get_monotonic_time();
 	set_object(&caret_obj, t ? a : NULL);
 	caret_at = -1;
 	sel_start = sel_end = 0;
@@ -2482,23 +2517,39 @@ static void say_unit(AtspiText *t, int at, AtspiTextGranularity gran)
 	}
 }
 
-/* The moves have stopped: read what the key moved to or over */
+/* The moves have stopped: read what the key moved to or over (1.12.0: or
+ * what a click moved it to, or selected) */
 static gboolean caret_say(gpointer d)
 {
 	AtspiAccessible *a = caret_obj;
 	AtspiText *t;
-	int from = burst_from, at, os = sel_start, oe = sel_end, s, e, how;
+	int from, at, os = sel_start, oe = sel_end, s, e, how;
 	enum caret_unit unit;
+	enum caret_cause cause = caret_cause(g_get_monotonic_time(), key_sym != NoSymbol, key_when, key_held,
+	                                     button_known, button_when, button_held);
 
 	(void)d;
 	caret_timer = 0;
+	if (cause == CAUSE_CLICK && button_held) {
+		caret_wait = 1;           /* (a drag: read when the button is let go) */
+		return G_SOURCE_REMOVE;
+	}
+	caret_wait = 0;
+	from = burst_from;
 	burst_from = -1;
 	if (!a || !(t = atspi_accessible_get_text_iface(a)))
 		return G_SOURCE_REMOVE;
 	at = atspi_text_get_caret_offset(t, NULL);
 	caret_at = at;
 	text_selection(t, at, &sel_start, &sel_end);
-	unit = key_recent() ? caret_unit(key_sym, key_mods) : CARET_NONE;
+	if (cause == CAUSE_KEY)
+		unit = caret_unit(key_sym, key_mods);
+	else if (cause == CAUSE_CLICK)
+		/* (did this click give the text the focus? the focus event may
+		 * come a little before the raw button event) */
+		unit = caret_click_unit(follow_when > button_down_when - 300 * 1000, sel_start, sel_end);
+	else
+		unit = CARET_NONE;
 	/* (no move: the caret a text has when it gets the focus, a selection
 	 * event that changed nothing) */
 	if (from >= 0 && at == from && os == sel_start && oe == sel_end)
@@ -2508,7 +2559,7 @@ static gboolean caret_say(gpointer d)
 		g_object_unref(t);
 		return G_SOURCE_REMOVE;
 	}
-	if ((key_mods & ShiftMask) || unit == CARET_ALL) {
+	if ((cause == CAUSE_KEY && (key_mods & ShiftMask)) || unit == CARET_ALL) {
 		how = caret_selection_change(os, oe, sel_start, sel_end, &s, &e);
 		if (how) {
 			char *part = text_part(t, s, e);
@@ -2568,8 +2619,20 @@ static void caret_event(AtspiAccessible *a)
 	caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
 }
 
+/* (1.12.0) The button was let go: a drag's moves are read now */
+static void caret_released(void)
+{
+	if (!caret_wait)
+		return;
+	caret_wait = 0;
+	if (caret_timer)
+		g_source_remove(caret_timer);
+	caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
+}
+
 /* The caret moved (a click into the text, caret browsing): reading goes on
- * from there; (1.11.0) in the focus' text it is read */
+ * from there; (1.11.0) in the focus' text it is read (1.12.0: after a click
+ * too) */
 static void on_caret(AtspiEvent *e, void *d)
 {
 	(void)d;
@@ -2897,6 +2960,34 @@ static void on_insert(AtspiEvent *e, void *d)
 		say(strcmp(t, " ") == 0 ? _("space") : t);
 }
 
+/* (1.12.0) An announcement: a program has something to say that has no
+ * focus of its own, e.g. a warning that shows up in a dialog (the Settings
+ * app's password dialog when the keyboard couldn't be reserved). ATK's
+ * "notification" and "announcement" signals both come as
+ * object:announcement, the text in any_data, detail1 how urgent it is
+ * (polite or assertive). Said at once either way: the reader has no queue,
+ * and something new interrupts what is being said. The same text from the
+ * same object twice within a second is said once. */
+static void on_announcement(AtspiEvent *e, void *d)
+{
+	static AtspiAccessible *last;
+	static char *last_text;
+	static gint64 last_when;
+	const char *t;
+	gint64 now = g_get_monotonic_time();
+
+	(void)d;
+	if (!G_VALUE_HOLDS_STRING(&e->any_data) || !(t = g_value_get_string(&e->any_data)) || !*t)
+		return;
+	if (e->source == last && last_text && !strcmp(t, last_text) && now - last_when < G_USEC_PER_SEC)
+		return;
+	set_object(&last, e->source);
+	g_free(last_text);
+	last_text = g_strdup(t);
+	last_when = now;
+	say(t);
+}
+
 /* --- Window titles and the Start menu (X11) -------------------------------------------- */
 
 static char *x_text(Window w, Atom prop)
@@ -3045,6 +3136,11 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 				raw_key(r->detail, r->time);
 			} else if (e.xcookie.evtype == XI_RawKeyRelease) {
 				key_released(((XIRawEvent *)e.xcookie.data)->detail);
+			} else if (e.xcookie.evtype == XI_RawButtonPress) {
+				button_event(((XIRawEvent *)e.xcookie.data)->detail, 1);   /* (1.12.0) */
+			} else if (e.xcookie.evtype == XI_RawButtonRelease) {
+				button_event(((XIRawEvent *)e.xcookie.data)->detail, 0);
+				caret_released();
 			}
 			XFreeEventData(dpy, &e.xcookie);
 			continue;
@@ -4270,6 +4366,8 @@ static int run(void)
 	                              "object:text-changed:delete", NULL);
 	atspi_event_listener_register(atspi_event_listener_new(on_window_activate, NULL, NULL),
 	                              "window:activate", NULL);
+	atspi_event_listener_register(atspi_event_listener_new(on_announcement, NULL, NULL),
+	                              "object:announcement", NULL);   /* (1.12.0) */
 
 	ch = g_io_channel_unix_new(ConnectionNumber(dpy));
 	g_io_add_watch(ch, G_IO_IN, on_x, NULL);

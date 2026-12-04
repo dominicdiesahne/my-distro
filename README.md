@@ -745,7 +745,9 @@ in the session's language:
   (ticked or not), text fields with their text (never passwords), sliders
   with their value, list rows, tabs and menu items, and each letter you
   type; (1.11.0) the text at the caret as it moves (*Reading text at the
-  caret* below). GTK programs tell the
+  caret* below); (1.12.0) announcements: alerts a program shows inside a
+  window (AT-SPI's `object:announcement`, e.g. the Settings app's warning
+  that the keyboard couldn't be reserved). GTK programs tell the
   accessibility bus (AT-SPI, at-spi2-core)
   about it; my-reader listens there (`libatspi`). That covers the file
   manager, the web browser's window and all of my-distro's own windows.
@@ -877,11 +879,17 @@ key that moved it, like NVDA:
 | Shift with any of them, Ctrl+A | what got selected or unselected ("c selected", "d unselected") |
 | Backspace | the character (or the selection) it deleted |
 | Delete | the character now at the caret |
+| (1.12.0) a click | the line it put the caret on |
+| a drag, a double click, Shift+click | what got selected, once the button is let go |
 
-The reader sees the keys through XInput 2's raw key events (the program
-gets them as always). Moves that come close together (a key held down) are
-read once, when they stop. A caret moved by typing (each letter is said as
-before, once), Enter, a click or the program itself is not read. Nothing is
+A click that also gives the text the focus says only the focus (the field
+and its text, as before), not the line once more; what it selected, if
+anything, is said too. The reader sees the keys and the mouse buttons
+through XInput 2's raw events (the program gets them as always); of a key
+and a click, the later one counts. Moves that come close together (a key
+held down) are read once, when they stop. A caret moved by typing (each
+letter is said as before, once), Enter or the program itself is not read
+(1.11.0 didn't read a click either). Nothing is
 read in password fields, in browse mode on a page (the reading line is the
 reader's own there, the keys above are Chromium's and move only its caret),
 for Up / Down in spin buttons and combo boxes (their value or entry is
@@ -1041,7 +1049,9 @@ the keyboard (X11): other programs' windows get no key events then (see
 [Limitations](#limitations) for what that doesn't stop). Right after a
 keyboard shortcut another program may hold the keyboard for a moment, so
 it keeps trying; after 2 seconds without it the dialog says so, and you
-can type all the same or cancel. Until 1.9.0 the list was
+can type all the same or cancel. (1.12.0) The warning is an alert: the
+screen reader says it when it shows up (an AT-SPI announcement), the focus
+stays in the password field. Until 1.9.0 the list was
 `~/.config/my-distro/permissions`, which any program running as you could
 change, and so give itself back what you took from it. `my-perms` writes
 only what it understood (comments, odd program names and lines that take
@@ -1521,7 +1531,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sound.c`, `desktop/overlay/usr/lib/my-distro/sound` | The Sound window and what it asks PipeWire |
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
-| `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (tested on the host) |
+| `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; tested on the host) |
 | `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
@@ -1639,7 +1649,7 @@ bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
-bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes; no VM, seconds
+bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads; no VM, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1699,8 +1709,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   Alt+Tab, as it never takes the keyboard). (1.10.0) Its focus mode comes by
   itself when the focus moves (Tab, a click) and (1.11.0) when a Chromium
   window comes to the front with a text field focused. (1.11.0) It reads the
-  text at the caret as it moves only by the keys (a character, a word, a
-  line, the selection; a click into the text says nothing), not in browse
+  text at the caret as it moves by the keys (a character, a word, a
+  line, the selection) and (1.12.0) by a click (the line) or a drag (the
+  selection; with a left-handed button mapping it goes by the device's
+  own first button), not when the program itself moves it, not in browse
   mode, and not in terminals (xterm isn't on the accessibility bus). A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
