@@ -59,6 +59,17 @@ description = Converts and changes pictures in a terminal: other formats,
   sizes, crops, text on pictures, many pictures at once. Example: magick
   photo.jpg -resize 50% small.png
 
+[qt5tools]
+title = Screen magnifier (Pixeltool)
+category = Graphics
+run = pixeltool
+icon = zoom-in
+description = Shows the screen around the mouse pointer enlarged, pixel by
+  pixel, and the colour under it in the title. + and - zoom, Space freezes
+  the picture, C copies the colour value, Ctrl+S saves the picture; the right
+  mouse button (or the Menu key) has the rest: grids, zoom, copy, save. A Qt
+  program: brings Qt 5 along.
+
 [intel-mediadriver]
 title = Intel video driver (iHD)
 category = Graphics

@@ -955,7 +955,8 @@ closed (SIGTERM) and started again without it, like a form in Chromium.
 to the accessibility bus only with its accessibility switched on, so the
 reader starts them again with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and
 `QT_ACCESSIBILITY=1`, and `my-run` sets both in the sandboxes it makes
-while the reader runs. And scripts: a script's process is its interpreter
+while the reader runs (1.12.0: the Software app's Pixeltool is such a
+program). And scripts: a script's process is its interpreter
 (`/usr/bin/python3 /path/tool`), which `my-run` would have started without
 its sandbox (your permissions name the script), so until 1.10.0 it was
 left. Now the reader starts the script itself again, if its path is a
@@ -1302,7 +1303,7 @@ From a terminal: `my-pkg search pdf`, `my-pkg info vim`, `my-pkg list`
 | Vim | Programming | | Node.js, C compiler (tcc) | Programming |
 | Docker | Tools | | Virus scanner (ClamAV) | Tools |
 | Samba (sharing) | Internet | | Podman (rootless containers) | Tools |
-| Intel video driver (iHD) | Graphics | | | |
+| Intel video driver (iHD) | Graphics | | Screen magnifier (Pixeltool, Qt) | Graphics |
 
 **Containers:** Docker is for administrators (`sudo docker ...`, an engine
 that starts with the computer). **Podman** runs the same images for every
@@ -1329,6 +1330,18 @@ the login into `my-users/UID/session`.
 decode videos in the graphics chip, also the chips since ~2020 that the
 built-in i965 driver doesn't know. libva tries iHD first and falls back to
 i965 by itself (`vainfo` shows which one works).
+
+**Screen magnifier (Pixeltool, 1.12.0):** Qt's pixel zooming tool shows the
+screen around the mouse pointer enlarged, with the colour under it, and
+saves or copies what it shows. It is the Software app's Qt program: Qt 5
+(Buildroot's `qt5base`, widgets on X11 through xcb, fonts through
+fontconfig, D-Bus with Qt's AT-SPI bridge, no OpenGL) is a package of its
+own that it brings along, with the xcb-util libraries; none of it is in the
+image, which only got pcre2's 16-bit library (libpcre2-16, about 0.5 MB)
+that Qt's core needs (`make packages` must not change the image's packages).
+The screen reader reads it like the GTK programs: started in a sandbox
+before the reader, it is started again with Qt's accessibility on
+(`tests/t_pkg.py` checks that in a VM).
 
 ### How it works
 
@@ -1609,7 +1622,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes; no VM, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
-python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
+python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
 python3 tests/t_twodisk.py plain out/my-distro.iso # installed disk + ISO: each GRUB starts its own system
 python3 tests/t_update.py plain DIR096       # 0.9.6 installed, updated to this build (also crypt)
@@ -1681,9 +1694,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   again by themselves (a relative path, code given with `-c`; the reader
   says so) are read only if they were started while the reader runs. A
   guarded program counts as a GTK or Qt program only if it names their
-  libraries itself (`/var/lib/my-guard/accessible`). No Qt program comes
-  with my-distro or its Software app yet; the Qt part is tested only on
-  the host (`tests/t_reader_restart.sh`). In
+  libraries itself (`/var/lib/my-guard/accessible`). The Software app has
+  one Qt program (1.12.0: Pixeltool, Qt 5), and that is the only one the
+  Qt part is tested with in a VM (`tests/t_pkg.py`); Qt 6 and the rest of
+  the detection only on the host (`tests/t_reader_restart.sh`). In
   full-screen
   terminal programs it says what a key changed, which
   fits editors, lists and menus better than busy screens; the login and

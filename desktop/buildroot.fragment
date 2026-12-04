@@ -485,3 +485,12 @@ BR2_PACKAGE_OPENVPN=y
 # Screen recording with sound (my-record): FFmpeg's ALSA input records what
 # PipeWire plays (pipewire-alsa, see 0.9.7); AAC is FFmpeg's own encoder.
 # alsa-lib is in the image, so FFmpeg picks the ALSA input up by itself.
+
+# --- 1.12.0 -----------------------------------------------------------------
+
+# Qt's 16-bit regular expressions (libpcre2-16, about 0.5 MB): the Software
+# app's Qt program (Pixeltool, packages.fragment) brings Qt 5, whose QtCore
+# needs them, and make packages must not change the image's pcre2. Qt itself
+# stays out of the image. (make desktop builds pcre2 again when its options
+# change.)
+BR2_PACKAGE_PCRE2_16=y

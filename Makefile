@@ -251,9 +251,10 @@ desktop: $(BR_DIR)/Makefile
 > # or go: they look for them only while they are built. The build
 > # machine's Python when its modules change (fwupd-efi needs its lzma).
 > # 1.5.0: e2fsprogs for resize2fs (my-install makes room next to Linux).
+> # 1.12.0: pcre2 for its 16-bit library (Qt, a Software app package).
 > for p in wpa_supplicant:WPA_SUPPLICANT_ 'ffmpeg:(FFMPEG_|DAV1D=|LIBVA=)' libdrm:LIBDRM_ \
 >          mesa3d:MESA3D_ linux-firmware:LINUX_FIRMWARE_ dosfstools:DOSFSTOOLS_ e2fsprogs:E2FSPROGS_ \
->          imlib2:IMLIB2_ 'mpv:(MPV_|LIBVA=|PIPEWIRE=)' host-python3:HOST_PYTHON3_; do \
+>          imlib2:IMLIB2_ 'mpv:(MPV_|LIBVA=|PIPEWIRE=)' host-python3:HOST_PYTHON3_ pcre2:PCRE2_; do \
 >   n=$${p%%:*}; v=$${p#*:}; \
 >   ls -d $(BR_OUT)/build/$$n-[0-9]* >/dev/null 2>&1 || continue; \
 >   if [ ! -f $(BR_OUT)/.config.last ] || \
