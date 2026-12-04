@@ -323,8 +323,25 @@ try:
           'echo XCB=$(ls /usr/lib/qt/plugins/platforms/ | grep -c libqxcb.so) '
           'MISSING=$(for f in /usr/bin/.my-guard/pixeltool $(find /usr/lib/qt/plugins -name "*.so"); do '
           '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1; done | grep -c "not found")', 'XCB=1 MISSING=0')
-    if vm.run('pidof openbox || echo NOOPENBOX', 30).split('\n', 1)[-1].strip().startswith('NOOPENBOX'):
-        print('SKIP Pixeltool on the desktop and the screen reader (no desktop session in this VM)', flush=True)
+    # The live system boots into the setup app and then the login screen:
+    # log dominic in on the desktop (as t_live.py does), wait for openbox
+    def openbox_runs():
+        return re.search(r'OPENBOX=[1-9]', vm.run('echo OPENBOX=$(pidof openbox | wc -w)', 30)) is not None
+    if not openbox_runs():
+        vm.run('echo skipped > /etc/my-distro/setup-done; killall my-setup; true', 60)
+        time.sleep(20)
+        vm.keys('shift-tab'); time.sleep(3)        # to the user name (dominic is filled in)
+        vm.keys('tab'); time.sleep(3)              # back to the password
+        vm.type('dominic\n')
+        for _ in range(30):
+            time.sleep(10)
+            if openbox_runs():
+                break
+        time.sleep(30)
+        vm.shot('/tmp/pkg-desktop.png')
+    if not openbox_runs():
+        results.append(('a desktop session for the Pixeltool checks (dominic logged in, openbox)', False))
+        print('FAIL a desktop session for the Pixeltool checks (dominic logged in, openbox)', flush=True)
     else:
         def x_user(cmd):
             """a command in dominic's desktop session (its D-Bus, X), as in t_live.py"""
