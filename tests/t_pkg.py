@@ -397,7 +397,60 @@ for i in range(a.atspi_accessible_get_child_count(desk, None)):
                                        (a.atspi_accessible_get_role_name(k, None) or b"").decode()))
     print("APP", (a.atspi_accessible_get_name(app, None) or b"").decode(), "|", "; ".join(kids))
 '''
-        for fname, code in (('x-windows.py', X_WINDOWS), ('atspi-apps.py', ATSPI_APPS)):
+        # ... and one that brings the window of WM_CLASS ARGV[1] to the front
+        # (_NET_ACTIVE_WINDOW to the window manager, as the taskbar does): the
+        # terminal opened at login has the keyboard otherwise
+        X_ACTIVATE = '''import ctypes as C, sys
+x = C.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = C.c_void_p
+x.XDefaultRootWindow.argtypes = [C.c_void_p]; x.XDefaultRootWindow.restype = C.c_ulong
+x.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]; x.XInternAtom.restype = C.c_ulong
+x.XGetWindowProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_long, C.c_long, C.c_int, C.c_ulong,
+    C.POINTER(C.c_ulong), C.POINTER(C.c_int), C.POINTER(C.c_ulong), C.POINTER(C.c_ulong), C.POINTER(C.c_void_p)]
+class Msg(C.Structure):
+    _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int), ("display", C.c_void_p),
+                ("window", C.c_ulong), ("message_type", C.c_ulong), ("format", C.c_int), ("data", C.c_long * 5),
+                ("pad", C.c_long * 12)]
+x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.c_void_p]
+x.XFlush.argtypes = [C.c_void_p]
+d = x.XOpenDisplay(None)
+root = x.XDefaultRootWindow(d)
+def prop(w, name):
+    t, f, n, a, p = C.c_ulong(), C.c_int(), C.c_ulong(), C.c_ulong(), C.c_void_p()
+    x.XGetWindowProperty(d, w, x.XInternAtom(d, name, 0), 0, 4096, 0, 0, C.byref(t), C.byref(f), C.byref(n), C.byref(a), C.byref(p))
+    if not p.value: return b""
+    return C.string_at(p.value, n.value * {8: 1, 16: 2, 32: C.sizeof(C.c_long)}[f.value])
+ws = prop(root, b"_NET_CLIENT_LIST")
+for i in range(0, len(ws), C.sizeof(C.c_long)):
+    w = C.c_ulong.from_buffer_copy(ws[i:i + C.sizeof(C.c_long)]).value
+    if sys.argv[1].encode() in prop(w, b"WM_CLASS").lower():
+        m = Msg(type=33, send_event=1, display=d, window=w, message_type=x.XInternAtom(d, b"_NET_ACTIVE_WINDOW", 0), format=32)
+        m.data[0] = 2                                    # (from a pager: the taskbar)
+        x.XSendEvent(d, root, 0, (1 << 19) | (1 << 20), C.byref(m))   # SubstructureRedirect | SubstructureNotify
+        x.XFlush(d)
+        print("ACTIVATED", w)
+        if sys.argv[2:] == ["rclick"]:                   # and a right click in its middle (XTEST)
+            import time
+            time.sleep(2)
+            t = C.CDLL("libXtst.so.6")
+            g = [C.c_int() for _ in range(2)] + [C.c_uint() for _ in range(4)]
+            rw = C.c_ulong()
+            x.XGetGeometry.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong)] + [C.c_void_p] * 6
+            x.XGetGeometry(d, w, C.byref(rw), *[C.byref(v) for v in g])
+            ox, oy, ch = C.c_int(), C.c_int(), C.c_ulong()
+            x.XTranslateCoordinates.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_int, C.c_int,
+                                                C.c_void_p, C.c_void_p, C.c_void_p]
+            x.XTranslateCoordinates(d, w, root, 0, 0, C.byref(ox), C.byref(oy), C.byref(ch))
+            cx, cy = ox.value + g[2].value // 2, oy.value + g[3].value // 2
+            t.XTestFakeMotionEvent.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_ulong]
+            t.XTestFakeButtonEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+            t.XTestFakeMotionEvent(d, -1, cx, cy, 0); x.XFlush(d); time.sleep(0.5)
+            t.XTestFakeButtonEvent(d, 3, 1, 0); x.XFlush(d); time.sleep(0.2)
+            t.XTestFakeButtonEvent(d, 3, 0, 0); x.XFlush(d)
+            print("RCLICKED", cx, cy)
+        break
+'''
+        for fname, code in (('x-windows.py', X_WINDOWS), ('atspi-apps.py', ATSPI_APPS), ('x-activate.py', X_ACTIVATE)):
             b64 = base64.b64encode(code.encode()).decode()
             vm.run('rm -f /tmp/helper.b64', 30)
             for i in range(0, len(b64), 600):
@@ -436,19 +489,27 @@ for i in range(a.atspi_accessible_get_child_count(desk, None)):
         check('... back in a sandbox of its own', PIX + OWN, 'OWN-MOUNTS')
         check('... and says so', 'cat /tmp/reader.log', 'Restarting pixeltool for the screen reader')
         check('Pixeltool (Qt\'s AT-SPI bridge) is on the accessibility bus, with its window',
-              x_user('python3 /tmp/atspi-apps.py') + ' | grep -i pixel', '(frame)')
-        # (the window that came back is the active one: the Menu key opens
-        # Pixeltool's menu; its first line, "Qt Pixel Zooming Tool", is
-        # disabled, so Down goes to "White grid", a QMenu focus event the
-        # reader says)
-        m = mark(); vm.keys('menu'); time.sleep(4); vm.keys('down'); time.sleep(5)
+              # (its window is a plain QWidget: role "filler", not "frame")
+              x_user('python3 /tmp/atspi-apps.py') + ' | grep -i pixel', 'APP PixelTool | PixelTool')
+        # Pixeltool to the front (the terminal opened at login has the
+        # keyboard) and a right click on it opens its menu (it takes every
+        # key itself, the Menu key too); its first line, "Qt Pixel Zooming
+        # Tool", is disabled, so Down goes to "White grid", a QMenu focus
+        # event the reader says
+        check('Pixeltool comes to the front', 'echo $(' + x_user('python3 /tmp/x-activate.py pixeltool') + ')',
+              'ACTIVATED')
+        time.sleep(4)
+        m = mark()
+        check('... a right click opens its menu', 'echo $(' + x_user('python3 /tmp/x-activate.py pixeltool rclick') + ')',
+              'RCLICKED')
+        time.sleep(4); vm.keys('down'); time.sleep(5)
         vm.shot('/tmp/pkg-pixeltool-menu.png')
         check('the reader reads the restarted Qt program: Down in its menu reads the item',
               'tail -n +%d /tmp/reader.log' % (int(m) + 1), 'White grid')
         vm.keys('esc'); time.sleep(2)
         vm.run(procs('/usr/bin/pixeltool') + '[ -n "$P" ] && kill $P; sleep 2; ' +
                x_user('my-reader --stop; { echo dominic; grep -v "^#" %s 2>/dev/null | grep -v "^pixeltool "; } | '
-                      'my-perms set; my-run --sync' % PERMS) + '; rm -f /tmp/x-windows.py /tmp/atspi-apps.py', 60)
+                      'my-perms set; my-run --sync' % PERMS) + '; rm -f /tmp/x-windows.py /tmp/atspi-apps.py /tmp/x-activate.py', 60)
     check('remove qt5tools: Pixeltool and Qt (nothing needs it any more) go', 'my-pkg remove qt5tools 2>&1 | tail -3; '
           'ls /usr/bin/pixeltool /usr/lib/qt 2>&1 | grep -c "No such" | sed "s/^/GONE=/"', 'GONE=2')
 

@@ -208,6 +208,12 @@ rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
 if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
 	[ -d "$XDG_RUNTIME_DIR/at-spi" ] &&
 		reader="--ro-bind $XDG_RUNTIME_DIR/at-spi $XDG_RUNTIME_DIR/at-spi"
+	# 1.12.0: and the bus' address. Qt 5 asks the session bus for it and,
+	# when it can't reach that (in here), gives up before it would read the
+	# screen's AT_SPI_BUS as GTK does. The socket is at-spi-bus-launcher's:
+	# at-spi/bus followed by $DISPLAY, its first ":" made a "_"
+	s="$XDG_RUNTIME_DIR/at-spi/bus$(printf %s "$DISPLAY" | sed 's/:/_/')"
+	[ -S "$s" ] && reader="$reader --setenv AT_SPI_BUS_ADDRESS unix:path=$s"
 	reader="$reader --setenv MY_READER_RUNS 1"
 	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
 fi

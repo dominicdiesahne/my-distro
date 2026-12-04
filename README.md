@@ -965,7 +965,11 @@ to the accessibility bus only with its accessibility switched on, so the
 reader starts them again with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and
 `QT_ACCESSIBILITY=1`, and `my-run` sets both in the sandboxes it makes
 while the reader runs (1.12.0: the Software app's Pixeltool is such a
-program). And scripts: a script's process is its interpreter
+program). (1.12.0) `my-run` also gives them the bus' address
+(`AT_SPI_BUS_ADDRESS`): Qt 5 asks the session bus for it and, when it
+can't reach that (in a sandbox), gives up before it reads the screen's
+`AT_SPI_BUS` as GTK does, so until 1.12.0 no Qt program in a sandbox was
+on the bus. And scripts: a script's process is its interpreter
 (`/usr/bin/python3 /path/tool`), which `my-run` would have started without
 its sandbox (your permissions name the script), so until 1.10.0 it was
 left. Now the reader starts the script itself again, if its path is a
