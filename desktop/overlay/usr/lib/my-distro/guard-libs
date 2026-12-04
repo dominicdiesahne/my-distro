@@ -1,0 +1,199 @@
+#!/usr/bin/python3 -I
+# guard-libs ROOT FILE...  (1.12.0, used by my-guard)
+#
+# Does a program, by the libraries it needs, talk to the accessibility bus
+# (GTK 3 or 4, Qt 5 or 6)? my-guard asks this for the programs it guards:
+# their users can't read them, nor their /proc/PID/maps, so the screen reader
+# (panel/my-reader.c, maps_talk_at_spi) can't see their libraries; it reads
+# my-guard's list instead.
+#
+# Each FILE is an ELF program or library of the system under ROOT ("" or "/"
+# for the running one, else a mounted tree: the image while it is built, an
+# update's new system). Its DT_NEEDED libraries are followed recursively:
+# looked up in the RPATH/RUNPATH of the file that needs them ($ORIGIN and
+# $LIB understood; an RPATH also for what the library needs in turn), then
+# /lib, /usr/lib, /lib64, /usr/lib64 under ROOT. A link is followed inside
+# ROOT (an absolute one points into ROOT, not into the host). Libraries that
+# aren't found are skipped, as is everything that is not a 64-bit
+# little-endian ELF file (scripts, 32-bit files, broken or cut files).
+#
+# The names are those of maps_talk_at_spi: libgtk-3.so, libgtk-4.so,
+# libatk-bridge-2.0.so, libatspi.so, libQt5Gui.so, libQt6Gui.so. Not counted:
+# a program that needs libvte or libqtermwidget (a terminal).
+#
+# Prints the first library found ("libgtk-3.so.0") and exits 0 if some FILE
+# needs one, 1 if none does, 2 for wrong arguments. Reads only; runs as root
+# on system files.
+import os
+import struct
+import sys
+
+TALKS = ("libgtk-3.so", "libgtk-4.so", "libatk-bridge-2.0.so", "libatspi.so",
+         "libQt5Gui.so", "libQt6Gui.so")
+TERMINAL = ("libvte", "libqtermwidget")
+DIRS = ("/lib", "/usr/lib", "/lib64", "/usr/lib64")
+MAX_FILES = 2000                     # (libraries looked at for one program)
+
+
+def resolve(root, path):
+    """PATH (absolute, in ROOT) as a real file name under ROOT, following links
+    inside ROOT; None if it isn't there or links loop"""
+    todo = [c for c in path.split("/") if c]
+    cur = []
+    hops = 0
+    while todo:
+        c = todo.pop(0)
+        if c == ".":
+            continue
+        if c == "..":
+            if cur:
+                cur.pop()
+            continue
+        real = root + "/" + "/".join(cur + [c])
+        if os.path.islink(real):
+            hops += 1
+            if hops > 40:
+                return None
+            t = os.readlink(real)
+            if t.startswith("/"):
+                cur = []
+            todo = [x for x in t.split("/") if x] + todo
+        else:
+            cur.append(c)
+    real = root + "/" + "/".join(cur)
+    return real if os.path.isfile(real) else None
+
+
+def read_elf(path):
+    """(needed, rpaths) of the 64-bit little-endian ELF file PATH, or None"""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(64)
+            if len(h) < 64 or h[:4] != b"\x7fELF" or h[4] != 2 or h[5] != 1:
+                return None
+            phoff, = struct.unpack_from("<Q", h, 32)
+            phentsize, phnum = struct.unpack_from("<HH", h, 54)
+            if phentsize < 56 or phnum == 0 or phnum > 512:
+                return None
+            f.seek(phoff)
+            ph = f.read(phentsize * phnum)
+            if len(ph) < phentsize * phnum:
+                return None
+            loads, dyn = [], None
+            for i in range(phnum):
+                t, _fl, off, vaddr, _pa, filesz, _ms, _al = struct.unpack_from("<IIQQQQQQ", ph, i * phentsize)
+                if t == 1:
+                    loads.append((vaddr, off, filesz))
+                elif t == 2:
+                    dyn = (off, filesz)
+            if dyn is None or dyn[1] > 1 << 20:
+                return None
+            f.seek(dyn[0])
+            d = f.read(dyn[1])
+            needed, rp, strtab, strsz = [], [], None, 0
+            for i in range(0, len(d) - 15, 16):
+                tag, val = struct.unpack_from("<qQ", d, i)
+                if tag == 0:
+                    break
+                if tag == 1:
+                    needed.append(val)
+                elif tag in (15, 29):
+                    rp.append(val)
+                elif tag == 5:
+                    strtab = val
+                elif tag == 10:
+                    strsz = val
+            if strtab is None or not 0 < strsz <= 1 << 24:
+                return None
+            for vaddr, off, filesz in loads:
+                if vaddr <= strtab < vaddr + filesz:
+                    f.seek(off + strtab - vaddr)
+                    st = f.read(min(strsz, vaddr + filesz - strtab))
+                    break
+            else:
+                return None
+
+            def string(o):
+                if o >= len(st):
+                    return None
+                e = st.find(b"\0", o)
+                return st[o:e if e >= 0 else len(st)].decode("utf-8", "replace")
+
+            names = [string(o) for o in needed]
+            paths = []
+            for o in rp:
+                s = string(o)
+                if s:
+                    paths += [p for p in s.split(":") if p]
+            return [n for n in names if n], paths
+    except (OSError, struct.error):
+        return None
+
+
+def scan(root, start):
+    """the name of a library that talks to the accessibility bus among what
+    START needs, or None (also None if it needs a terminal's library)"""
+    seen = set()
+    todo = [(start, [])]             # (real file, rpaths it passes on)
+    found = None
+    count = 0
+    while todo:
+        path, inherited = todo.pop()
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        count += 1
+        if count > MAX_FILES:
+            break
+        info = read_elf(path)
+        if info is None:
+            continue
+        needed, rp = info
+        # (the folder of the file as it is in ROOT: what $ORIGIN means)
+        origin = os.path.dirname(path)
+        rel = origin[len(root):] if root and origin.startswith(root) else origin
+        paths = []
+        for p in rp:
+            paths.append(p.replace("${ORIGIN}", rel).replace("$ORIGIN", rel)
+                         .replace("${LIB}", "lib64").replace("$LIB", "lib64"))
+        paths = paths + inherited
+        for n in needed:
+            if n.startswith(TERMINAL):
+                return None
+            if n.startswith(TALKS) and found is None:
+                found = n
+            if "/" in n:
+                cands = [n]
+            else:
+                cands = [p + "/" + n for p in paths] + [d + "/" + n for d in DIRS]
+            for c in cands:
+                if not c.startswith("/"):
+                    continue
+                r = resolve(root, c)
+                if r:
+                    todo.append((r, paths))
+                    break
+    return found
+
+
+def main(argv):
+    if len(argv) < 3:
+        sys.stderr.write("usage: guard-libs ROOT FILE...\n")
+        return 2
+    root = argv[1].rstrip("/")
+    hit = None
+    for f in argv[2:]:
+        if not os.path.isfile(f):
+            continue
+        hit = scan(root, f)
+        if hit:
+            break
+    if hit:
+        print(hit)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

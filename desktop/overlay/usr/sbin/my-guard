@@ -249,16 +249,59 @@ mkdir -p "${LIST%/*}" &&
 # talks_at_spi). The reader can't look into a guarded program, nor into its
 # running process (the kernel makes it "not dumpable"), so it reads this.
 # 1.11.0: Qt 5 and 6 programs too (libQt5Gui, libQt6Gui among the libraries
-# they name; the reader starts them again with Qt's accessibility on). A
-# guarded script isn't listed: its interpreter's process can be read.
+# they name; the reader starts them again with Qt's accessibility on).
+# 1.12.0: a program counts by its real libraries too: its ELF dependencies,
+# followed through the libraries of the image (usr/lib/my-distro/guard-libs,
+# python3), so a program that reaches GTK or Qt through another library is
+# found. Naming the libraries itself still counts. A guarded script counts
+# by the programs it names (# my-guard-also:; the closed ones, from their
+# place in .my-guard) and by the libraries its text names.
 ACCESSIBLE=$R/var/lib/my-guard/accessible
+GLIBS=$R/usr/lib/my-distro/guard-libs
+[ -f "$GLIBS" ] || GLIBS=/usr/lib/my-distro/guard-libs
+command -v python3 >/dev/null 2>&1 || GLIBS=""     # (then only the old rule)
+
+# names_talk FILE: does FILE name the libraries of GTK, at-spi or Qt itself?
+names_talk() {
+	grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so \
+		-e libQt5Gui.so -e libQt6Gui.so "$1"
+}
+
+# libs_talk FILE...: do the libraries of the programs FILE... (full names)
+# include one that talks to the accessibility bus?
+libs_talk() {
+	[ -n "$GLIBS" ] && [ $# -gt 0 ] && python3 -I "$GLIBS" "${R:-/}" "$@" >/dev/null 2>&1
+}
+
+# also_files SCRIPT: the programs the guarded script SCRIPT names
+# (# my-guard-also:), a closed one as it is in .my-guard
+also_files() {
+	set -f
+	_w=$(sed -n "s/^$ALSO//p" "$1" 2>/dev/null)
+	for _x in $_w; do
+		case $_x in /*) ;; *) continue ;; esac
+		set +f
+		for _f in $R$_x; do
+			[ -f "$_f" ] && [ ! -L "$_f" ] || continue
+			_k=${_f%/*}/$PRIV/${_f##*/}
+			if is_closed "$_f" && [ -f "$_k" ]; then echo "$_k"; else echo "$_f"; fi
+		done
+		set -f
+	done
+	set +f
+}
+
 if [ -d "${ACCESSIBLE%/*}" ]; then
 	for g in $want; do
 		s=${g%/*}/$PRIV/${g##*/}
 		[ -L "$s" ] && s=$R$(readlink "$s")      # (a link: its full target, see put)
-		[ -f "$s" ] && grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so \
-			-e libQt5Gui.so -e libQt6Gui.so "$s" &&
-			echo "${g#"$R"}"
+		[ -f "$s" ] || continue
+		if [ "$(head -c 2 "$s" 2>/dev/null)" = "#!" ]; then
+			names_talk "$s" || libs_talk $(also_files "$s") || continue
+		else
+			names_talk "$s" || libs_talk "$s" || continue
+		fi
+		echo "${g#"$R"}"
 	done > "$ACCESSIBLE.new"
 	chmod 644 "$ACCESSIBLE.new" && mv -f "$ACCESSIBLE.new" "$ACCESSIBLE"
 fi

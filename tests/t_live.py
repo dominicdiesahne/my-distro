@@ -1337,6 +1337,18 @@ vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop')
 check('my-guard lists the guarded programs that talk to the accessibility bus',
       '[ -f /var/lib/my-guard/accessible ] && echo LIST-OK; cat /var/lib/my-guard/accessible', 'LIST-OK')
 check('... xcalc isn\'t one', 'echo N=$(grep -c xcalc /var/lib/my-guard/accessible)', 'N=0')
+# 1.12.0: by the real libraries, not only by naming them: guard-libs follows
+# the ELF dependencies through the image's libraries (a guarded program is
+# unreadable for its user; my-guard runs as root)
+check('guard-libs finds GTK for System logs by its libraries',
+      'echo G=$(python3 -I /usr/lib/my-distro/guard-libs / /usr/bin/my-logs >/dev/null 2>&1; echo $?)', 'G=0')
+check('... and for the file manager',
+      'echo G=$(python3 -I /usr/lib/my-distro/guard-libs / /usr/bin/pcmanfm >/dev/null 2>&1; echo $?)', 'G=0')
+check('... and none for xcalc (Xaw) nor for a script',
+      'echo G=$(python3 -I /usr/lib/my-distro/guard-libs / /usr/bin/xcalc /usr/lib/my-distro/autostart >/dev/null 2>&1; echo $?)', 'G=1')
+check('another run of my-guard leaves the list as it is (xcalc still not in it)',
+      'cp /var/lib/my-guard/accessible /tmp/acc1; sh /usr/sbin/my-guard / >/dev/null 2>&1; '
+      'echo S=$(cmp -s /tmp/acc1 /var/lib/my-guard/accessible; echo $?) X=$(grep -c xcalc /var/lib/my-guard/accessible)', 'S=0 X=0')
 vm.run(as_user(perms_add('my-logs camera=no microphone=yes home=read') + '; ' +
                perms_add('xcalc camera=no microphone=yes home=read') + '; my-run --sync'), 30)
 vm.run(as_user('(my-run /usr/bin/my-logs >/dev/null 2>&1 &); (/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)

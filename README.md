@@ -1121,6 +1121,27 @@ again. Started any other way (Chromium's own restart, a shortcut),
 permissions. The Software app closes a Chromium update before it switches
 to it; after a system update `my-guard` closes those 1.7.0 installed.
 
+1.12.0: which guarded programs are GTK or Qt programs, for the screen
+reader's restart (`/var/lib/my-guard/accessible`; the reader can't read a
+guarded program, nor its `/proc/PID/maps`), `my-guard` now works out itself.
+`/usr/lib/my-distro/guard-libs` (python3, run as root on system files only)
+reads the program's ELF dependencies (`DT_NEEDED`) and follows them through
+the image's libraries (looked up in the file's RPATH/RUNPATH, `$ORIGIN`
+understood, then `/lib`, `/usr/lib`, `/lib64`, `/usr/lib64`; links are
+followed inside the image, which is also the mounted tree while the image is
+built or an update installed). It counts a program that reaches `libgtk-3`,
+`libgtk-4`, `libQt5Gui`, `libQt6Gui` (or `libatk-bridge-2.0`/`libatspi`) in
+that way, the names `maps_talk_at_spi` in `panel/my-reader.c` uses, and not
+one that also reaches `libvte` or `libqtermwidget` (a terminal, as there).
+A program that names those libraries itself still counts, as before. A
+guarded script counts by the programs it names (`# my-guard-also:`, the closed
+ones from their place in `.my-guard`) and, as before, by the libraries its text
+names. Files that aren't 64-bit little-endian ELF (scripts, 32-bit, cut or
+broken files) and libraries that can't be found are skipped. Without python3
+`my-guard` uses the old rule only. It runs again after every update (the list
+is made anew each time), so no migration is needed. Tested without a VM:
+`tests/t_guard_libs.sh`.
+
 Sound without the microphone (1.3.0): PipeWire listens on a third socket,
 `pipewire-0-play` (`/usr/share/pipewire/pipewire.conf.d/50-my-play.conf`),
 and marks its clients `pipewire.access = "my-play"`, which a client can't
@@ -1501,6 +1522,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
 | `login/my-guard-exe.c` | `libmy-guard-exe.so` (1.8.0): a program my-guard closed (`chromium.bin`) finds its files next to its old place and starts itself again |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
+| `desktop/overlay/usr/lib/my-distro/guard-libs` | (1.12.0) A program's ELF dependencies through the image's libraries: GTK or Qt among them? (for my-guard's `accessible` list) |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
@@ -1607,6 +1629,7 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
+bash tests/t_guard_libs.sh   # (1.12.0) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes; no VM, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js
@@ -1679,9 +1702,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   are neither GTK nor Qt programs (other toolkits: SDL, Tk, plain X11 have
   nothing for a screen reader anyway), and scripts that can't be started
   again by themselves (a relative path, code given with `-c`; the reader
-  says so) are read only if they were started while the reader runs. A
-  guarded program counts as a GTK or Qt program only if it names their
-  libraries itself (`/var/lib/my-guard/accessible`). No Qt program comes
+  says so) are read only if they were started while the reader runs. (1.12.0)
+  A guarded program counts as a GTK or Qt program by its real libraries:
+  `my-guard` follows its ELF dependencies through the image's libraries
+  (`/var/lib/my-guard/accessible`). One that loads GTK or Qt only with
+  `dlopen` (not among its dependencies) doesn't count unless it names the
+  libraries itself. No Qt program comes
   with my-distro or its Software app yet; the Qt part is tested only on
   the host (`tests/t_reader_restart.sh`). In
   full-screen
