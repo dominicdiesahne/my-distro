@@ -1782,10 +1782,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   that is mostly on battery or a network that changes every day may never
   finish a /16. `smb://` links with a folder or file path open the folder
   inside the share only (since 1.12.0 a file in it is selected), and the
-  whole share is still mounted. A PCManFM that was started before an
-  update to 1.12.0 (the desktop's, until you log in again) doesn't know
-  `--select` yet: a link to a file then opens a window of the folder
-  `my-share` was started in instead.
+  whole share is still mounted. While a PCManFM from before the update
+  still runs (until the restart the update asks for), a link to a file
+  opens its folder without selecting it.
 
 ## License
 

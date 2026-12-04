@@ -199,6 +199,31 @@ static gboolean goes_up(const char *rest)
  * so. MY_SHARE_OPEN_LOG (test hook): the folder is also written to that
  * file, and for a file PCManFM adds "selected: PATH" once it has selected
  * it (its hidden --select-log). */
+/* Is a PCManFM of ours running whose program an update replaced (it shows
+ * as "... (deleted)")? It is the one a new pcmanfm hands the folder to, and
+ * one from before 1.12.0 doesn't know --select. */
+static gboolean old_pcmanfm_runs(void)
+{
+	GDir *d = g_dir_open("/proc", 0, NULL);
+	const char *n;
+	gboolean old = FALSE;
+
+	while (d && !old && (n = g_dir_read_name(d))) {
+		char exe[64], *link;
+
+		if (!g_ascii_isdigit(n[0]))
+			continue;
+		g_snprintf(exe, sizeof exe, "/proc/%s/exe", n);
+		link = g_file_read_link(exe, NULL);    /* (only our own processes) */
+		if (link && g_str_has_prefix(link, "/usr/bin/pcmanfm") && g_str_has_suffix(link, " (deleted)"))
+			old = TRUE;
+		g_free(link);
+	}
+	if (d)
+		g_dir_close(d);
+	return old;
+}
+
 static void open_folder(const char *dir, const char *rest)
 {
 	char *path = g_strdup(dir), *full = NULL;
@@ -231,6 +256,8 @@ static void open_folder(const char *dir, const char *rest)
 			fclose(f);
 		}
 	}
+	if (select && old_pcmanfm_runs())
+		select = FALSE;                       /* (just the folder, as before 1.12.0) */
 	if (select) {
 		int n = 1;
 
