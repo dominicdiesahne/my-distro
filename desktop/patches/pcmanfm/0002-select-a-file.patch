@@ -1,0 +1,205 @@
+From: my-distro
+Subject: [PATCH] pcmanfm --select FILE: open a folder with a file selected
+
+1.12.0: my-share opens an smb:// link to a file in the file manager with
+that file selected. `pcmanfm --select FILE` opens FILE's folder (a new tab
+in the last active window, or a new window: no window yet or --new-win)
+and, once the folder has loaded, selects FILE and puts the cursor on it
+(the tab page's want_focus, as for "focus the folder you came from").
+The option is passed to a running PCManFM over its socket like the others;
+a relative FILE is taken from the caller's directory. Test hook:
+--select-log LOG (hidden) appends "selected: PATH..." (what the view has
+selected then) to LOG.
+---
+--- a/src/main-win.c
++++ b/src/main-win.c
+@@ -2452,6 +2452,34 @@
+     gtk_window_present(GTK_WINDOW(win));
+ }
+ 
++/* my-distro: FILE's folder in a new tab of the last active window (as
++ * fm_main_win_open_in_last_active()) or, with NEW_WIN or no window yet, in a
++ * new window; FILE is selected once the folder has loaded. LOG: test hook,
++ * see fm_tab_page_select_when_loaded(). */
++FmMainWin* fm_main_win_open_selected(FmPath* file, gboolean new_win, const char* log)
++{
++    FmPath* dir = fm_path_get_parent(file);
++    FmMainWin* win = new_win ? NULL : fm_main_win_get_last_active();
++    GtkWidget* page;
++    gint n;
++
++    if(!dir) /* "/": nothing to select it in */
++        dir = file;
++    if(!win)
++        win = fm_main_win_add_win(NULL, dir);
++    else
++        fm_main_win_add_tab(win, dir);
++    /* the new tab is the last one */
++    n = gtk_notebook_get_n_pages(win->notebook);
++    page = n > 0 ? gtk_notebook_get_nth_page(win->notebook, n - 1) : NULL;
++#if FM_CHECK_VERSION(1, 2, 0)
++    if(page && dir != file)
++        fm_tab_page_select_when_loaded(FM_TAB_PAGE(page), file, log);
++#endif
++    gtk_window_present(GTK_WINDOW(win));
++    return win;
++}
++
+ static void switch_to_next_tab(FmMainWin* win)
+ {
+     int n = gtk_notebook_get_current_page(win->notebook);
+--- a/src/main-win.h
++++ b/src/main-win.h
+@@ -89,6 +89,8 @@
+ 
+ FmMainWin* fm_main_win_get_last_active(void);
+ void fm_main_win_open_in_last_active(FmPath* path);
++/* my-distro: FILE's folder, FILE selected (pcmanfm --select) */
++FmMainWin* fm_main_win_open_selected(FmPath* file, gboolean new_win, const char* log);
+ 
+ G_END_DECLS
+ 
+--- a/src/pcmanfm.c
++++ b/src/pcmanfm.c
+@@ -70,6 +70,9 @@
+ #endif
+ static char* ipc_cwd = NULL;
+ static char* window_role = NULL;
++/* my-distro: --select FILE, and its test hook --select-log LOG */
++static char* select_file = NULL;
++static char* select_log = NULL;
+ 
+ static int n_pcmanfm_ref = 0;
+ 
+@@ -94,6 +97,10 @@
+     { "find-files", 'f', 0, G_OPTION_ARG_NONE, &find_files, N_("Open a Find Files window"), NULL },
+ #endif
+     { "role", '\0', 0, G_OPTION_ARG_STRING, &window_role, N_("Window role for usage by window manager"), N_("ROLE") },
++    /* my-distro: passed through IPC too (pass_args_to_existing_instance()
++     * sends every option after the first three) */
++    { "select", '\0', 0, G_OPTION_ARG_FILENAME, &select_file, N_("Open the folder of FILE with FILE selected"), N_("FILE") },
++    { "select-log", '\0', G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &select_log, NULL, NULL },
+     {G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &files_to_open, NULL, N_("[FILE1, FILE2,...]")},
+     { NULL }
+ };
+@@ -329,6 +336,10 @@
+ #endif
+     g_free(window_role);
+     window_role = NULL;
++    g_free(select_file);
++    select_file = NULL;
++    g_free(select_log);
++    select_log = NULL;
+     g_strfreev(files_to_open);
+     files_to_open = NULL;
+     return TRUE;
+@@ -339,6 +350,37 @@
+     FmMainWin *win = NULL;
+     gboolean ret = TRUE;
+ 
++    /* my-distro: --select FILE opens FILE's folder with FILE selected (and
++     * nothing else: other files given are not opened). A relative FILE is
++     * relative to the directory pcmanfm was started in (for an instance
++     * that passed it here: ipc_cwd). */
++    if(select_file && *select_file)
++    {
++        FmPath* path;
++        char* scheme = g_uri_parse_scheme(select_file);
++
++        if(scheme)
++        {
++            path = fm_path_new_for_uri(select_file);
++            g_free(scheme);
++        }
++        else
++        {
++            char* cwd = ipc_cwd ? g_strdup(ipc_cwd) : g_get_current_dir();
++            char* full = fm_canonicalize_filename(select_file, cwd);
++
++            path = fm_path_new_for_path(full);
++            g_free(full);
++            g_free(cwd);
++        }
++        win = fm_main_win_open_selected(path, new_win, select_log);
++        if(new_win && window_role)
++            gtk_window_set_role(GTK_WINDOW(win), window_role);
++        fm_path_unref(path);
++        reset_options();
++        return (n_pcmanfm_ref >= 1);
++    }
++
+     if(!files_to_open)
+     {
+         /* FIXME: use screen number from client and pointer position */
+--- a/src/tab-page.c
++++ b/src/tab-page.c
+@@ -632,16 +632,56 @@
+ #if FM_CHECK_VERSION(1, 2, 0)
+     if (page->want_focus)
+     {
++        const char *log = g_object_get_data(G_OBJECT(page), "my-select-log");
++
+         fm_folder_view_select_file_path(page->folder_view, page->want_focus);
+         fm_folder_view_scroll_to_path(page->folder_view, page->want_focus, TRUE);
+         fm_path_unref(page->want_focus);
+         page->want_focus = NULL;
++        if (log) /* my-distro, test hook: what is selected now */
++        {
++            FILE *f = fopen(log, "a");
++
++            if (f)
++            {
++                FmPathList *sel = fm_folder_view_dup_selected_file_paths(page->folder_view);
++                GList *l;
++
++                fprintf(f, "selected:");
++                for (l = sel ? fm_path_list_peek_head_link(sel) : NULL; l; l = l->next)
++                {
++                    char *s = fm_path_to_str(l->data);
++
++                    fprintf(f, " %s", s);
++                    g_free(s);
++                }
++                fprintf(f, "\n");
++                fclose(f);
++                if (sel)
++                    fm_path_list_unref(sel);
++            }
++            g_object_set_data(G_OBJECT(page), "my-select-log", NULL);
++        }
+     }
+ #endif
+     page->update_scroll_id = 0;
+     return FALSE;
+ }
+ 
++#if FM_CHECK_VERSION(1, 2, 0)
++/* my-distro: `pcmanfm --select FILE` (see pcmanfm.c): FILE is selected and
++ * gets the cursor in update_scroll(), which runs once the folder has loaded
++ * (on_folder_finish_loading(); also for a folder that was loaded already,
++ * since update_scroll() is delayed by a timeout) */
++void fm_tab_page_select_when_loaded(FmTabPage *page, FmPath *file, const char *log)
++{
++    if (page->want_focus)
++        fm_path_unref(page->want_focus);
++    page->want_focus = fm_path_ref(file);
++    g_object_set_data_full(G_OBJECT(page), "my-select-log", g_strdup(log), g_free);
++}
++#endif
++
+ static void on_folder_finish_loading(FmFolder* folder, FmTabPage* page)
+ {
+     FmFolderView* fv = page->folder_view;
+--- a/src/tab-page.h
++++ b/src/tab-page.h
+@@ -145,6 +145,10 @@
+ #endif
+ 
+ #if FM_CHECK_VERSION(1, 2, 0)
++/* my-distro: select FILE (in the page's folder) once the folder has loaded;
++ * LOG (test hook, may be NULL): then append the selection to that file */
++void fm_tab_page_select_when_loaded(FmTabPage *page, FmPath *file, const char *log);
++
+ #include "pcmanfm-modules.h"
+ 
+ extern GList *_tab_page_modules; /* in pcmanfm.c */

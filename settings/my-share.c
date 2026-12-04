@@ -27,6 +27,9 @@
  * the mount; a link to a file opens its folder; a path that isn't there
  * opens the share's top folder, with a notification saying so.
  *
+ * 1.12.0: a link to a file opens its folder with the file selected
+ * (`pcmanfm --select FILE`, our PCManFM patch 0002).
+ *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
  * it with mount.cifs at /media/SERVER-SHARE, so that only you can open it;
@@ -191,13 +194,17 @@ static gboolean goes_up(const char *rest)
 
 /* The file manager in DIR (where the share is mounted), or, 1.10.0, at REST
  * inside it (smb://server/share/sub/dir): a folder opens itself, a file
- * opens its folder (PCManFM can't select a file), a path that isn't there
- * opens the share's top folder, with a note saying so. MY_SHARE_OPEN_LOG
- * (test hook): the folder is also written to that file. */
+ * opens its folder with the file selected (1.12.0: pcmanfm --select), a
+ * path that isn't there opens the share's top folder, with a note saying
+ * so. MY_SHARE_OPEN_LOG (test hook): the folder is also written to that
+ * file, and for a file PCManFM adds "selected: PATH" once it has selected
+ * it (its hidden --select-log). */
 static void open_folder(const char *dir, const char *rest)
 {
 	char *path = g_strdup(dir), *full = NULL;
-	const char *files[] = { "pcmanfm", NULL, NULL };
+	const char *files[] = { "pcmanfm", NULL, NULL, NULL, NULL, NULL };
+	const char *log = g_getenv("MY_SHARE_OPEN_LOG");
+	gboolean select = FALSE;
 
 	if (rest && *rest) {
 		full = goes_up(rest) ? NULL : g_build_filename(dir, rest, NULL);
@@ -207,6 +214,7 @@ static void open_folder(const char *dir, const char *rest)
 		} else if (full && g_file_test(full, G_FILE_TEST_EXISTS)) {
 			g_free(path);
 			path = g_path_get_dirname(full);      /* a file: its folder */
+			select = TRUE;                        /* with the file selected */
 		} else {
 			char *body = g_strdup_printf(_("\"%s\" is not on the share. Its top folder is open instead."),
 			                             rest);
@@ -215,15 +223,25 @@ static void open_folder(const char *dir, const char *rest)
 			g_free(body);
 		}
 	}
-	if (g_getenv("MY_SHARE_OPEN_LOG")) {
-		FILE *f = fopen(g_getenv("MY_SHARE_OPEN_LOG"), "a");
+	if (log) {
+		FILE *f = fopen(log, "a");
 
 		if (f) {
 			fprintf(f, "%s\n", path);
 			fclose(f);
 		}
 	}
-	files[1] = path;
+	if (select) {
+		int n = 1;
+
+		if (log) {
+			files[n++] = "--select-log";
+			files[n++] = log;
+		}
+		files[n++] = "--select";
+		files[n++] = full;
+	} else
+		files[1] = path;
 	g_spawn_async(NULL, (char **)files, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
 	g_free(full);
 	g_free(path);
