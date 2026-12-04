@@ -1397,9 +1397,9 @@ def count_x(m, text):
     return '$(' + said_since(m) + ' | grep -c -x "%s")' % text
 m = click_says('40 46', 'a click into the text area that has no focus yet')
 check('... says the text area (the focus)', said_since(m), 'Jotter')
-# (the focus says the text with it, a line each in the log: the line clicked
-# is there as often as the first one, not once more)
-check('... not its line once more', 'echo D=$((%s - %s))' % (count_x(m, 'Row two words'), count_x(m, 'Row one text')), 'D=0')
+# (the focus says the text with it, a line each in the log, the first one
+# after "Jotter, entry, ": the line clicked is there once, not twice)
+check('... not its line once more', 'echo N=%s' % count_x(m, 'Row two words'), 'N=1')
 m = click_says('40 76', 'a click into the text area that has the focus')
 check('... reads the line it put the caret on', 'echo N=' + count_x(m, 'Row three here'), 'N=1')
 m = click_says('40 76', 'a click where the caret is already')
