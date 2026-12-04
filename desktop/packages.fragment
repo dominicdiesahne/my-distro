@@ -23,6 +23,29 @@ BR2_PACKAGE_IMAGEMAGICK=y
 # libva tries iHD first on Intel chips and falls back to i965 by itself.
 BR2_PACKAGE_INTEL_MEDIADRIVER=y
 BR2_PACKAGE_INTEL_MEDIADRIVER_GEN8=y
+# Pixeltool (1.12.0): Qt's screen magnifier and colour picker (qt5tools),
+# the Software app's Qt program. Qt 5 (qt5base) comes as a package of its
+# own that it needs, with the xcb-util libraries: widgets on X11 (xcb is the
+# default platform, so no QT_QPA_PLATFORM is needed), the image's fonts
+# through fontconfig and HarfBuzz, no OpenGL. D-Bus with Qt's AT-SPI bridge,
+# so the screen reader can read Qt programs (my-reader switches Qt's
+# accessibility on, QT_LINUX_ACCESSIBILITY_ALWAYS_ON). Qt builds the bridge
+# only when it finds at-spi2-core, which make desktop built for the image
+# before; the feature is named, so Qt's configure stops instead of building
+# Qt without it. QtCore needs pcre2's 16-bit library, which is in
+# the image for it (buildroot.fragment).
+BR2_PACKAGE_QT5=y
+BR2_PACKAGE_QT5BASE_GUI=y
+BR2_PACKAGE_QT5BASE_WIDGETS=y
+BR2_PACKAGE_QT5BASE_XCB=y
+BR2_PACKAGE_QT5BASE_DEFAULT_QPA="xcb"
+BR2_PACKAGE_QT5BASE_FONTCONFIG=y
+BR2_PACKAGE_QT5BASE_HARFBUZZ=y
+BR2_PACKAGE_QT5BASE_PNG=y
+BR2_PACKAGE_QT5BASE_DBUS=y
+BR2_PACKAGE_QT5BASE_CUSTOM_CONF_OPTS="-feature-accessibility -feature-accessibility-atspi-bridge"
+BR2_PACKAGE_QT5TOOLS=y
+BR2_PACKAGE_QT5TOOLS_PIXELTOOL=y
 
 # --- Internet ------------------------------------------------------------------
 BR2_PACKAGE_DILLO=y

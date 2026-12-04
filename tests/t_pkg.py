@@ -8,13 +8,15 @@ list has one, after make chromium-update; fake ones for a damaged download,
 one that doesn't start, a killed install, removing it). 1.8.0: chromium.bin
 (the image's and each update's) is closed: a normal user can't start it
 directly, Chromium still runs through /usr/bin/chromium, in my-sandbox and
-with restricted permissions.
+with restricted permissions. 1.12.0: the Qt program Pixeltool (with Qt 5 as
+a package of its own) starts in a sandbox, and the screen reader started
+after it starts it again and reads it (needs the desktop session).
 
     python3 tests/t_pkg.py PKGDIR [BUILD]
 
 PKGDIR: the folder make packages wrote (out/packages); it is served on the
 host at port 8000, which the VM reaches as 10.0.2.2. Runs inside WSL."""
-import sys, time, os, subprocess
+import sys, time, os, subprocess, base64
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vm import VM
 
@@ -299,6 +301,139 @@ try:
     check('iHD finds its libraries', 'l=$(/lib64/ld-linux-x86-64.so.2 --list /usr/lib/va/iHD_drv_video.so 2>&1); '
           'echo "$l" | grep -E "not found|igdgmm"; echo "$l" | grep -q libigdgmm && ! echo "$l" | grep -q "not found" '
           "&& echo LIBS''OK", 'LIBSOK')
+
+    # 1.12.0: a Qt program, Pixeltool (qt5tools; Qt 5 is the package qt5base,
+    # with the xcb-util libraries). It installs, is guarded like the other
+    # Start menu programs, finds all its libraries and Qt's plugins, and
+    # starts on X11 (xcb) with the image's fonts, in a my-run sandbox. Then
+    # the screen reader's Qt part (1.11.0; tested only on the host until now):
+    # Pixeltool, started in its sandbox before the reader, is started again
+    # by the reader with Qt's accessibility on, is on the accessibility bus,
+    # and the reader reads it (its menu: Menu key, Down).
+    check('install qt5tools (Pixeltool) with Qt 5', 'my-pkg install qt5tools 2>&1 | tail -3; '
+          'ls /var/lib/my-pkg/qt5base.list /var/lib/my-pkg/qt5tools.list && echo QT''OK', 'QTOK', timeout=1200)
+    check('... in the Start menu', 'grep -i pixeltool /var/lib/my-pkg/menu', 'pixeltool')
+    check('... guarded like the other Start menu programs (my-guard)',
+          'sed -n 2p /usr/bin/pixeltool; ls /usr/bin/.my-guard/pixeltool', '/usr/bin/.my-guard/pixeltool')
+    check('... my-guard lists it as a program that talks to the accessibility bus (Qt)',
+          'echo N=$(grep -c "^/usr/bin/pixeltool$" /var/lib/my-guard/accessible)', 'N=1')
+    check('Pixeltool and all of Qt\'s plugins find their libraries (the image\'s and the packages\')',
+          'for f in /usr/bin/.my-guard/pixeltool $(find /usr/lib/qt/plugins -name "*.so"); do '
+          '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1 | grep "not found" | sed "s|^|$f: |"; done; '
+          'echo XCB=$(ls /usr/lib/qt/plugins/platforms/ | grep -c libqxcb.so) '
+          'MISSING=$(for f in /usr/bin/.my-guard/pixeltool $(find /usr/lib/qt/plugins -name "*.so"); do '
+          '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1; done | grep -c "not found")', 'XCB=1 MISSING=0')
+    if vm.run('pidof openbox || echo NOOPENBOX', 30).split('\n', 1)[-1].strip().startswith('NOOPENBOX'):
+        print('SKIP Pixeltool on the desktop and the screen reader (no desktop session in this VM)', flush=True)
+    else:
+        def x_user(cmd):
+            """a command in dominic's desktop session (its D-Bus, X), as in t_live.py"""
+            return ("su dominic -c 'export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000; "
+                    "export $(tr \"\\0\" \"\\n\" < /proc/$(pidof openbox | cut -d\" \" -f1)/environ | "
+                    "grep DBUS_SESSION_BUS_ADDRESS); " + cmd + "'")
+        PERMS = '/var/lib/my-distro/permissions/dominic'
+        def procs(text):
+            return ('P=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+                    '*"%s"*) P="$P ${d#/proc/}";; esac; done; ' % text)
+        def mark():
+            m = re.search(r'MARK=(\d+)', vm.run('echo MARK=$(wc -l < /tmp/reader.log)', 30))
+            return m.group(1) if m else '0'
+        # Small Python helpers (the image has no xprop, no PyGObject): the
+        # windows on the screen (WM_CLASS and title), and the programs on
+        # the accessibility bus with their windows (libatspi through ctypes)
+        X_WINDOWS = '''import ctypes as C
+x = C.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = C.c_void_p
+x.XDefaultRootWindow.argtypes = [C.c_void_p]; x.XDefaultRootWindow.restype = C.c_ulong
+x.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]; x.XInternAtom.restype = C.c_ulong
+x.XGetWindowProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_long, C.c_long, C.c_int, C.c_ulong,
+    C.POINTER(C.c_ulong), C.POINTER(C.c_int), C.POINTER(C.c_ulong), C.POINTER(C.c_ulong), C.POINTER(C.c_void_p)]
+d = x.XOpenDisplay(None)
+def prop(w, name):
+    t, f, n, a, p = C.c_ulong(), C.c_int(), C.c_ulong(), C.c_ulong(), C.c_void_p()
+    x.XGetWindowProperty(d, w, x.XInternAtom(d, name, 0), 0, 4096, 0, 0, C.byref(t), C.byref(f), C.byref(n), C.byref(a), C.byref(p))
+    if not p.value: return b""
+    size = {8: 1, 16: 2, 32: C.sizeof(C.c_long)}[f.value]
+    return C.string_at(p.value, n.value * size)
+ws = prop(x.XDefaultRootWindow(d), b"_NET_CLIENT_LIST")
+for i in range(0, len(ws), C.sizeof(C.c_long)):
+    w = C.c_ulong.from_buffer_copy(ws[i:i + C.sizeof(C.c_long)]).value
+    print("WINDOW", prop(w, b"WM_CLASS").replace(b"\\0", b" ").decode(errors="replace").strip(), "|",
+          (prop(w, b"_NET_WM_NAME") or prop(w, b"WM_NAME")).decode(errors="replace"))
+'''
+        ATSPI_APPS = '''import ctypes as C
+a = C.CDLL("libatspi.so.0")
+for f in ("atspi_get_desktop", "atspi_accessible_get_child_at_index"): getattr(a, f).restype = C.c_void_p
+for f in ("atspi_accessible_get_name", "atspi_accessible_get_role_name"): getattr(a, f).restype = C.c_char_p
+a.atspi_accessible_get_child_count.argtypes = [C.c_void_p, C.c_void_p]
+a.atspi_accessible_get_child_at_index.argtypes = [C.c_void_p, C.c_int, C.c_void_p]
+a.atspi_accessible_get_name.argtypes = a.atspi_accessible_get_role_name.argtypes = [C.c_void_p, C.c_void_p]
+a.atspi_init()
+desk = a.atspi_get_desktop(0)
+for i in range(a.atspi_accessible_get_child_count(desk, None)):
+    app = a.atspi_accessible_get_child_at_index(desk, i, None)
+    if not app: continue
+    kids = []
+    for j in range(max(0, a.atspi_accessible_get_child_count(app, None))):
+        k = a.atspi_accessible_get_child_at_index(app, j, None)
+        if k: kids.append("%s (%s)" % ((a.atspi_accessible_get_name(k, None) or b"").decode(),
+                                       (a.atspi_accessible_get_role_name(k, None) or b"").decode()))
+    print("APP", (a.atspi_accessible_get_name(app, None) or b"").decode(), "|", "; ".join(kids))
+'''
+        for fname, code in (('x-windows.py', X_WINDOWS), ('atspi-apps.py', ATSPI_APPS)):
+            b64 = base64.b64encode(code.encode()).decode()
+            vm.run('rm -f /tmp/helper.b64', 30)
+            for i in range(0, len(b64), 600):
+                vm.run('printf %s ' + b64[i:i + 600] + ' >> /tmp/helper.b64', 30)
+            vm.run('base64 -d /tmp/helper.b64 > /tmp/%s; chmod 644 /tmp/%s; rm -f /tmp/helper.b64' % (fname, fname), 30)
+        # Pixeltool in a permissions sandbox (a line for it; started through
+        # its guard, like the Start menu does), the reader not running yet
+        vm.run(x_user('my-reader --stop; { grep -v "^#" %s 2>/dev/null; '
+                      'echo "pixeltool camera=no microphone=yes home=read"; } | my-perms tighten; my-run --sync' % PERMS), 60)
+        vm.run(x_user('(my-run /usr/bin/pixeltool >/tmp/pixeltool.log 2>&1 &)'), 30)
+        time.sleep(30)
+        vm.shot('/tmp/pkg-pixeltool.png')
+        PIX_BOX = (procs('MY_RUN_SANDBOX permissions') +
+                   'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/pixeltool | head -1')
+        PIX = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+               '"/usr/bin/pixeltool"*) B=${d#/proc/};; esac; done; echo B=$B; ')
+        OWN = '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS'
+        check('Pixeltool runs in a permissions sandbox (through its guard)', PIX + OWN, 'OWN-MOUNTS')
+        check('... made without the reader', 'echo N=$(' + PIX_BOX + ' | grep -c MY_READER_RUNS)', 'N=0')
+        check('... its window is on the screen (Qt\'s xcb platform; WM_CLASS pixeltool)',
+              x_user('python3 /tmp/x-windows.py') + ' | grep -i pixeltool', 'WINDOW pixeltool')
+        check('... no complaints about the platform plugin, fonts or the display',
+              # (the image's fontconfig warns about a CJK font's file; not counted)
+              'cat /tmp/pixeltool.log; echo N=$(grep -c -i -e "qt.qpa.plugin" -e "platform plugin" -e "cannot find font" '
+              '-e "fontconfig error" -e "cannot connect" -e "could not connect" /tmp/pixeltool.log)', 'N=0')
+        # The reader, switched on now, starts it again (its sandbox with the
+        # accessibility bus, Qt's accessibility switched on)
+        vm.run('rm -f /tmp/reader.log', 30)
+        vm.run(x_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+        time.sleep(40)
+        vm.shot('/tmp/pkg-pixeltool-reader.png')
+        check('the reader switched on later starts Pixeltool again, its sandbox with the accessibility bus',
+              PIX_BOX, 'MY_READER_RUNS 1')
+        check('... with Qt\'s accessibility switched on (QT_LINUX_ACCESSIBILITY_ALWAYS_ON)',
+              PIX_BOX, 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1')
+        check('... back in a sandbox of its own', PIX + OWN, 'OWN-MOUNTS')
+        check('... and says so', 'cat /tmp/reader.log', 'Restarting pixeltool for the screen reader')
+        check('Pixeltool (Qt\'s AT-SPI bridge) is on the accessibility bus, with its window',
+              x_user('python3 /tmp/atspi-apps.py') + ' | grep -i pixel', '(frame)')
+        # (the window that came back is the active one: the Menu key opens
+        # Pixeltool's menu; its first line, "Qt Pixel Zooming Tool", is
+        # disabled, so Down goes to "White grid", a QMenu focus event the
+        # reader says)
+        m = mark(); vm.keys('menu'); time.sleep(4); vm.keys('down'); time.sleep(5)
+        vm.shot('/tmp/pkg-pixeltool-menu.png')
+        check('the reader reads the restarted Qt program: Down in its menu reads the item',
+              'tail -n +%d /tmp/reader.log' % (int(m) + 1), 'White grid')
+        vm.keys('esc'); time.sleep(2)
+        vm.run(procs('/usr/bin/pixeltool') + '[ -n "$P" ] && kill $P; sleep 2; ' +
+               x_user('my-reader --stop; { echo dominic; grep -v "^#" %s 2>/dev/null | grep -v "^pixeltool "; } | '
+                      'my-perms set; my-run --sync' % PERMS) + '; rm -f /tmp/x-windows.py /tmp/atspi-apps.py', 60)
+    check('remove qt5tools: Pixeltool and Qt (nothing needs it any more) go', 'my-pkg remove qt5tools 2>&1 | tail -3; '
+          'ls /usr/bin/pixeltool /usr/lib/qt 2>&1 | grep -c "No such" | sed "s/^/GONE=/"', 'GONE=2')
 
     # 1.0.0: rootless podman, as the normal user dominic
     check('install podman', 'my-pkg install podman 2>&1 | tail -3', 'podman', timeout=1200)

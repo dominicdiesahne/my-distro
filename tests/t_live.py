@@ -1551,8 +1551,10 @@ vm.run(kill_f('/usr/bin/my-logs') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2
 # draws its GTK 3 window through ctypes (GTK in its maps, like a PyGObject
 # program's). Started by a relative path (./a11y-rel) it can't be: the
 # reader leaves it and says so. (No Qt program in the image: the Qt part of
-# the detection is checked on the host, tests/t_reader_restart.sh; here
-# that the restarted program gets Qt's accessibility switch.)
+# the detection is checked on the host, tests/t_reader_restart.sh, and with
+# the Software app's Qt program, Pixeltool, in tests/t_pkg.py (1.12.0: the
+# live system here installs no packages); here that the restarted program
+# gets Qt's accessibility switch.)
 A11Y_TOOL = '''#!/usr/bin/python3
 import ctypes, os, sys
 name = os.path.basename(sys.argv[0]).encode()

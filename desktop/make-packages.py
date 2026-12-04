@@ -64,7 +64,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(HERE, "overlay", "usr", "lib", "my-distro"))
 from mydistro import deb_compare  # noqa: E402
 
-ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS"}   # only shows packages in the menu
+# Switches that only show packages in the menu (no package of their own):
+# BusyBox's for bash & co.; (1.12.0) Qt 5's menu, for qt5base and qt5tools
+ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS", "BR2_PACKAGE_QT5"}
 LIBRARIES = "Libraries"
 
 
