@@ -1268,6 +1268,152 @@ m = mark(); vm.run('killall my-settings; true', 30); time.sleep(10)
 check('back in Chromium on a link: no mode said (it stays browse mode)',
       'echo N=$(' + said_since(m) + ' | grep -c -E "Focus mode|Browse mode")', 'N=0')
 nav('ctrl-alt-shift-h', '... the reader\'s keys work', 'Edit test')
+# 1.12.0: a click into a text reads the line it put the caret on; a drag what
+# it selected (once the button is let go); a click that gave the text the
+# focus says only the focus (with the text), not the line again. The clicks
+# come through XTEST (like a mouse: XInput 2 raw button events too), where
+# AT-SPI says the text area is on the screen (/tmp/click.py, ctypes: the
+# image has no xdotool nor PyGObject).
+CLICK_TOOL = '''#!/usr/bin/python3
+# click.py APP NAME ROLE [DX DY [DX2 DY2]]: clicks DX, DY from the top left
+# of the first showing object of the program APP (part of its AT-SPI name)
+# named NAME ("-": any) with the role ROLE (AT-SPI's number, -1: any; 7, a
+# check box: one not ticked), its middle without DX DY; drags to DX2 DY2
+import ctypes, sys, time
+app_part, want_name, want_role = sys.argv[1], sys.argv[2], int(sys.argv[3])
+pts = [int(v) for v in sys.argv[4:]]
+P, I = ctypes.c_void_p, ctypes.c_int
+class Rect(ctypes.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I)]
+a = ctypes.CDLL("libatspi.so.0")
+for n, r, t in (("atspi_get_desktop", P, [I]), ("atspi_accessible_get_child_count", I, [P, P]),
+                ("atspi_accessible_get_child_at_index", P, [P, I, P]), ("atspi_accessible_get_name", P, [P, P]),
+                ("atspi_accessible_get_role", I, [P, P]), ("atspi_accessible_get_state_set", P, [P]),
+                ("atspi_state_set_contains", I, [P, I]), ("atspi_accessible_get_component_iface", P, [P]),
+                ("atspi_component_get_extents", ctypes.POINTER(Rect), [P, I, P])):
+    f = getattr(a, n); f.restype = r; f.argtypes = t
+a.atspi_init()
+def text(p):
+    return ctypes.string_at(p).decode("utf-8", "replace") if p else ""
+def find(o, depth):
+    role = a.atspi_accessible_get_role(o, None)
+    if (want_role < 0 or role == want_role) and (want_name == "-" or text(a.atspi_accessible_get_name(o, None)) == want_name):
+        st = a.atspi_accessible_get_state_set(o)
+        if st and a.atspi_state_set_contains(st, 25) and not (role == 7 and a.atspi_state_set_contains(st, 4)):
+            return o
+    if depth < 40:
+        for i in range(a.atspi_accessible_get_child_count(o, None)):
+            c = a.atspi_accessible_get_child_at_index(o, i, None)
+            f = find(c, depth + 1) if c else None
+            if f:
+                return f
+    return None
+d = a.atspi_get_desktop(0)
+found = None
+for i in range(a.atspi_accessible_get_child_count(d, None)):
+    app = a.atspi_accessible_get_child_at_index(d, i, None)
+    if app and app_part.lower() in text(a.atspi_accessible_get_name(app, None)).lower():
+        found = find(app, 0)
+        if found:
+            break
+if not found:
+    print("NOT-FOUND"); sys.exit(1)
+r = a.atspi_component_get_extents(a.atspi_accessible_get_component_iface(found), 0, None).contents
+if not pts:
+    pts = [r.width // 2, r.height // 2]
+x11 = ctypes.CDLL("libX11.so.6"); xt = ctypes.CDLL("libXtst.so.6")
+x11.XOpenDisplay.restype = P; x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XSync.argtypes = [P, I]
+xt.XTestFakeMotionEvent.argtypes = [P, I, I, I, ctypes.c_ulong]
+xt.XTestFakeButtonEvent.argtypes = [P, ctypes.c_uint, I, ctypes.c_ulong]
+dpy = x11.XOpenDisplay(None)
+def move(x, y):
+    xt.XTestFakeMotionEvent(dpy, -1, r.x + x, r.y + y, 0); x11.XSync(dpy, 0); time.sleep(0.2)
+move(pts[0], pts[1])
+xt.XTestFakeButtonEvent(dpy, 1, 1, 0); x11.XSync(dpy, 0); time.sleep(0.3)
+if len(pts) >= 4:
+    for k in range(1, 6):
+        move(pts[0] + (pts[2] - pts[0]) * k // 5, pts[1] + (pts[3] - pts[1]) * k // 5)
+    time.sleep(0.5)
+xt.XTestFakeButtonEvent(dpy, 1, 0, 0); x11.XSync(dpy, 0)
+print("CLICKED %d %d (%d %d %dx%d)" % (r.x + pts[-2], r.y + pts[-1], r.x, r.y, r.width, r.height))
+'''
+GRAB_TOOL = '''#!/usr/bin/python3
+# grab.py SECONDS: holds the keyboard (XGrabKeyboard on the root window)
+import ctypes, sys, time
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p; x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong; x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XGrabKeyboard.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+dpy = x11.XOpenDisplay(None)
+print("GRAB=%d" % x11.XGrabKeyboard(dpy, x11.XDefaultRootWindow(dpy), 0, 1, 1, 0), flush=True)
+x11.XSync(dpy, 0)
+time.sleep(float(sys.argv[1]))
+'''
+for fname, src in (('click.py', CLICK_TOOL), ('grab.py', GRAB_TOOL)):
+    b64 = base64.b64encode(src.encode()).decode()
+    vm.run('rm -f /tmp/tool.b64', 30)
+    for i in range(0, len(b64), 600):
+        vm.run('printf %s ' + b64[i:i + 600] + ' >> /tmp/tool.b64', 30)
+    vm.run('base64 -d /tmp/tool.b64 > /tmp/%s; chmod 755 /tmp/%s' % (fname, fname), 30)
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; rm -rf /tmp/chr-profile', 60)
+CLICKP = base64.b64encode(b'<!doctype html><html><head><title>Click page</title></head><body>'
+                          b'<p><input aria-label="Jotfield" value="one two" autofocus></p>'
+                          b'<p><textarea aria-label="Jotter" rows="6" cols="30" '
+                          b'style="font: 20px/30px monospace; padding: 0; border: 1px solid">'
+                          b'Row one text\nRow two words\nRow three here\nRow four end</textarea></p>'
+                          b'</body></html>').decode()
+vm.run('echo %s | base64 -d > /tmp/click.html; chmod 644 /tmp/click.html' % CLICKP, 30)
+vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/click.html '
+               '>/tmp/chr.log 2>&1 &)'), 30)
+time.sleep(90)
+check('the click page is open', 'wget -qO- http://127.0.0.1:9222/json/list', 'Click page')
+def click_says(args, name, wait=5):
+    """click.py ARGS in Chromium's text area (the line k: 30 * k - 14 from its
+    top); returns the mark before"""
+    m = mark()
+    check(name + ' (the click)', as_user('python3 /tmp/click.py chromium Jotter -1 ' + args), 'CLICKED')
+    time.sleep(wait)
+    return m
+def count_x(m, text):
+    return '$(' + said_since(m) + ' | grep -c -x "%s")' % text
+m = click_says('40 46', 'a click into the text area that has no focus yet')
+check('... says the text area (the focus)', said_since(m), 'Jotter')
+# (the focus says the text with it, a line each in the log: the line clicked
+# is there as often as the first one, not once more)
+check('... not its line once more', 'echo D=$((%s - %s))' % (count_x(m, 'Row two words'), count_x(m, 'Row one text')), 'D=0')
+m = click_says('40 76', 'a click into the text area that has the focus')
+check('... reads the line it put the caret on', 'echo N=' + count_x(m, 'Row three here'), 'N=1')
+m = click_says('40 76', 'a click where the caret is already')
+check('... says nothing', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=0')
+m = click_says('3 16 40 16', 'a drag over the first line\'s start')
+check('... says what it selected', 'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=1')
+check('... not the line (it waited for the button)', 'echo N=' + count_x(m, 'Row one text'), 'N=0')
+m = click_says('40 106', 'a click that ends the selection')
+check('... reads the line', 'echo N=' + count_x(m, 'Row four end'), 'N=1')
+vm.shot(SHOTS + '/12a-reader-click.png')
+# 1.12.0: the Settings app's warning that the keyboard couldn't be reserved
+# for the password dialog is an alert and announced: my-reader says it.
+# Another program holds the keyboard (/tmp/grab.py: XGrabKeyboard); giving
+# xcalc the camera back (a click on its check box: the pointer isn't
+# grabbed) opens the dialog, which can't get it; after 2 s the warning.
+vm.run(perms_put('xcalc camera=no microphone=yes home=full\\n'), 30)
+vm.run(as_user('my-settings --page permissions >/dev/null 2>&1 &'), 30)
+time.sleep(40)
+vm.run(as_user('(python3 /tmp/grab.py 60 >/tmp/grab.log 2>&1 &)'), 30)
+time.sleep(3)
+check('another program holds the keyboard', 'cat /tmp/grab.log', 'GRAB=0')
+m = mark()
+check('a click gives xcalc the camera back (its check box)', as_user('python3 /tmp/click.py settings - 7'), 'CLICKED')
+time.sleep(10)
+vm.shot(SHOTS + '/12b-password-dialog-warning.png')
+check('the password dialog\'s warning is said', said_since(m), 'The keyboard could not be reserved for this window')
+check('... once', 'echo N=$(' + said_since(m) + ' | grep -c "keyboard could not be reserved")', 'N=1')
+vm.run(kill_f('/tmp/grab.py') + '; sleep 3', 30)
+vm.keys('esc'); time.sleep(3)                    # (Cancel: the dialog has the keyboard now)
+vm.run('killall my-settings; true', 30)
+vm.run(perms_put(''), 30)
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
 # when the reader is switched on is started again too, through
