@@ -3,7 +3,9 @@
 # reads (panel/my-reader-caret.h: the character, word, line, paragraph,
 # the selection), which part of a selection got selected or unselected,
 # the names said for a character alone, and (1.12.0) whether a key or a
-# click moved the caret and what a click reads. Needs gcc and the X11 and GLib
+# click moved the caret and what a click reads, (1.13.0) which keys edit or
+# are commands, where text changes carry the caret and what a move of the
+# program's reads. Needs gcc and the X11 and GLib
 # headers: bash tests/t_reader_caret.sh
 # What AT-SPI programs (GTK, Chromium) report and what the reader then says
 # is checked on the live system (tests/t_live.py).
@@ -119,6 +121,109 @@ int main(void)
 	is("a click that gave the text the focus: nothing more", caret_click_unit(1, 7, 7), CARET_NONE);
 	is("a drag or double click: what got selected", caret_click_unit(0, 3, 7), CARET_ALL);
 	is("... also if it gave the text the focus", caret_click_unit(1, 3, 7), CARET_ALL);
+
+	/* (1.13.0) keys that edit (their move isn't read) and command keys
+	 * (their move is the program's, read) */
+	is("a typed letter edits", caret_key_edits(XK_e, 0), 1);
+	is("a capital letter (Shift) edits", caret_key_edits(XK_e, ShiftMask), 1);
+	is("AltGr+Q (@) edits", caret_key_edits(XK_q, Mod5Mask), 1);
+	is("Ctrl+Alt+Q (AltGr) edits", caret_key_edits(XK_q, ControlMask | Mod1Mask), 1);
+	is("an umlaut edits", caret_key_edits(XK_adiaeresis, 0), 1);
+	is("a dead key edits", caret_key_edits(XK_dead_circumflex, 0), 1);
+	is("a Unicode keysym edits", caret_key_edits(0x10020ac, 0), 1);
+	is("Space edits", caret_key_edits(XK_space, 0), 1);
+	is("Enter edits", caret_key_edits(XK_Return, 0), 1);
+	is("Shift+Enter edits", caret_key_edits(XK_Return, ShiftMask), 1);
+	is("keypad Enter edits", caret_key_edits(XK_KP_Enter, 0), 1);
+	is("Backspace edits", caret_key_edits(XK_BackSpace, 0), 1);
+	is("Ctrl+Backspace edits", caret_key_edits(XK_BackSpace, ControlMask), 1);
+	is("Delete edits", caret_key_edits(XK_Delete, 0), 1);
+	is("Tab edits (or moves the focus)", caret_key_edits(XK_Tab, 0), 1);
+	is("Escape: not read", caret_key_edits(XK_Escape, 0), 1);
+	is("keypad 4 with Num Lock (KP_Left) edits", caret_key_edits(XK_KP_Left, Mod2Mask), 1);
+	is("Ctrl+V edits", caret_key_edits(XK_v, ControlMask), 1);
+	is("Ctrl+Shift+V edits", caret_key_edits(XK_v, ControlMask | ShiftMask), 1);
+	is("Ctrl+X edits", caret_key_edits(XK_x, ControlMask), 1);
+	is("Ctrl+Z doesn't (undo)", caret_key_edits(XK_z, ControlMask), 0);
+	is("Ctrl+Z: a command key", caret_key_command(XK_z, ControlMask), 1);
+	is("Ctrl+Shift+Z: a command key (redo)", caret_key_command(XK_z, ControlMask | ShiftMask), 1);
+	is("Ctrl+Y: a command key", caret_key_command(XK_y, ControlMask), 1);
+	is("F3: a command key (Find next)", caret_key_command(XK_F3, 0), 1);
+	is("Ctrl+G: a command key", caret_key_command(XK_g, ControlMask), 1);
+	is("Alt+N: a command key", caret_key_command(XK_n, Mod1Mask), 1);
+	is("a letter: no command key", caret_key_command(XK_e, 0), 0);
+	is("Enter: no command key", caret_key_command(XK_Return, 0), 0);
+	is("Left: no command key (it is read itself)", caret_key_command(XK_Left, 0), 0);
+	is("Ctrl+A: no command key", caret_key_command(XK_a, ControlMask), 0);
+	is("Shift+Down: no command key", caret_key_command(XK_Down, ShiftMask), 0);
+	is("no key: no command key", caret_key_command(NoSymbol, 0), 0);
+
+	/* (1.13.0) where text changes carry the caret: LO..HI */
+	{
+		int lo = 10, hi = 10;
+
+		caret_text_moved(&lo, &hi, 20, 5, 1);
+		is("insert after the caret: it stays (lo)", lo, 10);
+		is("... (hi)", hi, 10);
+		caret_text_moved(&lo, &hi, 2, 3, 1);
+		is("insert before the caret pushes it on (lo)", lo, 13);
+		is("... (hi)", hi, 13);
+		caret_text_moved(&lo, &hi, 13, 4, 1);
+		is("insert right at the caret: before it (lo)", lo, 13);
+		is("... or after it (hi)", hi, 17);
+		caret_text_moved(&lo, &hi, 0, 2, 0);
+		is("delete before the caret pulls it back (lo)", lo, 11);
+		is("... (hi)", hi, 15);
+		caret_text_moved(&lo, &hi, 12, 10, 0);
+		is("delete around it brings it to the start (lo)", lo, 11);
+		is("... (hi)", hi, 12);
+		lo = hi = 30;
+		caret_text_moved(&lo, &hi, 0, 30, 0);
+		caret_text_moved(&lo, &hi, 0, 42, 1);
+		is("the whole text put in anew: anywhere in it (lo)", lo, 0);
+		is("... (hi)", hi, 42);
+		lo = hi = -1;
+		caret_text_moved(&lo, &hi, 0, 5, 1);
+		is("a caret not known stays so", lo, -1);
+	}
+
+	/* (1.13.0) what a move of the program's reads (focus 5 s before) */
+#define FAR (5000 * (gint64)MS)
+	is("the program moves the caret to another line: the line",
+	   caret_program_unit(0, FAR, 4, 30, 4, 4, 30, 30, 4, 4), CARET_LINE);
+	is("... it selects a word: what is selected",
+	   caret_program_unit(0, FAR, 4, 33, 4, 4, 30, 33, 4, 4), CARET_ALL);
+	is("... the same with the ends the other way round",
+	   caret_program_unit(0, FAR, 4, 30, 4, 4, 33, 30, 4, 4), CARET_ALL);
+	is("Find next: another match selected", caret_program_unit(1, FAR, 33, 53, 30, 33, 50, 53, 33, 33), CARET_ALL);
+	is("the focus moved 300 ms before: nothing (it is said)",
+	   caret_program_unit(0, 300 * MS, 4, 30, 4, 4, 30, 30, 4, 4), CARET_NONE);
+	is("... nor a selection", caret_program_unit(0, 300 * MS, 4, 33, 4, 4, 30, 33, 4, 4), CARET_NONE);
+	is("... with a command key neither", caret_program_unit(1, 300 * MS, 4, 30, 4, 4, 30, 30, 4, 4), CARET_NONE);
+	is("nothing changed: nothing", caret_program_unit(0, FAR, 7, 7, 7, 7, 7, 7, 7, 7), CARET_NONE);
+	is("the same selection: nothing", caret_program_unit(0, FAR, 9, 9, 3, 9, 3, 9, 9, 9), CARET_NONE);
+	is("only the selection gone: nothing", caret_program_unit(0, FAR, 9, 9, 3, 9, 9, 9, 9, 9), CARET_NONE);
+	is("the caret not known before: nothing", caret_program_unit(0, FAR, -1, 9, 0, 0, 9, 9, -1, -1), CARET_NONE);
+	is("a log appended to at the caret: nothing",
+	   caret_program_unit(0, FAR, 100, 120, 100, 100, 120, 120, 100, 120), CARET_NONE);
+	is("... the caret left before the text: nothing",
+	   caret_program_unit(0, FAR, 100, 100, 100, 100, 100, 100, 100, 120), CARET_NONE);
+	is("text inserted before the caret pushed it on: nothing",
+	   caret_program_unit(0, FAR, 50, 55, 50, 50, 55, 55, 55, 55), CARET_NONE);
+	is("text deleted before the caret pulled it back: nothing",
+	   caret_program_unit(0, FAR, 50, 45, 50, 50, 45, 45, 45, 45), CARET_NONE);
+	is("a typed letter whose key was long ago (inserted at the caret): nothing",
+	   caret_program_unit(0, FAR, 50, 51, 50, 50, 51, 51, 50, 51), CARET_NONE);
+	is("text inserted, but the caret jumped elsewhere: the line",
+	   caret_program_unit(0, FAR, 50, 3, 50, 50, 3, 3, 50, 60), CARET_LINE);
+	is("what got selected was just inserted (completion): nothing",
+	   caret_program_unit(0, FAR, 3, 12, 3, 3, 3, 12, 3, 12), CARET_NONE);
+	is("a selection elsewhere than what was inserted: what is selected",
+	   caret_program_unit(0, FAR, 3, 40, 3, 3, 30, 40, 3, 12), CARET_ALL);
+	is("Ctrl+Z took the typed text away (the caret went back with it): the line",
+	   caret_program_unit(1, FAR, 50, 45, 50, 50, 45, 45, 45, 45), CARET_LINE);
+	is("Ctrl+Z put deleted text back, selected: what is selected",
+	   caret_program_unit(1, FAR, 50, 58, 50, 50, 50, 58, 50, 58), CARET_ALL);
 	return fails != 0;
 }
 EOF

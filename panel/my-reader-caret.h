@@ -18,10 +18,21 @@
  *   a click that also gave the    nothing more: the focus is said, with
  *     text the focus                the text (a selection still is)
  *
- * Any other key (typing, Backspace, Delete, Tab, Enter) moves it without a
- * word here: typed letters are said as they come, deleted ones too. A move
- * neither a key nor a click came just before (the program itself) isn't
- * read; of a key and a click, the later one counts (caret_cause).
+ * Any other key that types or edits (letters, Backspace, Delete, Tab,
+ * Enter, Escape, Ctrl+V / X) moves it without a word here: typed letters
+ * are said as they come, deleted ones too (caret_key_edits). Of a key and a
+ * click, the later one counts (caret_cause).
+ *
+ * (1.13.0) A move the program makes itself (no key nor click just before:
+ * a page's script, a program putting the caret elsewhere), or that came
+ * with a command key (Ctrl+Z, Ctrl+Y, F3 / Ctrl+G Find next, any key that
+ * neither moves the caret itself nor edits), reads the line at the caret,
+ * or what is selected ("... selected"), once the moves have stopped
+ * (caret_program_unit). Not when the focus moved just before (it is said),
+ * and without a command key not when the caret only went along with text
+ * the program inserted or deleted (a log appended to at the caret): the
+ * caret is read when it jumps, not when the text carries it
+ * (caret_text_moved).
  */
 #ifndef MY_READER_CARET_H
 #define MY_READER_CARET_H
@@ -107,6 +118,110 @@ static inline enum caret_unit caret_click_unit(int focus_moved, int ns, int ne)
 	if (ns != ne)
 		return CARET_ALL;
 	return focus_moved ? CARET_NONE : CARET_LINE;
+}
+
+/* (1.13.0) Does the key SYM (without Shift; MODS as X has them) type or edit
+ * at the caret? A caret it moves isn't read: letters (also with AltGr, or
+ * Ctrl+Alt standing for it), the keypad with Num Lock, Space, Backspace,
+ * Delete (also with Ctrl), Enter, Tab, Escape, Insert, Ctrl+V and Ctrl+X.
+ * Call it only for a key caret_unit gives CARET_NONE. */
+static inline int caret_key_edits(KeySym sym, unsigned int mods)
+{
+	int ctrl = (mods & ControlMask) != 0, alt = (mods & Mod1Mask) != 0;
+
+	switch (sym) {
+	case XK_BackSpace: case XK_Delete: case XK_KP_Delete: case XK_Return: case XK_KP_Enter:
+	case XK_Linefeed: case XK_Tab: case XK_ISO_Left_Tab: case XK_KP_Tab: case XK_Escape:
+	case XK_Insert: case XK_KP_Insert:
+		return 1;
+	default:
+		break;
+	}
+	if (sym >= XK_KP_Space && sym <= XK_KP_9)
+		return 1;                 /* (the keypad: digits with Num Lock, its 5 without) */
+	if (sym < 0x2000 || (sym & 0xff000000) == 0x01000000 || (sym >= XK_dead_grave && sym <= 0xfe8f)) {
+		/* a character: typed, unless with Ctrl or Alt (a command) */
+		if (!ctrl && !alt)
+			return 1;
+		if (ctrl && alt)
+			return 1;         /* (AltGr as Ctrl+Alt) */
+		return ctrl && (sym == XK_v || sym == XK_V || sym == XK_x || sym == XK_X);
+	}
+	return 0;
+}
+
+/* (1.13.0) A command key: one that neither moves the caret by itself
+ * (caret_unit) nor edits (Ctrl+Z, Ctrl+Y, F3, Ctrl+G, Alt+...): a move it
+ * brings is the program's (undo, Find next), read as such */
+static inline int caret_key_command(KeySym sym, unsigned int mods)
+{
+	return sym != NoSymbol && caret_unit(sym, mods) == CARET_NONE && !caret_key_edits(sym, mods);
+}
+
+/* (1.13.0) Moves closer together than this are one burst when the program
+ * makes them (a key's: CARET_QUIET_MS in my-reader.c); a move this soon
+ * after the focus moved isn't the program's to read (the focus is said) */
+#define CARET_PROGRAM_QUIET_MS 400
+#define CARET_FOCUS_US (1000 * (gint64)1000)
+
+/* (1.13.0) Where text inserted (INSERTED) or deleted at POS, LEN characters,
+ * carries a caret that was somewhere in *LO..*HI (both -1: not known). Text
+ * before the caret pushes it on or pulls it back; text inserted right at it
+ * may leave it before or put it after the text (GTK and Chromium do
+ * either), so the range grows; text deleted around it brings it to POS. */
+static inline void caret_text_moved(int *lo, int *hi, int pos, int len, int inserted)
+{
+	if (*lo < 0 || *hi < 0 || pos < 0 || len <= 0)
+		return;
+	if (inserted) {
+		if (*lo > pos)
+			*lo += len;
+		if (*hi >= pos)
+			*hi += len;
+	} else {
+		if (*lo >= pos + len)
+			*lo -= len;
+		else if (*lo > pos)
+			*lo = pos;
+		if (*hi >= pos + len)
+			*hi -= len;
+		else if (*hi > pos)
+			*hi = pos;
+	}
+}
+
+/* (1.13.0) What a move of the program's reads once the moves have stopped
+ * (or one a command key brought, COMMAND): the caret went from FROM to AT
+ * (-1: not known), the selection from OS..OE to NS..NE; the text changes
+ * of the moves would have carried the caret to LO..HI (FROM..FROM if there
+ * were none); the focus moved FOCUS_AGO microseconds before the moves
+ * began. Returns
+ *   CARET_NONE  nothing: the focus moved just before (it is said with its
+ *               text), nothing changed, only a selection went away, or
+ *               (no command key) the caret only went along with the text
+ *               (a log appended to at the caret, a text put in anew), or
+ *               what got selected is just what was inserted (completion)
+ *   CARET_ALL   what is selected now, all of it ("... selected")
+ *   CARET_LINE  the line at the caret */
+static inline enum caret_unit caret_program_unit(int command, gint64 focus_ago, int from, int at,
+                                                 int os, int oe, int ns, int ne, int lo, int hi)
+{
+	if (focus_ago < CARET_FOCUS_US || from < 0 || at < 0)
+		return CARET_NONE;
+	if (os > oe) { int x = os; os = oe; oe = x; }
+	if (ns > ne) { int x = ns; ns = ne; ne = x; }
+	if (ns != ne) {
+		if (ns == os && ne == oe && at == from)
+			return CARET_NONE;
+		if (!command && lo < hi && lo <= ns && ne <= hi)
+			return CARET_NONE;
+		return CARET_ALL;
+	}
+	if (at == from)
+		return CARET_NONE;
+	if (!command && lo <= at && at <= hi)
+		return CARET_NONE;
+	return CARET_LINE;
 }
 
 /* The selection went from OS..OE to NS..NE (character offsets, end not
