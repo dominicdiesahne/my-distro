@@ -1426,7 +1426,68 @@ print("GRAB=%d" % x11.XGrabKeyboard(dpy, x11.XDefaultRootWindow(dpy), 0, 1, 1, 0
 x11.XSync(dpy, 0)
 time.sleep(float(sys.argv[1]))
 '''
-for fname, src in (('click.py', CLICK_TOOL), ('grab.py', GRAB_TOOL)):
+# 1.13.0: cdp.py STEP runs the JavaScript STEP in Chromium's page (the
+# click page) through its DevTools (port 9222, a WebSocket by hand: the
+# image has no websocket module): the program moving the caret itself,
+# without a key or a click; prints DONE and the value
+CDP_TOOL = '''#!/usr/bin/python3
+import base64, json, os, socket, sys, urllib.request
+T = "var t = document.querySelector('textarea'); "
+STEPS = {
+    "line3": T + "var i = t.value.indexOf('Row three'); t.setSelectionRange(i, i); i",
+    "two": T + "var i = t.value.indexOf('two'); t.setSelectionRange(i, i + 3); i",
+    "end": T + "t.setSelectionRange(t.value.length, t.value.length); t.value.length",
+    "log": T + "var n = 0; var iv = setInterval(function () { n++; t.setRangeText(String.fromCharCode(10) + "
+           "'Log line ' + n, t.value.length, t.value.length, 'end'); if (n >= 8) clearInterval(iv); }, 300); 8",
+    "focus": "var f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 3); 3",
+}
+pages = [p for p in json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=10))
+         if p.get("type") == "page"]
+url = pages[0]["webSocketDebuggerUrl"]
+host, path = url.split("//", 1)[1].split("/", 1)
+s = socket.create_connection((host.split(":")[0], int(host.split(":")[1])), 10)
+s.sendall(("GET /%s HTTP/1.1\\r\\nHost: %s\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n"
+           "Sec-WebSocket-Key: %s\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n"
+           % (path, host, base64.b64encode(os.urandom(16)).decode())).encode())
+buf = b""
+while b"\\r\\n\\r\\n" not in buf:
+    d = s.recv(4096)
+    if not d:
+        print("NO-HANDSHAKE"); sys.exit(1)
+    buf += d
+if b" 101 " not in buf.split(b"\\r\\n", 1)[0]:
+    print("REFUSED", buf.split(b"\\r\\n", 1)[0]); sys.exit(1)
+rest = buf.split(b"\\r\\n\\r\\n", 1)[1]
+msg = json.dumps({"id": 1, "method": "Runtime.evaluate",
+                  "params": {"expression": STEPS[sys.argv[1]], "returnByValue": True}}).encode()
+mask = os.urandom(4)
+n = len(msg)
+head = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big"))
+s.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(msg)))
+def recv(k):
+    global rest
+    while len(rest) < k:
+        d = s.recv(65536)
+        if not d:
+            print("CLOSED"); sys.exit(1)
+        rest += d
+    r, rest = rest[:k], rest[k:]
+    return r
+while True:
+    b0, b1 = recv(2)
+    k = b1 & 0x7f
+    if k == 126:
+        k = int.from_bytes(recv(2), "big")
+    elif k == 127:
+        k = int.from_bytes(recv(8), "big")
+    data = recv(k)
+    if b0 & 0x0f == 1:
+        r = json.loads(data.decode())
+        if r.get("id") == 1:
+            print("DONE", json.dumps(r.get("result", {}).get("result", {}).get("value")))
+            break
+'''
+for fname, src in (('click.py', CLICK_TOOL), ('grab.py', GRAB_TOOL), ('cdp.py', CDP_TOOL)):
     b64 = base64.b64encode(src.encode()).decode()
     vm.run('rm -f /tmp/tool.b64', 30)
     for i in range(0, len(b64), 600):
@@ -1468,6 +1529,37 @@ check('... not the line (it waited for the button)', 'echo N=' + count_x(m, 'Row
 m = click_says('40 106', 'a click that ends the selection')
 check('... reads the line', 'echo N=' + count_x(m, 'Row four end'), 'N=1')
 vm.shot(SHOTS + '/12a-reader-click.png')
+# 1.13.0: a caret the program moves itself (here the page's script, through
+# DevTools: no key, no click) reads the line it went to, or what got
+# selected, once; text the program appends at the caret (a log) isn't read;
+# a typed letter is still said once, without the line; nothing in browse
+# mode, nor when the program moves the focus too (the focus is said)
+def cdp_says(step, name, wait=5):
+    """cdp.py STEP; returns the mark before"""
+    m = mark()
+    check(name + ' (the script)', 'python3 /tmp/cdp.py ' + step, 'DONE')
+    time.sleep(wait)
+    return m
+m = cdp_says('line3', 'the page puts the caret on the third line')
+check('... reads that line', 'echo N=' + count_x(m, 'Row three here'), 'N=1')
+check('... once, nothing else', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=1')
+m = cdp_says('two', 'the page selects a word')
+check('... says what is selected', 'echo N=' + count_x(m, 'two selected'), 'N=1')
+m = cdp_says('end', 'the page puts the caret at the end')
+check('... reads the last line', 'echo N=' + count_x(m, 'Row four end'), 'N=1')
+m = cdp_says('log', 'the page appends 8 lines at the caret, 300 ms apart', wait=8)
+check('... none of them is read', 'echo N=$(' + said_since(m) + ' | grep -c "Log line")', 'N=0')
+m = mark(); vm.type('e'); time.sleep(5)
+check('a typed letter is still said once', said_x(m, 'e'), 'N=1')
+check('... not the line it moved the caret on', 'echo N=$(' + said_since(m) + ' | grep -c "Log line")', 'N=0')
+nav('ctrl-shift-spc', 'the key: "Browse mode"', 'Browse mode')
+m = cdp_says('line3', 'in browse mode the page moves the caret')
+check('... nothing is read', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=0')
+nav('ctrl-shift-spc', 'the key: "Focus mode" again', 'Focus mode')
+m = cdp_says('focus', 'the page moves the focus to the text field and selects in it')
+check('... the field is said', said_since(m), 'Jotfield')
+check('... not what got selected (it came with the focus)',
+      'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=0')
 # 1.12.0: the Settings app's warning that the keyboard couldn't be reserved
 # for the password dialog is an alert and announced: my-reader says it.
 # Another program holds the keyboard (/tmp/grab.py: XGrabKeyboard); giving

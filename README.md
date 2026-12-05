@@ -895,6 +895,7 @@ key that moved it, like NVDA:
 | Delete | the character now at the caret |
 | (1.12.0) a click | the line it put the caret on |
 | a drag, a double click, Shift+click | what got selected, once the button is let go |
+| (1.13.0) the program itself: a page's script, Find next (F3, Ctrl+G), Ctrl+Z / Ctrl+Y, any key that neither moves the caret nor edits | the line it put the caret on, or what it selected ("abc selected", all of it) |
 
 A click that also gives the text the focus says only the focus (the field
 and its text, as before), not the line once more; what it selected, if
@@ -902,8 +903,21 @@ anything, is said too. The reader sees the keys and the mouse buttons
 through XInput 2's raw events (the program gets them as always); of a key
 and a click, the later one counts. Moves that come close together (a key
 held down) are read once, when they stop. A caret moved by typing (each
-letter is said as before, once), Enter or the program itself is not read
-(1.11.0 didn't read a click either). Nothing is
+letter is said as before, once), Backspace, Delete, Enter, Tab, Escape,
+Ctrl+V or Ctrl+X is not read (1.11.0 didn't read a click either; 1.12.0
+not a move of the program's). (1.13.0) A move with no key or click just
+before (0.7 s), or with a command key, is the program's: read once its
+moves have been still for 0.4 s, so a program that changes its text again
+and again is read once, when it stops. It is not read when the focus moved
+less than a second before (the focus is said, with its text), when only a
+selection went away, and, without a command key, when the caret only went
+along with text the program inserted or deleted: text inserted before the
+caret or right at it (a log appended to at the end where the caret is, a
+text put in anew), or deleted before it, carries the caret; only a caret
+that lands elsewhere has jumped and is read. What gets selected just as it
+is inserted (a completion) is not read either. A Find bar that keeps the
+focus in its own field doesn't have the text's caret read (it isn't the
+focus); Find next by a key in the text is. Nothing is
 read in password fields, in browse mode on a page (the reading line is the
 reader's own there, the keys above are Chromium's and move only its caret),
 for Up / Down in spin buttons and combo boxes (their value or entry is
@@ -1578,7 +1592,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sound.c`, `desktop/overlay/usr/lib/my-distro/sound` | The Sound window and what it asks PipeWire |
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
-| `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; tested on the host) |
+| `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; 1.13.0: or the program itself; tested on the host) |
 | `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
@@ -1697,7 +1711,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
-bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads; no VM, seconds
+bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads; no VM, seconds
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
@@ -1761,7 +1775,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   text at the caret as it moves by the keys (a character, a word, a
   line, the selection) and (1.12.0) by a click (the line) or a drag (the
   selection; with a left-handed button mapping it goes by the device's
-  own first button), not when the program itself moves it, not in browse
+  own first button), (1.13.0) when the program itself moves it (the line
+  or the selection, once its moves stop; not when the caret only goes along
+  with text the program inserts, nor with a focus change), not in browse
   mode, and not in terminals (xterm isn't on the accessibility bus). A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its

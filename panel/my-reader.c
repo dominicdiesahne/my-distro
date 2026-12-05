@@ -40,7 +40,8 @@
  *     see "Reading text as the caret moves"; and focus mode comes also when
  *     a Chromium window comes to the front with a text field focused
  *     ("The focus in a window that comes to the front"). 1.12.0: also the
- *     line a click put the caret on, what a drag selected
+ *     line a click put the caret on, what a drag selected; 1.13.0: the
+ *     line (or selection) the program itself moved the caret to
  *   - (1.12.0) announcements (AT-SPI's object:announcement): alerts a
  *     program shows that aren't a window of their own, e.g. the Settings
  *     app's warning that the keyboard couldn't be reserved
@@ -2316,10 +2317,22 @@ static void on_changed(AtspiEvent *e, void *d)
  *
  * The key: XInput 2's raw key and button events (the program gets them as
  * always); of a key and a click the later one counts (caret_cause). A caret
- * moved by typing, Backspace, Delete, Enter or the program itself isn't
- * read: typed letters are said as they come (on_insert), Backspace says
- * what it deleted and Delete the character now at the caret (on_delete).
- * Moves close together (a key held down) are read once, when they stop.
+ * moved by typing, Backspace, Delete, Enter isn't read: typed letters are
+ * said as they come (on_insert), Backspace says what it deleted and Delete
+ * the character now at the caret (on_delete). Moves close together (a key
+ * held down) are read once, when they stop.
+ *
+ * (1.13.0) A move the program makes itself (no key nor click just before),
+ * or one a command key brought (Ctrl+Z, F3: caret_key_command), reads the
+ * line at the caret or what is selected, once the moves have stopped
+ * (CARET_PROGRAM_QUIET_MS apart: a program updating its text again and
+ * again is read once, when it stops). Not when the focus moved just before
+ * (the focus is said), and without a command key not when the caret only
+ * went along with the text: the burst's inserts and deletes (detail1: where,
+ * detail2: how much) say where they carried the caret (burst_lo..burst_hi,
+ * caret_text_moved); a caret found there didn't jump (a log appended to at
+ * the caret, a typed letter whose key was too long ago), one elsewhere did
+ * (caret_program_unit).
  * Not in password fields, not in browse mode on a page (the reader has its
  * own reading line there), not in Up / Down of spin buttons and combo
  * boxes (their value or entry is said; nor the line a click put the caret
@@ -2343,6 +2356,9 @@ static AtspiAccessible *caret_obj;   /* the text whose caret is followed, */
 static int caret_at = -1;            /* its caret as last seen (-1: not known), */
 static int sel_start, sel_end;       /* its selection then (start == end: none) */
 static int burst_from = -1;          /* the caret before the moves not read yet */
+static int burst_lo = -1, burst_hi = -1; /* (1.13.0) where their text changes carried it, */
+static gint64 burst_when;            /* when they began, */
+static int burst_free, burst_command; /* with no key nor click then / with a command key */
 static guint caret_timer;
 
 /* A raw key press: noted with the modifiers (still down now, the raw event
@@ -2427,7 +2443,7 @@ static void caret_follow(AtspiAccessible *a)
 	set_object(&caret_obj, t ? a : NULL);
 	caret_at = -1;
 	sel_start = sel_end = 0;
-	burst_from = -1;
+	burst_from = burst_lo = burst_hi = -1;
 	if (t) {
 		caret_at = atspi_text_get_caret_offset(t, NULL);
 		text_selection(t, caret_at, &sel_start, &sel_end);
@@ -2523,7 +2539,7 @@ static gboolean caret_say(gpointer d)
 {
 	AtspiAccessible *a = caret_obj;
 	AtspiText *t;
-	int from, at, os = sel_start, oe = sel_end, s, e, how;
+	int from, at, os = sel_start, oe = sel_end, s, e, how, lo, hi, program = 0, command = 0;
 	enum caret_unit unit;
 	enum caret_cause cause = caret_cause(g_get_monotonic_time(), key_sym != NoSymbol, key_when, key_held,
 	                                     button_known, button_when, button_held);
@@ -2536,13 +2552,25 @@ static gboolean caret_say(gpointer d)
 	}
 	caret_wait = 0;
 	from = burst_from;
-	burst_from = -1;
+	lo = burst_lo;
+	hi = burst_hi;
+	burst_from = burst_lo = burst_hi = -1;
+	/* (1.13.0) the program's move: a command key's, or one with no key
+	 * nor click (nor one when the moves began: a key's moves that went on
+	 * longer stay the key's) */
+	if (cause == CAUSE_KEY && caret_key_command(key_sym, key_mods))
+		program = command = 1;
+	else if (cause == CAUSE_NONE && burst_free)
+		program = 1, command = burst_command;
 	if (!a || !(t = atspi_accessible_get_text_iface(a)))
 		return G_SOURCE_REMOVE;
 	at = atspi_text_get_caret_offset(t, NULL);
 	caret_at = at;
 	text_selection(t, at, &sel_start, &sel_end);
-	if (cause == CAUSE_KEY)
+	if (program)
+		unit = caret_program_unit(command, burst_when - follow_when, from, at, os, oe, sel_start, sel_end,
+		                          lo, hi);
+	else if (cause == CAUSE_KEY)
 		unit = caret_unit(key_sym, key_mods);
 	else if (cause == CAUSE_CLICK)
 		/* (did this click give the text the focus? the focus event may
@@ -2559,7 +2587,9 @@ static gboolean caret_say(gpointer d)
 		g_object_unref(t);
 		return G_SOURCE_REMOVE;
 	}
-	if ((cause == CAUSE_KEY && (key_mods & ShiftMask)) || unit == CARET_ALL) {
+	if ((cause == CAUSE_KEY && !program && (key_mods & ShiftMask)) || unit == CARET_ALL) {
+		if (program)
+			os = oe = at;     /* (1.13.0: all that is selected now) */
 		how = caret_selection_change(os, oe, sel_start, sel_end, &s, &e);
 		if (how) {
 			char *part = text_part(t, s, e);
@@ -2602,6 +2632,10 @@ static gboolean caret_say(gpointer d)
  * stop (only the focus' text is followed) */
 static void caret_event(AtspiAccessible *a)
 {
+	gint64 now = g_get_monotonic_time();
+	enum caret_cause cause;
+	int program;
+
 	if (!a || !focused)
 		return;
 	if (a != caret_obj) {
@@ -2610,13 +2644,30 @@ static void caret_event(AtspiAccessible *a)
 		set_object(&caret_obj, a);  /* (a paragraph of an editable page) */
 		caret_at = -1;
 		sel_start = sel_end = 0;
-		burst_from = -1;
+		burst_from = burst_lo = burst_hi = -1;
 	}
-	if (burst_from < 0)
-		burst_from = caret_at;
+	cause = caret_cause(now, key_sym != NoSymbol, key_when, key_held, button_known, button_when, button_held);
+	program = cause == CAUSE_NONE || (cause == CAUSE_KEY && caret_key_command(key_sym, key_mods));
+	if (burst_from < 0) {
+		burst_from = burst_lo = burst_hi = caret_at;
+		burst_when = now;
+		burst_free = program;
+		burst_command = cause == CAUSE_KEY;
+	}
 	if (caret_timer)
 		g_source_remove(caret_timer);
-	caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
+	caret_timer = g_timeout_add(program ? CARET_PROGRAM_QUIET_MS : CARET_QUIET_MS, caret_say, NULL);
+}
+
+/* (1.13.0) Text inserted (INSERTED) or deleted in A: where it carries the
+ * caret, for a move of the program's (caret_say); in the focus' text it
+ * begins or lengthens a burst of moves like a caret event (text inserted
+ * after the caret doesn't move it: nothing to read then) */
+static void caret_text_event(AtspiEvent *e, int inserted)
+{
+	caret_event(e->source);
+	if (e->source && e->source == caret_obj)
+		caret_text_moved(&burst_lo, &burst_hi, e->detail1, e->detail2, inserted);
 }
 
 /* (1.12.0) The button was let go: a drag's moves are read now */
@@ -2657,6 +2708,7 @@ static void on_delete(AtspiEvent *e, void *d)
 
 	(void)d;
 	lines_stale = 1;                  /* (a page's text may have changed) */
+	caret_text_event(e, 0);           /* (1.13.0) */
 	if (!a || !key_recent() || (key_sym != XK_BackSpace && key_sym != XK_Delete &&
 	                            key_sym != XK_KP_Delete) || !in_focus(a))
 		return;
@@ -2950,6 +3002,7 @@ static void on_insert(AtspiEvent *e, void *d)
 
 	(void)d;
 	lines_stale = 1;                  /* (a page's text may have changed) */
+	caret_text_event(e, 1);           /* (1.13.0: where it carries the caret) */
 	if (!e->source || !has_state(e->source, ATSPI_STATE_FOCUSED))
 		return;
 	r = atspi_accessible_get_role(e->source, NULL);
