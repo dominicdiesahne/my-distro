@@ -775,6 +775,27 @@ in the session's language:
   | Ctrl+Shift+Home | the whole screen |
   | Ctrl+Shift+Page Up | the last output again |
 
+  (1.13.0) On a command line (the shell's line editing, on the normal
+  screen) `my-term` reads the caret like the reader does in text fields
+  (see "Reading text at the caret" below): once the
+  shell's echo is quiet, it reads its copy of the screen, so what is said
+  is what is really there, and the echo itself (the shell's redraw) isn't
+  read:
+
+  | Keys | Says |
+  |---|---|
+  | Left / Right, Ctrl+B / F | the character now at the cursor ("space") |
+  | Home / End, Ctrl+A / E | the character at the cursor ("blank" past the end) |
+  | Ctrl+Left / Right, Alt+Left / Right, Alt+B / F | the word moved over |
+  | Backspace | the character it deleted |
+  | Delete | the character now at the cursor |
+  | Up / Down, Ctrl+P / N | the command line from the history, once, without the prompt ("blank": an empty one) |
+
+  If the cursor didn't move and nothing changed (a password prompt doesn't
+  echo; Left at the start of the line) nothing is said. A key held down is
+  read once, when it stops. Typed letters are said as before, once, as
+  the echo.
+
 Windows that run as root (Users and system, Disks, the Software app's
 installer) are read too (1.3.0): while the reader runs, `my-admin` lets
 them talk to the accessibility bus (at-spi2 lets root in), which it
@@ -894,7 +915,8 @@ read in password fields, in browse mode on a page (the reading line is the
 reader's own there, the keys above are Chromium's and move only its caret),
 for Up / Down in spin buttons and combo boxes (their value or entry is
 said), and in terminals: xterm isn't on the accessibility bus, `my-term`
-says what a key changed (see above).
+says what a key changed and (1.13.0) reads the caret on a shell's command
+line the same way from its copy of the screen (see above).
 
 (1.9.0) Ctrl+Shift+F7 opens a list of the page's headings, each with its
 level; Left and Right switch to the list of its links and back. The reader
@@ -1549,7 +1571,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
 | `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; tested on the host) |
-| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader) |
+| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
@@ -1667,6 +1689,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads; no VM, seconds
+bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; no VM, about a minute
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1730,7 +1753,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   line, the selection) and (1.12.0) by a click (the line) or a drag (the
   selection; with a left-handed button mapping it goes by the device's
   own first button), not when the program itself moves it, not in browse
-  mode, and not in terminals (xterm isn't on the accessibility bus). A
+  mode. In terminals (xterm isn't on the accessibility bus) (1.13.0)
+  `my-term` reads the caret on a command line from its copy of the screen
+  by the keys bash and BusyBox ash use; a program with other line-editing
+  keys, a click, or a command line it can't tell from the prompt (after
+  the screen was cleared: then the whole line, prompt and all) are read
+  less well. A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is

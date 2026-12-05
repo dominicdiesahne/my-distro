@@ -1,5 +1,6 @@
 /*
- * my-term (1.4.0, review keys and full-screen programs 1.5.0): lets the
+ * my-term (1.4.0, review keys and full-screen programs 1.5.0, the caret on
+ * a command line 1.13.0): lets the
  * screen reader read terminals. xterm knows nothing about the accessibility
  * bus, so my-reader can't ask it for its text; instead the xterm wrapper
  * (/usr/bin/xterm) runs the program in it through my-term while the screen
@@ -24,6 +25,22 @@
  *     changed: the line the cursor went to, the letters typed or deleted on
  *     the cursor's line, or else the line that got highlighted (a selected
  *     row in htop or a menu: reverse video or a background colour).
+ *   - (1.13.0) caret keys on the normal screen (a shell's command line, as
+ *     the reader does in text fields): once the program's echo is quiet,
+ *     my-term reads its copy of the screen and says
+ *        Left / Right, Ctrl+B / F       the character now at the cursor
+ *        Home / End, Ctrl+A / E         the same ("blank" past the end)
+ *        Ctrl+Left / Right, Alt+Left /  the word moved over
+ *          Right, Alt+B / F
+ *        Backspace                      the character it deleted
+ *        Delete                         the character now at the cursor
+ *        Up / Down, Ctrl+P / N          the new command line (history),
+ *                                         without the prompt
+ *     and not the echo itself (the shell's redraw). If the cursor didn't
+ *     move and nothing changed (no echo: a password prompt, the start of
+ *     the line) nothing is said. A key held down is read once, when it
+ *     stops. A character alone goes as "WINDOWID:c<tab>CHAR" ("space" for a
+ *     space; my-reader says it in its language).
  *   - review keys, kept from the program (my-term keeps a copy of the
  *     screen for them):
  *        Ctrl+Shift+Up / Down    the line above / below (the review line)
@@ -69,6 +86,15 @@ static char csi[64];                      /* the parameters of the escape sequen
 static size_t csi_len;
 static uint32_t utf8;                     /* a character being decoded */
 static int utf8_more;
+static int mute;                          /* (1.13.0) a caret key's echo isn't said */
+static int out_newline;                   /* the output had a new line */
+static int in_y = -1, in_x;               /* (1.13.0) where the command line starts */
+
+/* the output's text is said: not of full-screen programs, nor a caret key's echo */
+static int speaking(void)
+{
+	return !alt && !mute;
+}
 
 static void clear_cells(int r, int c0, int c1)
 {
@@ -81,6 +107,8 @@ static void scroll_up(int t, int b, int n)
 	for (; n > 0; n--) {
 		memmove(scr[t], scr[t + 1], sizeof scr[0] * (b - t));
 		clear_cells(b, 0, cols);
+		if (!alt && in_y >= t && in_y <= b)
+			in_y = in_y == t ? -1 : in_y - 1;   /* the command line moves along */
 	}
 }
 
@@ -89,6 +117,8 @@ static void scroll_down(int t, int b, int n)
 	for (; n > 0; n--) {
 		memmove(scr[t + 1], scr[t], sizeof scr[0] * (b - t));
 		clear_cells(t, 0, cols);
+		if (!alt && in_y >= t && in_y <= b)
+			in_y = in_y == b ? -1 : in_y + 1;
 	}
 }
 
@@ -232,6 +262,8 @@ static void do_csi(char final)
 		} else {
 			for (int r = 0; r < rows; r++)
 				clear_cells(r, 0, cols);
+			if (!alt)
+				in_y = -1;               /* (Ctrl+L: the prompt comes again) */
 		}
 		break;
 	case 'K':
@@ -298,7 +330,7 @@ static void collect(const char *buf, ssize_t n)
 					utf8 = utf8 << 6 | (c & 0x3f);
 					if (--utf8_more == 0)
 						put_cell(utf8);
-					if (!alt)
+					if (speaking())
 						put_say(c);
 					break;
 				}
@@ -312,27 +344,28 @@ static void collect(const char *buf, ssize_t n)
 			} else if (c == '\n' || c == 0x0b || c == 0x0c) {
 				newline();
 				wrap_next = 0;
-				if (!alt)
+				out_newline = 1;
+				if (speaking())
 					put_say(' ');
 			} else if (c == '\b') {
 				if (cx > 0)
 					cx--;
 				wrap_next = 0;
-				if (!alt && say_len > 0)
+				if (speaking() && say_len > 0)
 					say_len--;           /* the shell's backspace */
 			} else if (c == '\t') {
 				cx = (cx / 8 + 1) * 8;
 				clamp();
-				if (!alt)
+				if (speaking())
 					put_say(' ');
 			} else if (c >= 0xc0 && c < 0xf8) {
 				utf8_more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
 				utf8 = c & (0x3f >> utf8_more);
-				if (!alt)
+				if (speaking())
 					put_say(c);
 			} else if (c >= 0x20 && c != 0x7f && c < 0x80) {
 				put_cell(c);
-				if (!alt)
+				if (speaking())
 					put_say(c);
 			}
 			break;
@@ -363,6 +396,8 @@ static void collect(const char *buf, ssize_t n)
 				else if (cy > 0)
 					cy--;
 			} else if (c == 'c') {
+				if (!alt)
+					in_y = -1;
 				screen_clear();
 				cy = cx = 0;
 				top = 0;
@@ -397,14 +432,15 @@ static void collect(const char *buf, ssize_t n)
 
 /* --- Saying ---------------------------------------------------------------------------------- */
 
-/* sends TEXT (empty: "blank") to my-reader, if it runs (it made the fifo) */
-static void send_say(const char *text, size_t len)
+/* sends TEXT (empty: "blank") to my-reader, if it runs (it made the fifo);
+ * KIND after the window: "" text, ":c" (1.13.0) a character alone */
+static void send_line(const char *kind, const char *text, size_t len)
 {
 	int fd;
 
 	if (fifo[0] && (fd = open(fifo, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) >= 0) {
 		char line[MAXC * 4 * 8 + 64];
-		int n = snprintf(line, sizeof line, "%s\t%.*s\n", window, (int)len, text);
+		int n = snprintf(line, sizeof line, "%s%s\t%.*s\n", window, kind, (int)len, text);
 
 		if (n >= (int)sizeof line) {
 			n = sizeof line - 1;
@@ -415,6 +451,11 @@ static void send_say(const char *text, size_t len)
 		}
 		close(fd);
 	}
+}
+
+static void send_say(const char *text, size_t len)
+{
+	send_line("", text, len);
 }
 
 static void flush_say(void)
@@ -430,6 +471,32 @@ static void flush_say(void)
 	say_len = 0;
 }
 
+/* the character of a cell as UTF-8 into OUT (room for 4); its length */
+static size_t cell_utf8(uint32_t ch, char *out)
+{
+	size_t n = 0;
+
+	ch &= ~HL;
+	if (ch < 0x20)
+		ch = ' ';
+	if (ch < 0x80) {
+		out[n++] = ch;
+	} else if (ch < 0x800) {
+		out[n++] = 0xc0 | ch >> 6;
+		out[n++] = 0x80 | (ch & 0x3f);
+	} else if (ch < 0x10000) {
+		out[n++] = 0xe0 | ch >> 12;
+		out[n++] = 0x80 | (ch >> 6 & 0x3f);
+		out[n++] = 0x80 | (ch & 0x3f);
+	} else {
+		out[n++] = 0xf0 | ch >> 18;
+		out[n++] = 0x80 | (ch >> 12 & 0x3f);
+		out[n++] = 0x80 | (ch >> 6 & 0x3f);
+		out[n++] = 0x80 | (ch & 0x3f);
+	}
+	return n;
+}
+
 /* row R as UTF-8 without its trailing spaces (but up to column UPTO); from
  * column C0 to C1 */
 static size_t row_text_upto(int r, int c0, int c1, int upto, char *out, size_t size)
@@ -439,24 +506,8 @@ static size_t row_text_upto(int r, int c0, int c1, int upto, char *out, size_t s
 	for (int c = c0; c < c1 && c < cols && n + 5 < size; c++) {
 		uint32_t ch = scr[r][c] & ~HL;
 
-		if (ch < 0x20)
-			ch = ' ';
-		if (ch < 0x80) {
-			out[n++] = ch;
-		} else if (ch < 0x800) {
-			out[n++] = 0xc0 | ch >> 6;
-			out[n++] = 0x80 | (ch & 0x3f);
-		} else if (ch < 0x10000) {
-			out[n++] = 0xe0 | ch >> 12;
-			out[n++] = 0x80 | (ch >> 6 & 0x3f);
-			out[n++] = 0x80 | (ch & 0x3f);
-		} else {
-			out[n++] = 0xf0 | ch >> 18;
-			out[n++] = 0x80 | (ch >> 12 & 0x3f);
-			out[n++] = 0x80 | (ch >> 6 & 0x3f);
-			out[n++] = 0x80 | (ch & 0x3f);
-		}
-		if (ch != ' ' || c < upto)
+		n += cell_utf8(ch, out + n);
+		if (ch > ' ' || c < upto)
 			keep = n;
 	}
 	out[keep] = '\0';
@@ -556,6 +607,172 @@ static void after_key(void)
 	}
 	last_cy = cy;
 	memcpy(last_line, now, sizeof now);
+}
+
+/* --- (1.13.0) After a key on the normal screen: the caret ---------------------------------- */
+
+/* What the last key of a burst does on a command line (bash's and BusyBox
+ * ash's line editing) */
+enum { K_OTHER, K_ENTER, K_CHAR, K_WORD, K_BACK, K_DEL, K_HIST };
+
+static int key_kind;                      /* the burst's last key */
+static int key_alt;                       /* the burst began on the alternate screen */
+static int key_pos;                       /* the cursor then (row * cols + column) */
+static int out_since_key;                 /* the program wrote since the burst began */
+static uint32_t key_scr[MAXR][MAXC];      /* the screen then */
+static int prompt_pending = 1;            /* the command line starts at the next quiet cursor */
+
+static int kind_of_csi(char intro, const char *p, size_t len, char final)
+{
+	if (len == 0 || (len == 1 && p[0] == '1')) {
+		switch (final) {
+		case 'C': case 'D': case 'H': case 'F': return K_CHAR;
+		case 'A': case 'B': return intro == 'O' || len == 0 ? K_HIST : K_OTHER;
+		}
+	}
+	if (intro == '[' && len == 3 && (!memcmp(p, "1;5", 3) || !memcmp(p, "1;3", 3)) &&
+	    (final == 'C' || final == 'D'))
+		return K_WORD;                   /* Ctrl or Alt + Left / Right */
+	if (intro == '[' && final == '~' && len == 1)
+		return p[0] == '3' ? K_DEL : strchr("1478", p[0]) ? K_CHAR : K_OTHER;
+	return K_OTHER;
+}
+
+/* the kind of the last key in BUF (typed: N bytes) */
+static int kind_of_keys(const char *buf, ssize_t n)
+{
+	int kind = K_OTHER;
+
+	for (ssize_t i = 0; i < n;) {
+		unsigned char c = buf[i];
+
+		if (c == 0x1b && i + 1 < n && (buf[i + 1] == '[' || buf[i + 1] == 'O')) {
+			ssize_t j = i + 2;
+
+			while (j < n && buf[j] >= 0x20 && buf[j] <= 0x3f)
+				j++;
+			kind = j < n ? kind_of_csi(buf[i + 1], buf + i + 2, j - i - 2, buf[j]) : K_OTHER;
+			i = j + 1;
+			continue;
+		}
+		if (c == 0x1b && i + 1 < n) {    /* Alt+key (xterm: metaSendsEscape) */
+			kind = buf[i + 1] == 'b' || buf[i + 1] == 'f' ? K_WORD : K_OTHER;
+			i += 2;
+			continue;
+		}
+		switch (c) {
+		case 0x7f: case '\b': kind = K_BACK; break;
+		case 0x01: case 0x05: case 0x02: case 0x06: kind = K_CHAR; break;  /* Ctrl+A E B F */
+		case 0x10: case 0x0e: kind = K_HIST; break;                        /* Ctrl+P N */
+		case '\r': case '\n': case 0x03: kind = K_ENTER; break;            /* (Ctrl+C) */
+		default: kind = K_OTHER; break;
+		}
+		i++;
+	}
+	return kind;
+}
+
+static int cursor_pos(void)
+{
+	return cy * cols + cx + (wrap_next ? 1 : 0);
+}
+
+/* the cells from position A to B of screen S (rows joined: a command line
+ * that wraps) without the spaces around them; its length */
+static size_t cells_text(uint32_t (*s)[MAXC], int a, int b, char *out, size_t size)
+{
+	size_t n = 0, start;
+
+	for (int p = a; p < b && p < rows * cols && n + 5 < size; p++)
+		n += cell_utf8(s[p / cols][p % cols], out + n);
+	while (n > 0 && out[n - 1] == ' ')
+		n--;
+	out[n] = '\0';
+	start = strspn(out, " ");
+	memmove(out, out + start, n - start + 1);
+	return n - start;
+}
+
+static int is_blank(uint32_t ch)
+{
+	return (ch & ~HL) <= ' ';
+}
+
+/* the character at position POS: "b", "space", or "blank" past the end */
+static void say_char_at(int pos)
+{
+	int r = pos / cols, c = pos % cols;
+	char t[8];
+
+	if (r < rows && !is_blank(scr[r][c])) {
+		send_line(":c", t, cell_utf8(scr[r][c], t));
+		return;
+	}
+	for (; r < rows && c < cols; c++)
+		if (!is_blank(scr[r][c])) {
+			send_line(":c", "space", 5);
+			return;
+		}
+	send_line(":c", "", 0);
+}
+
+/* the command line: from where it starts (after the prompt) to the end of
+ * the cursor's row; the whole row if that isn't known */
+static void say_command(void)
+{
+	char t[MAXC * 4 * 8 + 1];
+	int start = in_y >= 0 && in_y <= cy ? in_y * cols + in_x : cy * cols;
+
+	if (start > cursor_pos())
+		start = cy * cols;
+	send_say(t, cells_text(scr, start, (cy + 1) * cols, t, sizeof t));
+}
+
+static int screen_changed(void)
+{
+	for (int r = 0; r < rows; r++)
+		if (memcmp(scr[r], key_scr[r], sizeof(uint32_t) * cols))
+			return 1;
+	return 0;
+}
+
+static void after_caret(void)
+{
+	char t[MAXC * 4 * 8 + 1];
+	int pos = cursor_pos(), old = key_pos;
+	size_t n;
+
+	switch (key_kind) {
+	case K_CHAR:
+		if (pos != old)
+			say_char_at(pos);
+		break;
+	case K_WORD:                         /* the word moved over */
+		if (pos == old)
+			break;
+		if ((n = cells_text(scr, pos < old ? pos : old, pos < old ? old : pos, t, sizeof t)))
+			send_say(t, n);
+		else
+			say_char_at(pos);
+		break;
+	case K_BACK:                         /* what went: the cells it went back over */
+		if (pos >= old)
+			break;
+		n = cells_text(key_scr, pos, old, t, sizeof t);
+		if (old - pos == 1 || !n)
+			send_line(":c", n ? t : "space", n ? n : 5);
+		else
+			send_say(t, n);
+		break;
+	case K_DEL:
+		if (pos == old && screen_changed())
+			say_char_at(pos);
+		break;
+	case K_HIST:
+		if (pos != old || screen_changed())
+			say_command();
+		break;
+	}
 }
 
 /* --- Review keys -------------------------------------------------------------------------- */
@@ -665,7 +882,7 @@ int main(int argc, char **argv)
 		struct pollfd p[2] = { { 0, POLLIN, 0 }, { master, POLLIN, 0 } };
 		char buf[4096];
 		ssize_t n;
-		int timeout = (say_len || key_at) ? 150 : -1;
+		int timeout = (say_len || key_at || (prompt_pending && !alt)) ? 150 : -1;
 
 		if (winch) {
 			winch = 0;
@@ -681,11 +898,26 @@ int main(int argc, char **argv)
 			break;
 		}
 		if (n == 0 || (say_len && now_ms() - first > 1000)) {
+			long long t = now_ms();
+
 			flush_say();             /* quiet for a moment, or a second of output */
-			if (key_at && now_ms() - last_out >= 150) {
+			if (key_at && key_alt && t - last_out >= 150) {
 				if (alt)
 					after_key();     /* the full-screen program is quiet again */
 				key_at = 0;
+			} else if (key_at && !key_alt &&
+			           (out_since_key ? t - last_out >= 150 : t - key_at >= 400)) {
+				if (!alt)            /* (1.13.0) the echo is quiet (none: 400 ms) */
+					after_caret();
+				key_at = 0;
+				mute = 0;
+			}
+			if (!key_at && prompt_pending && !alt && t - last_out >= 150) {
+				int pos = cursor_pos();
+
+				in_y = pos / cols;   /* (1.13.0) the prompt is there: the */
+				in_x = pos % cols;   /* command line starts at the cursor */
+				prompt_pending = 0;
 			}
 			if (n == 0)
 				continue;
@@ -697,11 +929,21 @@ int main(int argc, char **argv)
 			n = take_review_keys(buf, n);
 			if (n > 0) {
 				review = -1;
-				if (alt) {
-					if (!key_at)
+				if (!key_at) {
+					key_alt = alt;
+					out_since_key = 0;
+					if (alt) {
 						remember_screen();
-					key_at = now_ms();
+					} else {
+						memcpy(key_scr, scr, sizeof scr);
+						key_pos = cursor_pos();
+					}
 				}
+				key_at = now_ms();
+				key_kind = kind_of_keys(buf, n);
+				mute = !alt && !key_alt && key_kind >= K_CHAR;
+				if (key_kind == K_ENTER)
+					prompt_pending = 1;
 			}
 			for (ssize_t o = 0, w; o < n; o += w)
 				if ((w = write(master, buf + o, n - o)) <= 0)
@@ -719,7 +961,22 @@ int main(int argc, char **argv)
 			if (!say_len)
 				first = now_ms();
 			last_out = now_ms();
-			collect(buf, n);
+			if (key_at) {
+				out_since_key = 1;
+				if (mute && last_out - key_at > 1000) {
+					mute = 0;        /* more than an echo: say it, read no caret */
+					key_kind = K_OTHER;
+				}
+			}
+			{
+				int col0 = cx == 0 && !wrap_next;
+
+				out_newline = 0;
+				collect(buf, n);
+				/* written without a key: a new prompt, if on a line of its own */
+				if (!key_at && !alt && (col0 || out_newline))
+					prompt_pending = 1;
+			}
 		} else if (p[1].revents & (POLLHUP | POLLERR)) {
 			break;                   /* the program ended */
 		}
