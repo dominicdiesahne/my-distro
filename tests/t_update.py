@@ -182,6 +182,14 @@ try:
         check(vm, p + 'my files survive', 'cat /root/keepme.txt /home/tester/keepme.txt; cat /etc/hostname', 'mine\nmine\ntestbox')
         check(vm, p + 'installed-fixups ran (installer entries gone)',
               'ls /usr/share/applications/my-install.desktop 2>&1; grep -c my-install /etc/my-panel/menu', 'No such file')
+        # 1.13.0: the update restarts an idle old PCManFM (restart-pcmanfm,
+        # called by installed-fixups; no desktop runs here, so nothing to restart)
+        check(vm, p + 'restart-pcmanfm and my-windows are installed',
+              'echo $(ls /usr/lib/my-distro/restart-pcmanfm /usr/bin/my-windows | wc -l)', '2')
+        check(vm, p + 'restart-pcmanfm with no PCManFM running: exit 0',
+              'echo $(sh /usr/lib/my-distro/restart-pcmanfm; echo $?)', '0')
+        check(vm, p + 'my-windows without a display: exit 2',
+              'echo $(env -u DISPLAY my-windows pcmanfm; echo $?)', '2')
         if mode == 'crypt':
             check(vm, p + 'EFI partition has the new kernel and initramfs',
                   'mount /dev/vda2 /mnt/e; ls -la /mnt/e/my-distro; sha256sum /mnt/e/my-distro/bzImage /boot/bzImage; umount /mnt/e',

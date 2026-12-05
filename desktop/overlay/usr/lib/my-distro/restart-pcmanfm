@@ -1,0 +1,160 @@
+#!/bin/sh
+# restart-pcmanfm [--adopt PID] [--wait] | --all-users  (1.13.0)
+#
+# After a system update a PCManFM that was started before it still runs the
+# old program (/proc/PID/exe says "/usr/bin/pcmanfm (deleted)"): for example
+# a smb:// link to a file then opens the folder without selecting the file
+# (my-share). This restarts that PCManFM, as the user who runs it, when it
+# has no window open (my-windows: no folder window, no file operation, the
+# desktop itself doesn't count):
+#   - the desktop one (my-keepalive pcmanfm --desktop, from the autostart) is
+#     ended; my-keepalive starts it again at once if it counts that as a
+#     crash, else this starts "my-keepalive pcmanfm --desktop" itself, the
+#     way the autostart does;
+#   - one without --desktop (idle, so it would end by itself) is only ended.
+# With a window open it does nothing (the old PCManFM keeps working; the
+# folder opens as before 1.13.0 until it is restarted). With --wait it looks
+# again every 20 seconds, for at most 8 hours, so the PCManFM is restarted
+# when its last window closes. Only your own processes are touched; root's
+# installed-fixups starts this for each user whose PCManFM is old:
+#     su -s /bin/sh USER -c "restart-pcmanfm --adopt PID [--wait]"
+# --adopt PID: take the session (DISPLAY, XAUTHORITY, ...) from that
+# process, since the update runs as root without a desktop.
+#
+# --all-users (root, from installed-fixups after an update): for each user
+# that has an old PCManFM, starts the above in the background as that user
+# (su), with --adopt and --wait, and returns at once.
+#
+# Exit code: 0 nothing (more) to do or restarted, 1 left alone: a window is
+# open (without --wait) or it can't be told, 2 wrong arguments.
+#
+# For tests: MY_PROC (the /proc folder), MY_WINDOWS (the program that
+# counts windows), MY_RESTART_WAIT (seconds between looks).
+PROC=${MY_PROC:-/proc}
+WINDOWS=${MY_WINDOWS:-my-windows}
+STEP=${MY_RESTART_WAIT:-20}
+LIMIT=${MY_RESTART_LIMIT:-1440}        # looks (20 s each: 8 hours)
+
+adopt=
+wait=0
+allusers=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	--adopt) adopt=$2; shift ;;
+	--wait) wait=1 ;;
+	--all-users) allusers=1 ;;
+	*) echo "usage: restart-pcmanfm [--adopt PID] [--wait]" >&2; exit 2 ;;
+	esac
+	shift
+done
+case $adopt in *[!0-9]*) exit 2 ;; esac
+
+if [ "$allusers" = 1 ]; then
+	seen=" "
+	for d in "$PROC"/[0-9]*; do
+		case $(readlink "$d/exe" 2>/dev/null) in
+		/usr/bin/pcmanfm*" (deleted)") ;;
+		*) continue ;;
+		esac
+		uid=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$d/status" 2>/dev/null)
+		case $uid in '' | *[!0-9]*) continue ;; esac
+		case $seen in *" $uid "*) continue ;; esac
+		seen="$seen$uid "
+		user=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' "${MY_PASSWD:-/etc/passwd}")
+		case $user in '' | *[!A-Za-z0-9._-]*) continue ;; esac
+		pid=${d##*/}
+		if command -v setsid >/dev/null 2>&1; then
+			setsid su -s /bin/sh "$user" -c "sh $0 --adopt $pid --wait" </dev/null >/dev/null 2>&1 &
+		else
+			su -s /bin/sh "$user" -c "sh $0 --adopt $pid --wait" </dev/null >/dev/null 2>&1 &
+		fi
+	done
+	exit 0
+fi
+
+# the session of another process of this user (it has what X needs)
+if [ -n "$adopt" ] && [ -r "$PROC/$adopt/environ" ]; then
+	for v in DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS LANG LANGUAGE; do
+		val=$(tr '\0' '\n' < "$PROC/$adopt/environ" | sed -n "s/^$v=//p" | head -n 1)
+		[ -n "$val" ] && export "$v=$val"
+	done
+fi
+
+# alive PID: running (a zombie that nobody collected yet isn't)
+alive() {
+	kill -0 "$1" 2>/dev/null || return 1
+	_s=$(sed 's/.*) //; s/ .*//' "/proc/$1/stat" 2>/dev/null)
+	[ "$_s" != Z ]
+}
+
+# old_pcmanfms: the PIDs of this user's PCManFMs that run a replaced program
+old_pcmanfms() {
+	for _d in "$PROC"/[0-9]*; do
+		[ -O "$_d" ] || continue
+		case $(readlink "$_d/exe" 2>/dev/null) in
+		/usr/bin/pcmanfm*" (deleted)") echo "${_d##*/}" ;;
+		esac
+	done
+}
+
+# one_look: 0 = done (nothing old runs, or restarted), 1 = a window is open
+# or it can't be told
+one_look() {
+	_pids=$(old_pcmanfms)
+	[ -n "$_pids" ] || return 0
+	n=$($WINDOWS pcmanfm 2>/dev/null) || return 1
+	case $n in '' | *[!0-9]*) return 1 ;; esac
+	[ "$n" = 0 ] || return 1
+	desktop=0
+	for p in $_pids; do
+		case " $(tr '\0' ' ' < "$PROC/$p/cmdline" 2>/dev/null)" in
+		*" --desktop"*) desktop=1 ;;
+		esac
+		kill -TERM "$p" 2>/dev/null
+	done
+	# (a PCManFM may take a moment to end; then it is sure to go)
+	i=0
+	for p in $_pids; do
+		while alive "$p"; do
+			i=$((i + 1))
+			[ "$i" -gt 30 ] && { kill -KILL "$p" 2>/dev/null; break; }
+			sleep 0.1
+		done
+	done
+	[ "$desktop" = 1 ] || return 0
+	# my-keepalive starts it again after a second when it saw a crash
+	i=0
+	while [ "$i" -lt 25 ]; do
+		sleep 0.1
+		i=$((i + 1))
+		if [ -n "$(new_desktop)" ]; then return 0; fi
+	done
+	command -v my-keepalive >/dev/null 2>&1 || return 0
+	nohup my-keepalive pcmanfm --desktop >/dev/null 2>&1 &
+	return 0
+}
+
+# new_desktop: the PID of a PCManFM desktop of this user that runs the new program
+new_desktop() {
+	for _d in "$PROC"/[0-9]*; do
+		[ -O "$_d" ] || continue
+		case $(readlink "$_d/exe" 2>/dev/null) in
+		/usr/bin/pcmanfm) ;;
+		*) continue ;;
+		esac
+		case " $(tr '\0' ' ' < "$_d/cmdline" 2>/dev/null)" in
+		*" --desktop"*) echo "${_d##*/}"; return ;;
+		esac
+	done
+}
+
+looks=0
+while :; do
+	one_look
+	rc=$?
+	[ "$rc" = 0 ] && exit 0
+	[ "$wait" = 1 ] || exit "$rc"
+	looks=$((looks + 1))
+	[ "$looks" -ge "$LIMIT" ] && exit 1
+	sleep "$STEP"
+done

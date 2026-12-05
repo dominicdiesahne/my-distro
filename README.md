@@ -1233,6 +1233,21 @@ What happens (`/usr/bin/my-update`, a Python script):
    no "Install to disk" icon; it also adds what a new version needs to the
    session files in the home folders, which updates never replace), and
    you restart.
+6. (1.13.0) A file manager that was started before the update (PCManFM draws
+   the desktop and keeps running) still runs the old program, so
+   `installed-fixups` runs `/usr/lib/my-distro/restart-pcmanfm --all-users`
+   as its last step. For each user with such a PCManFM it starts, as that
+   user (`su`, in the background), the same script with `--adopt PID` (it
+   takes `DISPLAY` and `XAUTHORITY` from that process) and `--wait`. It asks
+   `my-windows pcmanfm` (`panel/my-windows.c`: the windows in
+   `_NET_CLIENT_LIST` with that `WM_CLASS`; the desktop itself and the taskbar
+   don't count) how many windows are open. None: the old PCManFM is ended and
+   started again as the autostart does (`my-keepalive pcmanfm --desktop`;
+   `my-keepalive` restarts it by itself after a kill, and then it is not
+   started twice). Windows open (or the windows can't be counted): it is left
+   alone and looked at again every 20 seconds, for at most 8 hours, so it is
+   restarted when the last window closes. Undoing an update does the same.
+   Test: `bash tests/t_restart_pcmanfm.sh`.
 
 **Undo an update.** Before a file is replaced, the updater keeps the old
 one in `/.my-update/previous` (a hard link, so it costs no time). If
@@ -1529,6 +1544,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
+| `panel/my-windows.c`, `desktop/overlay/usr/lib/my-distro/restart-pcmanfm` | (1.13.0) Counts the windows of a program; restarts an old idle PCManFM after an update |
 | `desktop/overlay/etc/cups/`, `usr/lib/cups/backend/my-pdf`, `etc/init.d/S81cupsd`, `S41bluealsa` | Printing settings, the PDF printer, start scripts |
 | `desktop/overlay/usr/lib/my-distro/vpn` | Connects and disconnects a WireGuard or OpenVPN VPN, reconnects it after a network change (run by `my-vpnctl` and the DHCP hook) |
 | `desktop/overlay/usr/lib/my-distro/vpn-dhcp` | udhcpc's script for a tap VPN: the lease's address and DNS, no default route |
@@ -1665,7 +1681,8 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
-bash tests/t_guard_libs.sh   # (1.12.0) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
+bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
+bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads; no VM, seconds
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
@@ -1744,8 +1761,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   A guarded program counts as a GTK or Qt program by its real libraries:
   `my-guard` follows its ELF dependencies through the image's libraries
   (`/var/lib/my-guard/accessible`). One that loads GTK or Qt only with
-  `dlopen` (not among its dependencies) doesn't count unless it names the
-  libraries itself. The Software app has
+  `dlopen` (not among its dependencies) is found too since 1.13.0: if the
+  dependencies name no GTK or Qt library, the program and the libraries it
+  depends on (the same walk) are searched for their names as text
+  (`libgtk-3.so`, `libgtk-4.so`, `libQt5Gui.so`, `libQt5Widgets.so`, ...;
+  `usr/lib/my-distro/guard-libs`, read in chunks, at most 64 MiB of a file).
+  A name that is only built at run time, or one of GTK 2, doesn't count, and
+  neither does a program that needs a terminal library. The Software app has
   one Qt program (1.12.0: Pixeltool, Qt 5), and that is the only one the
   Qt part is tested with in a VM (`tests/t_pkg.py`); Qt 6 and the rest of
   the detection only on the host (`tests/t_reader_restart.sh`). In
@@ -1812,9 +1834,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   that is mostly on battery or a network that changes every day may never
   finish a /16. `smb://` links with a folder or file path open the folder
   inside the share only (since 1.12.0 a file in it is selected), and the
-  whole share is still mounted. While a PCManFM from before the update
-  still runs (until the restart the update asks for), a link to a file
-  opens its folder without selecting it.
+  whole share is still mounted. (1.13.0) The update restarts a PCManFM from
+  before it when it has no window open; while one with a window open still
+  runs (until its last window closes, or the restart the update asks for), a
+  link to a file opens its folder without selecting it.
 
 ## License
 
