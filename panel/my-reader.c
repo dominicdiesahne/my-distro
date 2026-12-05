@@ -2337,7 +2337,8 @@ static void on_changed(AtspiEvent *e, void *d)
  * own reading line there), not in Up / Down of spin buttons and combo
  * boxes (their value or entry is said; nor the line a click put the caret
  * on there), and not in terminals: xterm isn't on AT-SPI, my-term says
- * what a key changed. */
+ * what a key changed and (1.13.0) reads the caret on a command line the
+ * same way from its copy of the screen. */
 #define CARET_QUIET_MS 100            /* caret moves closer together are one burst */
 #define KEY_RECENT_US  (700 * 1000)   /* a move this long after the key is the key's */
 
@@ -3249,10 +3250,17 @@ static gboolean on_term(GIOChannel *ch, GIOCondition c, gpointer d)
 
 		g_strchomp(line);
 		if (tab) {
+			const char *kind, *text = tab + 1;
+
 			*tab = '\0';
+			/* (1.13.0) "WINDOWID:c": a character alone (the caret in a
+			 * terminal), a space as "space" */
+			kind = strchr(line, ':');
+			if (kind && !strcmp(kind, ":c") && !strcmp(text, "space"))
+				text = _("space");
 			/* (1.5.0: an empty line comes from the review keys) */
-			if (in_active((Window)strtoul(line, NULL, 10)) && g_utf8_validate(tab + 1, -1, NULL))
-				say(tab[1 + strspn(tab + 1, " ")] ? tab + 1 : _("blank"));
+			if (in_active((Window)strtoul(line, NULL, 10)) && g_utf8_validate(text, -1, NULL))
+				say(text[strspn(text, " ")] ? text : _("blank"));
 		}
 		g_free(line);
 		line = NULL;
