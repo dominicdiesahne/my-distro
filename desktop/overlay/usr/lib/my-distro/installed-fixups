@@ -198,4 +198,12 @@ while IFS=: read -r u id h; do
 		chown 0:0 "$P/.$u.new" && chmod 644 "$P/.$u.new" && mv -f "$P/.$u.new" "$P/$u" ||
 		{ rm -f "$P/.$u.new"; echo "installed-fixups: permissions of $u not moved" >&2; }
 done
+
+# 1.13.0: a PCManFM that was started before the update still runs the old
+# program (a smb:// link to a file then only opens its folder). Each user's
+# one without a window open is restarted now, one with windows when the last
+# one closes (restart-pcmanfm runs as that user, in the background).
+if [ "$R" = / ] && [ -f /usr/lib/my-distro/restart-pcmanfm ]; then
+	sh /usr/lib/my-distro/restart-pcmanfm --all-users || echo "installed-fixups: restart-pcmanfm failed" >&2
+fi
 exit 0

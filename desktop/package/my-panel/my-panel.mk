@@ -4,7 +4,8 @@
 # panel/my-clipd.c (keeps copied text), panel/my-zoom.c (magnifier) and
 # panel/my-speak.c (reads the selected text aloud) and, since 0.9.7,
 # panel/my-reader.c (the screen reader) and, since 1.4.0, panel/my-term.c
-# (terminals for the screen reader) with Buildroot's compiler
+# (terminals for the screen reader) and, since 1.13.0, panel/my-windows.c
+# (counts the windows of a program) with Buildroot's compiler
 #
 ################################################################################
 
@@ -35,6 +36,9 @@ define MY_PANEL_BUILD_CMDS
 		-o $(@D)/my-speak $(@D)/my-speak.c \
 		$$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11)
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra \
+		-o $(@D)/my-windows $(@D)/my-windows.c \
+		$$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11)
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra \
 		-I$(MY_PANEL_SHARED) -o $(@D)/my-reader $(@D)/my-reader.c \
 		$(MY_PANEL_SHARED)/settings.c \
 		$$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11 xi atspi-2 dbus-1 glib-2.0 gobject-2.0)
@@ -48,6 +52,7 @@ define MY_PANEL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-clipd $(TARGET_DIR)/usr/bin/my-clipd
 	$(INSTALL) -D -m 0755 $(@D)/my-zoom $(TARGET_DIR)/usr/bin/my-zoom
 	$(INSTALL) -D -m 0755 $(@D)/my-speak $(TARGET_DIR)/usr/bin/my-speak
+	$(INSTALL) -D -m 0755 $(@D)/my-windows $(TARGET_DIR)/usr/bin/my-windows
 	$(INSTALL) -D -m 0755 $(@D)/my-reader $(TARGET_DIR)/usr/bin/my-reader
 	$(INSTALL) -D -m 0755 $(@D)/my-term $(TARGET_DIR)/usr/bin/my-term
 endef

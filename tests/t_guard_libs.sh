@@ -1,5 +1,6 @@
 #!/bin/bash
-# my-guard's list of GTK and Qt programs by their real libraries (1.12.0)
+# my-guard's list of GTK and Qt programs by their real libraries (1.12.0;
+# 1.13.0: and by library names as text in the files, dlopen)
 # without a VM: bash tests/t_guard_libs.sh
 # Small ELF files are built with gcc into a fake system tree (fake
 # libgtk-3.so.0, libgtk-4.so.0, libQt5Gui.so.5, libvte, libraries in between,
@@ -84,6 +85,38 @@ prog "$R/usr/bin/gone" "$W/libgone.so.1"
 so g3b libgtk-3.so.0 "$W"
 prog "$R/usr/bin/named-gone" "$W/libgtk-3.so.0"
 
+# 1.13.0: names as text (dlopen). A program that dlopens GTK 3 by name, one
+# whose library does (Qt 6), one with the name split over a read-chunk border,
+# one with a GTK 2 name only, one with a terminal library plus the name
+cat > "$W/dl.c" <<'EOF2'
+#include <dlfcn.h>
+int main(void) { void *h = dlopen("libgtk-3.so.0", RTLD_LAZY); return h ? 0 : 1; }
+EOF2
+gcc -o "$R/usr/bin/dlgtk" "$W/dl.c" -ldl
+cat > "$W/dllib.c" <<'EOF2'
+#include <dlfcn.h>
+const char *name = "libQt6Gui.so.6";
+int fn(void) { return dlopen(name, RTLD_LAZY) != 0; }
+EOF2
+gcc -shared -fPIC -Wl,-soname,libdlq.so.1 -o "$R/usr/lib/libdlq.so.1" "$W/dllib.c"
+prog "$R/usr/bin/dlviamid" "$R/usr/lib/libdlq.so.1"
+cat > "$W/dl2.c" <<'EOF2'
+#include <dlfcn.h>
+int main(void) { void *h = dlopen("libgtk-x11-2.0.so.0", RTLD_LAZY); return h ? 0 : 1; }
+EOF2
+gcc -o "$R/usr/bin/dlgtk2" "$W/dl2.c" -ldl
+gcc -o "$R/usr/bin/dlterm" "$W/dl.c" -ldl -Wl,--no-as-needed "$R/usr/lib/libvte-2.91.so.0" -Wl,-rpath-link,"$R/usr/lib"
+# the name split over the 1 MiB chunk border; a big file without a name; the
+# name only past the 64 MiB cap
+cp "$R/usr/bin/plain" "$R/usr/bin/bigname"
+head -c $((1048576 * 2 - 6 - $(wc -c < "$R/usr/bin/plain"))) /dev/zero | tr '\0' 'x' >> "$R/usr/bin/bigname"
+printf 'libgtk-4.so.1' >> "$R/usr/bin/bigname"
+cp "$R/usr/bin/plain" "$R/usr/bin/bigwide"
+head -c $((1048576 * 3)) /dev/zero | tr '\0' 'x' >> "$R/usr/bin/bigwide"
+cp "$R/usr/bin/plain" "$R/usr/bin/pastcap"
+head -c $((66 * 1048576)) /dev/zero >> "$R/usr/bin/pastcap"
+printf 'libgtk-4.so.1' >> "$R/usr/bin/pastcap"
+
 # not ELF, cut, 32-bit, broken
 printf '#!/bin/sh\necho hi\n' > "$R/usr/bin/script"
 head -c 100 "$R/usr/bin/viamid" > "$R/usr/bin/cut"
@@ -116,6 +149,13 @@ t "the same library without RUNPATH isn't found"        "$R/usr/bin/norunpath" n
 t "a program with no GUI libraries"                     "$R/usr/bin/plain" no
 t "a program that needs a terminal library (libvte)"    "$R/usr/bin/terminal" no
 t "a program naming GTK 3 and nothing else" "$R/usr/bin/named-gone" yes
+t "dlopen: a program naming GTK 3 as text"              "$R/usr/bin/dlgtk" yes
+t "dlopen: the name is in a library it needs (Qt 6)"    "$R/usr/bin/dlviamid" yes
+t "the name split over a 1 MiB chunk border"            "$R/usr/bin/bigname" yes
+t "a big file without a name"                           "$R/usr/bin/bigwide" no
+t "the name past the 64 MiB cap isn't looked for"       "$R/usr/bin/pastcap" no
+t "dlopen of GTK 2 only: not counted"                   "$R/usr/bin/dlgtk2" no
+t "dlopen of GTK 3 but needs a terminal library"        "$R/usr/bin/dlterm" no
 t "a library that is missing is skipped"                "$R/usr/bin/gone" no
 t "a script (not ELF)"                                  "$R/usr/bin/script" no
 t "a cut file"                                          "$R/usr/bin/cut" no
@@ -140,6 +180,9 @@ Script|scrgtk|x
 ScriptNo|scrno|x
 ScriptOwn|scrown|x
 Qt|viaqt|x
+Dlopen|dlgtk|x
+Dlviamid|dlviamid|x
+Dlnone|dlgtk2|x
 EOF
 mkdir -p "$R/usr/lib/scrapp"
 cp "$R/usr/bin/viamid" "$R/usr/lib/scrapp/gui.bin"
@@ -157,6 +200,9 @@ has() { grep -qx "$2" "$L" 2>/dev/null && r=yes || r=no; same "$1" "$r" "$3"; }
 has "listed: GTK through two libraries"       /usr/bin/viamid yes
 has "listed: Qt through a library"            /usr/bin/viaqt yes
 has "listed: it names GTK itself" /usr/bin/named-gone yes
+has "listed: dlopen of GTK by name (1.13.0)"  /usr/bin/dlgtk yes
+has "listed: dlopen in a library it needs (1.13.0)" /usr/bin/dlviamid yes
+has "not listed: dlopen of GTK 2 only"        /usr/bin/dlgtk2 no
 has "not listed: no GUI libraries"            /usr/bin/plain no
 has "not listed: a terminal's libraries"      /usr/bin/terminal no
 has "listed: a script by the program it names" /usr/bin/scrgtk yes
