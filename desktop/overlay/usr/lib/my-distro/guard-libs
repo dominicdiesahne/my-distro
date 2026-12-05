@@ -21,6 +21,14 @@
 # libatk-bridge-2.0.so, libatspi.so, libQt5Gui.so, libQt6Gui.so. Not counted:
 # a program that needs libvte or libqtermwidget (a terminal).
 #
+# 1.13.0: if the dependencies name none, the program and the libraries the walk
+# visited (the ELF files only) are searched for the library names as text: a
+# program that loads GTK or Qt with dlopen has the name in its data. Read in
+# chunks of 1 MiB, at most 64 MiB of a file and 256 MiB for one run (the
+# result per file is kept for the next FILE); a file that can't be read is
+# skipped. Besides the names above, libQt5Widgets.so and libQt6Widgets.so
+# count there (they bring libQt?Gui along). Not counted by string: GTK 2.
+#
 # Prints the first library found ("libgtk-3.so.0") and exits 0 if some FILE
 # needs one, 1 if none does, 2 for wrong arguments. Reads only; runs as root
 # on system files.
@@ -33,6 +41,12 @@ TALKS = ("libgtk-3.so", "libgtk-4.so", "libatk-bridge-2.0.so", "libatspi.so",
 TERMINAL = ("libvte", "libqtermwidget")
 DIRS = ("/lib", "/usr/lib", "/lib64", "/usr/lib64")
 MAX_FILES = 2000                     # (libraries looked at for one program)
+STRINGS = tuple(t.encode() for t in TALKS + ("libQt5Widgets.so", "libQt6Widgets.so"))
+CHUNK = 1 << 20
+MAX_FILE_BYTES = 64 << 20            # (searched in one file)
+MAX_RUN_BYTES = 256 << 20            # (searched in one run)
+_names_cache = {}                    # real file -> name found in it or None
+_budget = [MAX_RUN_BYTES]
 
 
 def resolve(root, path):
@@ -130,6 +144,37 @@ def read_elf(path):
         return None
 
 
+def names_in_file(path):
+    """the first of STRINGS found as text in the file PATH (as str), or None;
+    bounded by MAX_FILE_BYTES and the run's budget"""
+    if path in _names_cache:
+        return _names_cache[path]
+    hit = None
+    keep = max(len(t) for t in STRINGS) - 1
+    try:
+        with open(path, "rb") as f:
+            left = min(MAX_FILE_BYTES, _budget[0])
+            tail = b""
+            while left > 0:
+                b = f.read(min(CHUNK, left))
+                if not b:
+                    break
+                left -= len(b)
+                _budget[0] -= len(b)
+                data = tail + b
+                for t in STRINGS:
+                    if t in data:
+                        hit = t.decode()
+                        break
+                if hit:
+                    break
+                tail = data[-keep:]
+    except OSError:
+        hit = None
+    _names_cache[path] = hit
+    return hit
+
+
 def scan(root, start):
     """the name of a library that talks to the accessibility bus among what
     START needs, or None (also None if it needs a terminal's library)"""
@@ -137,6 +182,7 @@ def scan(root, start):
     todo = [(start, [])]             # (real file, rpaths it passes on)
     found = None
     count = 0
+    elfs = []
     while todo:
         path, inherited = todo.pop()
         real = os.path.realpath(path)
@@ -150,6 +196,7 @@ def scan(root, start):
         if info is None:
             continue
         needed, rp = info
+        elfs.append(real)
         # (the folder of the file as it is in ROOT: what $ORIGIN means)
         origin = os.path.dirname(path)
         rel = origin[len(root):] if root and origin.startswith(root) else origin
@@ -174,6 +221,11 @@ def scan(root, start):
                 if r:
                     todo.append((r, paths))
                     break
+    if found is None:
+        for real in elfs:
+            found = names_in_file(real)
+            if found:
+                break
     return found
 
 
