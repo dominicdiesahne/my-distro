@@ -828,7 +828,65 @@ check('... a missing path opens the share\'s top folder', as_user(OPENED % 'smb:
 check('... a path going up opens the share\'s top folder', as_user(OPENED % 'smb://nas/files/photos/../../etc'),
       '/media/nas-files|')
 check('... the share alone opens its top folder', as_user(OPENED % 'smb://nas/files'), '/media/nas-files|')
+# (a link with ".." never uses a mount of a folder alone: here the whole share)
 vm.run('umount -l /media/nas-files; rmdir /media/nas-files; true', 30)
+# 1.13.0: a link with a folder mounts only that folder (mount.cifs
+# //server/share/sub/dir, at /media/SERVER-SHARE~sub~dir). The VM has no
+# server to mount from, so mounts of folders are made here by hand, tmpfs
+# with the source name mount.cifs gives (/proc/mounts shows the folder in the
+# source, or prefixpath= in the options; tests/t_share_path.sh covers both):
+# my-share has to find them, and a mount of a folder above the link.
+F1 = '/media/nas-files~photos~2024_holiday'
+vm.run('mkdir -p "%s" /media/nas-files~docs && mount -t tmpfs "//nas/files/photos/2024 holiday" "%s" && '
+       'mount -t tmpfs //nas/files/docs /media/nas-files~docs && mkdir "%s/sub" && echo x > "%s/a b.txt" && '
+       'chmod -R a+rX "%s" /media/nas-files~docs; true' % (F1, F1, F1, F1, F1), 30)
+check('smb:// link to a file in a mounted folder reuses that mount',
+      as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/a%20b.txt'), F1 + '|')
+check('... a folder below the mounted folder', as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/sub'),
+      F1 + '/sub|')
+check('... another folder of the same share, mounted on its own', as_user(OPENED % 'smb://nas/files/docs'),
+      '/media/nas-files~docs|')
+# a folder that no mount shows (and no mount of the share or a folder above
+# it): the window comes up (nothing is opened)
+check('... a folder of the share that is not mounted asks (window stays)',
+      as_user('rm -f /tmp/ms.log; MY_SHARE_OPEN_LOG=/tmp/ms.log my-share smb://nas/files/music >/dev/null 2>&1 & '
+              'sleep 8; echo N=$(ps | grep -v grep | grep -c "my-share smb") L=$(cat /tmp/ms.log 2>/dev/null | wc -l)'),
+      'N=1 L=0')
+vm.run('killall my-share; true', 30)
+check('... a link with .. and only a folder mounted: not opened inside it (window stays)',
+      as_user('rm -f /tmp/ms.log; MY_SHARE_OPEN_LOG=/tmp/ms.log my-share "smb://nas/files/docs/../photos" '
+              '>/dev/null 2>&1 & sleep 8; echo N=$(ps | grep -v grep | grep -c "my-share smb") '
+              'L=$(cat /tmp/ms.log 2>/dev/null | wc -l)'), 'N=1 L=0')
+vm.run('killall my-share; true', 30)
+# a mount of a folder above the link is used; the deepest one wins
+vm.run('mkdir -p /media/nas-files~photos && mount -t tmpfs //nas/files/photos /media/nas-files~photos && '
+       'mkdir -p "/media/nas-files~photos/2024 holiday/sub" "/media/nas-files~photos/other" && '
+       'chmod -R a+rX /media/nas-files~photos; true', 30)
+check('... the deepest mount is used', as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/sub'),
+      F1 + '/sub|')
+check('... a folder of the mount above', as_user(OPENED % 'smb://nas/files/photos/other'),
+      '/media/nas-files~photos/other|')
+vm.run('umount -l "%s"; rmdir "%s"; true' % (F1, F1), 30)
+check('... a folder above the link is used when the folder itself is not mounted',
+      as_user(OPENED % 'smb://nas/files/photos/2024%20holiday/sub'),
+      '/media/nas-files~photos/2024 holiday/sub|')
+# whole share mounted first: reused for every folder, the folder mounts stay
+vm.run('mkdir -p /media/nas-files && mount -t tmpfs //nas/files /media/nas-files && mkdir /media/nas-files/music && '
+       'chmod -R a+rX /media/nas-files; true', 30)
+check('... the whole share mounted: a folder not mounted on its own opens inside it',
+      as_user(OPENED % 'smb://nas/files/music'), '/media/nas-files/music|')
+check('... a mount of the folder itself still wins', as_user(OPENED % 'smb://nas/files/docs'),
+      '/media/nas-files~docs|')
+# my-power (the root helper) refuses a path with "..", a comma or a quote
+# before it reads a password or mounts anything: exit code 2
+check('mount-share refuses a path going up (exit code)',
+      'my-power mount-share //nas/files/../x </dev/null >/dev/null 2>&1; echo RC=$?', 'RC=2')
+check('... a comma in a folder name (exit code)',
+      'my-power mount-share "//nas/files/a,uid=0" </dev/null >/dev/null 2>&1; echo RC=$?', 'RC=2')
+check('... a quote in a folder name (exit code)',
+      'my-power mount-share "//nas/files/a\\"b" </dev/null >/dev/null 2>&1; echo RC=$?', 'RC=2')
+vm.run('umount -l /media/nas-files /media/nas-files~docs /media/nas-files~photos; '
+       'rmdir /media/nas-files /media/nas-files~docs /media/nas-files~photos; true', 30)
 # 1.7.0: udev's "remove" for a partition (also when the installer changes a
 # partition table) unmounts it only if automount mounted it in /media; the
 # installer's /mnt/target once went away in the middle of the copy

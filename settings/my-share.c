@@ -30,6 +30,14 @@
  * 1.12.0: a link to a file opens its folder with the file selected
  * (`pcmanfm --select FILE`, our PCManFM patch 0002).
  *
+ * 1.13.0: a link with a folder, smb://SERVER/SHARE/sub/dir, mounts only that
+ * folder (mount.cifs //SERVER/SHARE/sub/dir, the prefix path) at
+ * /media/SERVER-SHARE~sub~dir; a link to a file mounts its folder (the
+ * server says no to a file as the folder, then my-power tries the folder
+ * above). A mount of the whole share or of a folder above the link is
+ * reused instead, a link with ".." or odd characters in the folder mounts
+ * the whole share as before. The rules are in my-share-path.h.
+ *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
  * it with mount.cifs at /media/SERVER-SHARE, so that only you can open it;
@@ -45,6 +53,7 @@
 #include <unistd.h>
 
 #include "i18n.h"
+#include "my-share-path.h"
 
 static GtkWidget *win, *addr, *user, *pass, *status, *connect_btn;
 
@@ -170,6 +179,39 @@ static int is_mounted(const char *dir)
 	return found;
 }
 
+/* 1.13.0: the mount that shows the link's folder: the whole share, a folder
+ * above REST or REST itself, as it is in /proc/mounts (or, as before, the
+ * mount at /media/SERVER-SHARE, whatever its source). Returns its mount
+ * point (g_free) and in *open_rest what to open inside it (g_free): the
+ * rest as it is for a link that can't be mounted alone (".."), else the
+ * part below the mount. NULL if nothing is mounted for it. */
+static char *find_mount(const char *unc, const char *rest, char **open_rest)
+{
+	char *text = NULL, *sub = share_clean_sub(rest), *inside = NULL, *dir = NULL;
+
+	*open_rest = NULL;
+	if (g_file_get_contents("/proc/mounts", &text, NULL, NULL)) {
+		dir = share_find_mount(text, unc, sub ? sub : "", &inside);
+		g_free(text);
+	}
+	if (!dir) {
+		char *whole = mount_dir(unc);
+
+		if (is_mounted(whole)) {
+			dir = whole;
+			inside = g_strdup(sub ? sub : "");
+		} else
+			g_free(whole);
+	}
+	if (dir)
+		*open_rest = sub ? inside : g_strdup(rest ? rest : "");
+	if (dir && sub)
+		inside = NULL;
+	g_free(inside);
+	g_free(sub);
+	return dir;
+}
+
 /* 1.10.0: a note on the desktop (this window may be gone at once) */
 static void note(const char *title, const char *body)
 {
@@ -286,7 +328,8 @@ static void on_connect(GtkButton *b, gpointer d)
 {
 	char *rest = NULL, *unc = unc_of(gtk_entry_get_text(GTK_ENTRY(addr)), &rest, NULL);
 	const char *name = gtk_entry_get_text(GTK_ENTRY(user));
-	const char *argv[] = { "/usr/bin/my-power", "mount-share", unc, name[0] ? name : NULL, NULL };
+	char *sub = NULL, *target = NULL, *dir = NULL, *open_rest = NULL;
+	const char *argv[] = { "/usr/bin/my-power", "mount-share", NULL, name[0] ? name : NULL, NULL };
 	char *out = NULL, *err = NULL, *pw;
 	GPid pid;
 	int in, outfd, errfd, st;
@@ -312,6 +355,21 @@ static void on_connect(GtkButton *b, gpointer d)
 		say(_("Write the address as \\\\SERVER\\SHARE or smb://SERVER/SHARE."));
 		return;
 	}
+	/* 1.13.0: already mounted (the share or a folder above the link): open it */
+	if ((dir = find_mount(unc, rest, &open_rest))) {
+		open_folder(dir, open_rest);
+		g_free(dir);
+		g_free(open_rest);
+		g_free(unc);
+		g_free(rest);
+		gtk_main_quit();
+		return;
+	}
+	/* only the link's folder is mounted: //server/share/sub/dir (not when it
+	 * goes up or has odd characters: then the whole share) */
+	sub = share_clean_sub(rest);
+	target = sub && *sub ? g_strdup_printf("%s/%s", unc, sub) : g_strdup(unc);
+	argv[2] = target;
 	say(_("Connecting…"));
 	gtk_widget_set_sensitive(connect_btn, FALSE);
 	while (gtk_events_pending())
@@ -324,6 +382,8 @@ static void on_connect(GtkButton *b, gpointer d)
 		g_error_free(e);
 		gtk_widget_set_sensitive(connect_btn, TRUE);
 		g_free(unc);
+		g_free(sub);
+		g_free(target);
 		return;
 	}
 	pw = g_strdup_printf("%s\n", gtk_entry_get_text(GTK_ENTRY(pass)));
@@ -348,7 +408,12 @@ static void on_connect(GtkButton *b, gpointer d)
 	gtk_widget_set_sensitive(connect_btn, TRUE);
 
 	if (g_spawn_check_wait_status(st, NULL) && out && out[0] == '/') {
-		open_folder(g_strstrip(out), rest);
+		/* my-power prints the mount point, then (if it had to mount a folder
+		 * above the link, e.g. for a file) what is left of the folder */
+		char **lines = g_strsplit(g_strstrip(out), "\n", 2);
+
+		open_folder(lines[0], sub ? (sub[0] ? (lines[1] ? g_strstrip(lines[1]) : "") : rest) : rest);
+		g_strfreev(lines);
 		gtk_main_quit();
 	} else {
 		say(err && err[0] ? g_strstrip(err)
@@ -359,6 +424,8 @@ static void on_connect(GtkButton *b, gpointer d)
 	g_free(err);
 	g_free(unc);
 	g_free(rest);
+	g_free(sub);
+	g_free(target);
 }
 
 /* 1.4.0: the servers of the network (/usr/lib/my-distro/find-servers: mDNS
@@ -619,12 +686,13 @@ int main(int argc, char **argv)
 		if (!unc)
 			start_server = server_of(argv[1], &url_user);
 		if (unc) {
-			char *dir = mount_dir(unc);
-			int done = is_mounted(dir);
+			char *open_rest = NULL, *dir = find_mount(unc, rest, &open_rest);
+			int done = dir != NULL;
 
 			if (done)
-				open_folder(dir, rest);
+				open_folder(dir, open_rest);
 			g_free(dir);
+			g_free(open_rest);
 			g_free(unc);
 			g_free(rest);
 			if (done)

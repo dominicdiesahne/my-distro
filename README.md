@@ -328,7 +328,21 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   its folder, and (1.12.0) with that file selected (`pcmanfm --select
   FILE`, a patch to PCManFM; also when PCManFM runs already); a path that isn't on
   the share (or goes up with `..`) opens the share's top folder, and a
-  notification says so. **Sharing** (Start menu, `settings/my-sharing.c`): shares a
+  notification says so. (1.13.0) Such a link mounts only that folder:
+  `mount.cifs //SERVER/SHARE/sub/dir` (the prefix path) at
+  `/media/SERVER-SHARE~sub~dir`, so the mount shows just that folder; a link
+  to a file mounts its folder (the server refuses a file as the folder, then
+  `my-power` tries the folder above, and if that fails the whole share, and
+  the file manager opens what is left inside). A mount of the whole share or
+  of a folder above the link is used instead, the deepest one (found in
+  `/proc/mounts`, whether the folder is in the source or in `prefixpath=`),
+  and so is a mount of exactly that folder; a sibling folder gets its own
+  mount, and `my-eject` or Eject in the file manager unmounts each by itself.
+  A link with `..` or characters that don't belong in a mounted path (`,`
+  `"` `'` `\` `:` `*` `?` `<` `>` `|` `~`, control characters) mounts the
+  whole share as before and opens the share's top folder (with a note for
+  `..`); `my-power mount-share` refuses such paths itself (exit code 2).
+  **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
   on); off by default, and the firewall opens only while it is on, only for
@@ -1667,6 +1681,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads; no VM, seconds
+bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -1811,8 +1826,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   not on battery, and from 45 seconds after login until logout; a laptop
   that is mostly on battery or a network that changes every day may never
   finish a /16. `smb://` links with a folder or file path open the folder
-  inside the share only (since 1.12.0 a file in it is selected), and the
-  whole share is still mounted. While a PCManFM from before the update
+  inside the share only (since 1.12.0 a file in it is selected); since
+  1.13.0 they mount only that folder, not the whole share (the whole share
+  only if the server refuses the folder, or the link has `..` or odd
+  characters in it). Two folders whose names differ only by `_` for a
+  space or `$` get `-2` after the second mount's name. While a PCManFM from before the update
   still runs (until the restart the update asks for), a link to a file
   opens its folder without selecting it.
 

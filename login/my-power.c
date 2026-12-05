@@ -8,7 +8,7 @@
  *     my-power eject /media/X   write everything to the drive, then unmount it
  *     my-power brightness up|down   the screen's backlight, in steps of 10 %
  *     my-power hibernate [--check]  save the memory to the swap file, switch off
- *     my-power mount-share //SERVER/SHARE [USER]   a Windows share in /media
+ *     my-power mount-share //SERVER/SHARE[/FOLDER] [USER]   a Windows share (or one folder of it) in /media
  *                               (password on standard input; my-share)
  *     my-power switch-user      a second login screen on another console,
  *                               for another user (Start menu, Switch user)
@@ -27,12 +27,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 static int is_mounted(const char *dir);
+
+/* longest folder path (bytes) mounted on its own; settings/my-share-path.h */
+#define SHARE_PATH_MAX 150
 
 /* Puts the machine to sleep: "mem" (suspend to RAM) if it can, else
  * "freeze" (the kernel's own lighter sleep). Returns after waking up. */
@@ -138,7 +142,13 @@ static int hibernate(int check_only)
  * mount.cifs in its PASSWD variable. The share appears as
  * /media/SERVER-SHARE; "my-power eject" unmounts it again.
  *
- *     my-power mount-share //SERVER/SHARE [USER]
+ * 1.13.0: //SERVER/SHARE/sub/dir mounts only that folder (mount.cifs sets
+ * the prefix path) at /media/SERVER-SHARE~sub~dir. It prints the mount
+ * point; if the server refused the folder (a file, one that isn't there)
+ * it tries the folder above, then the whole share, and a second line says
+ * what is left of the path inside the mount.
+ *
+ *     my-power mount-share //SERVER/SHARE[/FOLDER] [USER]
  */
 static int safe_name(const char *s, const char *extra)
 {
@@ -151,56 +161,148 @@ static int safe_name(const char *s, const char *extra)
 	return 1;
 }
 
-static int mount_share(const char *unc, const char *user)
+/* 1.13.0: a folder name inside the share: valid UTF-8, no control
+ * characters, none of , " ' \ : * ? < > | ~ (commas and quotes would go to
+ * mount.cifs's options, ~ separates the names in the mount point's name),
+ * not "." or "..". The same rule as settings/my-share-path.h. */
+static int folder_name_ok(const char *s)
 {
-	char server[80], share[80], dir[PATH_MAX], opts[256], pass[256] = "";
-	const char *slash;
-	uid_t uid = getuid();
-	gid_t gid = getgid();
-	pid_t pid;
-	int st;
+	const unsigned char *p = (const unsigned char *)s;
 
-	/* //server/share: names with letters, digits and . _ - $ only */
-	if (strncmp(unc, "//", 2) != 0 || !(slash = strchr(unc + 2, '/')) ||
-	    slash - unc - 2 >= (int)sizeof server) {
-		fprintf(stderr, "my-power: the share is written //SERVER/SHARE\n");
-		return 2;
-	}
-	snprintf(server, sizeof server, "%.*s", (int)(slash - unc - 2), unc + 2);
-	snprintf(share, sizeof share, "%s", slash + 1);
-	if (!safe_name(server, ".-_") || !safe_name(share, ".-_$ ") ||
-	    (user && !safe_name(user, ".-_@\\"))) {
-		fprintf(stderr, "my-power: unusual characters in the share's or user's name\n");
-		return 2;
-	}
-	if (!fgets(pass, sizeof pass, stdin))
-		pass[0] = '\0';
-	pass[strcspn(pass, "\n")] = '\0';
-
-	snprintf(dir, sizeof dir, "/media/%s-%s", server, share);
-	for (char *c = dir + 7; *c; c++)
-		if (*c == ' ' || *c == '$')
-			*c = '_';
-	if (is_mounted(dir)) {
-		printf("%s\n", dir);                 /* already there: just open it */
+	if (!*s || strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
 		return 0;
+	while (*p) {
+		int more = 0;
+
+		if (*p < 0x20 || *p == 0x7f || strchr(",\"'\\:*?<>|~", *p))
+			return 0;
+		if (*p >= 0xc2 && *p <= 0xdf)
+			more = 1;
+		else if (*p >= 0xe0 && *p <= 0xef)
+			more = 2;
+		else if (*p >= 0xf0 && *p <= 0xf4)
+			more = 3;
+		else if (*p >= 0x80)
+			return 0;
+		p++;
+		while (more--)
+			if ((*p++ & 0xc0) != 0x80)
+				return 0;
+	}
+	return 1;
+}
+
+/* \040 and the like in /proc/mounts, in place */
+static void unescape_mount(char *s)
+{
+	char *o = s;
+
+	for (; *s; s++)
+		if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7' &&
+		    s[3] >= '0' && s[3] <= '7') {
+			*o++ = (char)(((s[1] - '0') << 6) | ((s[2] - '0') << 3) | (s[3] - '0'));
+			s += 3;
+		} else
+			*o++ = *s;
+	*o = '\0';
+}
+
+/* What /proc/mounts says is mounted at dir: 0 nothing; 1 something, with
+ * eff = its source as //server/share[/folder] (the folder from the source or
+ * from the option prefixpath=), or "" if the source is no //... */
+static int mount_effective(const char *dir, char *eff, size_t n)
+{
+	char line[4096], dev[PATH_MAX], mnt[PATH_MAX], type[64], opts[2048];
+	FILE *f = fopen("/proc/mounts", "r");
+	int found = 0;
+
+	eff[0] = '\0';
+	while (f && !found && fgets(line, sizeof line, f))
+		if (sscanf(line, "%4095s %4095s %63s %2047s", dev, mnt, type, opts) == 4 &&
+		    strcmp(mnt, dir) == 0) {
+			char *share_end, *pp;
+
+			found = 1;
+			unescape_mount(dev);
+			if (strncmp(dev, "//", 2) != 0)
+				break;
+			snprintf(eff, n, "%s", dev);
+			/* //server/share without a folder: the option prefixpath= has it */
+			share_end = strchr(dev + 2, '/');
+			if (share_end && !strchr(share_end + 1, '/') && (pp = strstr(opts, "prefixpath="))) {
+				char *end = strchr(pp, ',');
+
+				if (end)
+					*end = '\0';
+				unescape_mount(pp + 11);
+				for (char *c = pp + 11; *c; c++)
+					if (*c == '\\')
+						*c = '/';
+				if (pp[11])
+					snprintf(eff + strlen(eff), n - strlen(eff), "/%s", pp + 11);
+			}
+		}
+	if (f)
+		fclose(f);
+	return found;
+}
+
+/* One try: mounts UNC (//server/share or //server/share/sub/dir) at a folder
+ * in /media, put in DIR: /media/SERVER-SHARE~sub~dir. Returns 0 (mounted, or
+ * the same one mounted already), 1 if it failed, with *errnum the number in
+ * mount.cifs's "mount error(N)" (0 if none) and its text in err. */
+static int mount_one(const char *unc, const char *opts, const char *pass, uid_t uid, gid_t gid,
+                     char *dir, size_t dirsize, int *errnum, char *err, size_t errsize)
+{
+	char base[PATH_MAX], eff[PATH_MAX];
+	const char *slash = strchr(unc + 2, '/');
+	int fds[2], st, tries, n = 0;
+	pid_t pid;
+
+	*errnum = 0;
+	err[0] = '\0';
+	/* /media/server-share~sub~dir (spaces and $ as _); a different mount
+	 * with the same name (a folder "a b" and one "a_b") makes -2, -3, ... */
+	snprintf(base, sizeof base, "/media/%s", unc + 2);
+	for (char *c = base + 7; *c; c++)
+		if (*c == '/')
+			*c = '~';
+		else if (*c == ' ' || *c == '$')
+			*c = '_';
+	base[7 + (slash - unc - 2)] = '-';      /* server-share */
+	for (tries = 1; tries <= 9; tries++) {
+		if (tries == 1)
+			snprintf(dir, dirsize, "%s", base);
+		else
+			snprintf(dir, dirsize, "%s-%d", base, tries);
+		if (!mount_effective(dir, eff, sizeof eff))
+			break;
+		if (!eff[0] || strcasecmp(eff, unc) == 0)
+			return 0;                       /* the same, mounted already */
+	}
+	if (tries > 9) {
+		snprintf(err, errsize, "Too many mounts of folders with the same name.\n");
+		return 1;
 	}
 	mkdir("/media", 0755);
 	if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
-		perror("my-power: mount-share");
+		snprintf(err, errsize, "my-power: mount-share: %s\n", strerror(errno));
 		return 1;
 	}
 	if (chown(dir, uid, gid) != 0)
 		perror("my-power: mount-share");
-	/* the files belong to the user; "guest" when there is no user name */
-	snprintf(opts, sizeof opts, "uid=%u,gid=%u,file_mode=0600,dir_mode=0700,"
-	         "nosuid,nodev,noexec,%s%s", (unsigned)uid, (unsigned)gid,
-	         user && *user ? "username=" : "guest", user && *user ? user : "");
+	if (pipe(fds) != 0) {
+		rmdir(dir);
+		return 1;
+	}
 	pid = fork();
 	if (pid == 0) {
 		char *envp[] = { NULL, "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
 		char pw_env[300];
 
+		close(fds[0]);
+		dup2(fds[1], 2);                        /* mount.cifs's complaints come here */
+		close(fds[1]);
 		snprintf(pw_env, sizeof pw_env, "PASSWD=%s", pass);
 		envp[0] = pw_env;
 		if (setuid(0) != 0)
@@ -209,14 +311,121 @@ static int mount_share(const char *unc, const char *user)
 		       (char *)NULL, envp);
 		_exit(127);
 	}
-	memset(pass, 0, sizeof pass);
+	close(fds[1]);
+	if (pid > 0) {
+		ssize_t r;
+		char drop[256];
+
+		while (n < (int)errsize - 1 && (r = read(fds[0], err + n, errsize - 1 - n)) > 0)
+			n += r;
+		err[n] = '\0';
+		while (read(fds[0], drop, sizeof drop) > 0)
+			;                               /* (the rest is dropped) */
+	}
+	close(fds[0]);
 	if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+		const char *e = strstr(err, "mount error(");
+
+		if (e)
+			*errnum = atoi(e + 12);
 		rmdir(dir);
+		return 1;
+	}
+	return 0;
+}
+
+static int mount_share(const char *unc, const char *user)
+{
+	char server[80], share[80], path[SHARE_PATH_MAX + 2] = "", opts[256], pass[256] = "";
+	char *segs[SHARE_PATH_MAX], copy[SHARE_PATH_MAX + 2];
+	char target[PATH_MAX], dir[PATH_MAX], err[1024] = "";
+	const char *slash, *slash2;
+	int nseg = 0, rc = 1, tries[3], ntries = 0;
+	uid_t uid = getuid();
+	gid_t gid = getgid();
+
+	/* //server/share, or (1.13.0) //server/share/sub/dir: that folder alone
+	 * is mounted. Server and share: letters, digits and . _ - $ only; the
+	 * folders: folder_name_ok, none empty. */
+	if (strncmp(unc, "//", 2) != 0 || !(slash = strchr(unc + 2, '/')) ||
+	    slash - unc - 2 >= (int)sizeof server) {
+		fprintf(stderr, "my-power: the share is written //SERVER/SHARE\n");
+		return 2;
+	}
+	snprintf(server, sizeof server, "%.*s", (int)(slash - unc - 2), unc + 2);
+	slash2 = strchr(slash + 1, '/');
+	snprintf(share, sizeof share, "%.*s", slash2 ? (int)(slash2 - slash - 1) : (int)sizeof share,
+	         slash + 1);
+	if (slash2) {
+		if (strlen(slash2 + 1) > SHARE_PATH_MAX) {
+			fprintf(stderr, "my-power: the folder's path is too long\n");
+			return 2;
+		}
+		snprintf(path, sizeof path, "%s", slash2 + 1);
+	}
+	if (!safe_name(server, ".-_") || !safe_name(share, ".-_$ ") ||
+	    (user && !safe_name(user, ".-_@\\"))) {
+		fprintf(stderr, "my-power: unusual characters in the share's or user's name\n");
+		return 2;
+	}
+	snprintf(copy, sizeof copy, "%s", path);
+	for (char *p = copy; slash2 && p; ) {
+		char *next = strchr(p, '/');
+
+		if (next)
+			*next = '\0';
+		if (!folder_name_ok(p) || nseg >= SHARE_PATH_MAX) {
+			fprintf(stderr, "my-power: unusual characters in the folder's name\n");
+			return 2;
+		}
+		segs[nseg++] = p;
+		p = next ? next + 1 : NULL;
+	}
+	if (!fgets(pass, sizeof pass, stdin))
+		pass[0] = '\0';
+	pass[strcspn(pass, "\n")] = '\0';
+
+	/* the files belong to the user; "guest" when there is no user name */
+	snprintf(opts, sizeof opts, "uid=%u,gid=%u,file_mode=0600,dir_mode=0700,"
+	         "nosuid,nodev,noexec,%s%s", (unsigned)uid, (unsigned)gid,
+	         user && *user ? "username=" : "guest", user && *user ? user : "");
+
+	/* the folder; if the server refuses it (a link to a file, a folder that
+	 * isn't there, a server that can't do prefix paths): the folder above,
+	 * then the whole share; the caller opens what is left inside */
+	tries[ntries++] = nseg;
+	if (nseg >= 2)
+		tries[ntries++] = nseg - 1;
+	if (nseg >= 1)
+		tries[ntries++] = 0;
+	for (int t = 0; t < ntries && rc; t++) {
+		int k = tries[t], errnum = 0;
+
+		snprintf(target, sizeof target, "//%s/%s", server, share);
+		for (int i = 0; i < k; i++)
+			snprintf(target + strlen(target), sizeof target - strlen(target), "/%s", segs[i]);
+		rc = mount_one(target, opts, pass, uid, gid, dir, sizeof dir, &errnum, err, sizeof err);
+		if (rc == 0) {
+			printf("%s\n", dir);
+			if (k < nseg) {                 /* what is left of the folder, inside the mount */
+				for (int i = k; i < nseg; i++)
+					printf("%s%s", i > k ? "/" : "", segs[i]);
+				printf("\n");
+			}
+		} else if (errnum != 2 && errnum != 20 && errnum != 22 && errnum != 5 && errnum != 121) {
+			/* ENOENT, ENOTDIR, EINVAL, EIO and EREMOTEIO: try the folder above;
+			 * anything else (wrong password, server away) won't change */
+			break;
+		}
+	}
+	memset(pass, 0, sizeof pass);
+	if (rc != 0) {
+		if (err[0])
+			fputs(err, stderr);
 		fprintf(stderr, "The share could not be opened (wrong name or password, "
 		        "or the server can't be reached).\n");
 		return 1;
 	}
-	printf("%s\n", dir);
 	return 0;
 }
 
@@ -428,7 +637,7 @@ int main(int argc, char **argv)
 		return switch_user();
 	else {
 		fprintf(stderr, "usage: my-power reboot|poweroff|suspend|hibernate [--check]|"
-		        "eject /media/NAME|brightness up|down|mount-share //SERVER/SHARE [USER]|"
+		        "eject /media/NAME|brightness up|down|mount-share //SERVER/SHARE[/FOLDER] [USER]|"
 		        "switch-user\n");
 		return 2;
 	}
