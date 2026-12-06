@@ -33,6 +33,14 @@
  * the program inserted or deleted (a log appended to at the caret): the
  * caret is read when it jumps, not when the text carries it
  * (caret_text_moved).
+ *
+ * (1.14.0) A Find bar: the focus stays in its field (a one-line text) and
+ * the program moves the caret or selection of another text in the same
+ * window (the match). The line of the match is read once the moves stop,
+ * after the letter typed in the field (caret_match_texts, caret_match_at):
+ * only after a key in the field, not when that text only went along with
+ * text put into it, not again for the same match made longer by the next
+ * letter; Enter, F3, Ctrl+G (caret_match_next) read each new match.
  */
 #ifndef MY_READER_CARET_H
 #define MY_READER_CARET_H
@@ -222,6 +230,76 @@ static inline enum caret_unit caret_program_unit(int command, gint64 focus_ago, 
 	if (!command && lo <= at && at <= hi)
 		return CARET_NONE;
 	return CARET_LINE;
+}
+
+/* (1.14.0) A Find bar: is the focus a find field and the text OTHER (not
+ * the focus) one whose caret it moves? The focus: an editable text of one
+ * line (FOCUS_EDITABLE, FOCUS_ONE_LINE: not multi-line; GTK's entries,
+ * Chromium's fields and its own find bar), no password field nor terminal
+ * (FOCUS_SECRET); the other text: not of one line (a text view, a text
+ * area, a page's paragraph: OTHER_ONE_LINE), no password field nor terminal
+ * (OTHER_SECRET), in the same window (SAME_WINDOW) */
+static inline int caret_match_texts(int focus_editable, int focus_one_line, int focus_secret,
+                                    int other_one_line, int other_secret, int same_window)
+{
+	return focus_editable && focus_one_line && !focus_secret && !other_one_line && !other_secret &&
+	       same_window;
+}
+
+/* (1.14.0) Is the key SYM (MODS) one that finds the next match (Enter,
+ * Shift+Enter: the previous one; F3, Ctrl+G, any command key)? Then a match
+ * in the same paragraph of a page is read again (caret_match_at's SAME) */
+static inline int caret_match_next(KeySym sym, unsigned int mods)
+{
+	return sym == XK_Return || sym == XK_KP_Enter || caret_key_command(sym, mods);
+}
+
+/* (1.14.0) Where the match a Find bar moved to is (the offset whose line is
+ * read), or -1: nothing to read. KEY: the moves began just after a key (in
+ * the find field; else they are the program's own, in a text that isn't
+ * the focus: not read); NEXT: that key finds the next match
+ * (caret_match_next); the other text's caret went from FROM to AT (FROM -1:
+ * not known, the text is new or a page's paragraph, whose caret Chromium
+ * doesn't tell), its selection from OS..OE to NS..NE; CHANGED: its text
+ * changed in these moves, which would have carried the caret to LO..HI;
+ * SAME: (FROM not known) the match is in the paragraph read last. Read:
+ * the start of what is selected now (the match), else the caret. Not read:
+ * nothing changed, only the selection went away, the same match made longer
+ * or shorter (its start stays: the next letter typed), the caret only went
+ * along with the text (a filter that puts in only the lines found, a log)
+ * or what got selected was just inserted; with FROM not known, a text that
+ * changed (it can't be told) or (without NEXT) the paragraph read last. */
+static inline int caret_match_at(int key, int next, int same, int from, int at,
+                                 int os, int oe, int ns, int ne, int changed, int lo, int hi)
+{
+	int pos;
+
+	if (!key)
+		return -1;
+	if (os > oe) { int x = os; os = oe; oe = x; }
+	if (ns > ne) { int x = ns; ns = ne; ne = x; }
+	pos = ns != ne ? ns : at;
+	if (pos < 0)
+		return -1;
+	if (from < 0) {
+		if (changed || (same && !next))
+			return -1;
+		return pos;
+	}
+	if (!changed)
+		lo = hi = from;
+	if (ns != ne) {
+		if (ns == os && ne == oe && at == from)
+			return -1;
+		if (os != oe && ns == os)
+			return -1;
+		if (changed && lo < hi && lo <= ns && ne <= hi)
+			return -1;
+		return ns;
+	}
+	if (at == from || (lo <= at && at <= hi))
+		return -1;
+	return at;
 }
 
 /* The selection went from OS..OE to NS..NE (character offsets, end not

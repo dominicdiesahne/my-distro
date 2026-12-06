@@ -945,6 +945,7 @@ key that moved it, like NVDA:
 | (1.12.0) a click | the line it put the caret on |
 | a drag, a double click, Shift+click | what got selected, once the button is let go |
 | (1.13.0) the program itself: a page's script, Find next (F3, Ctrl+G), Ctrl+Z / Ctrl+Y, any key that neither moves the caret nor edits | the line it put the caret on, or what it selected ("abc selected", all of it) |
+| (1.14.0) a Find bar: the focus in its field, the match selected in another text of the window (a letter typed, Enter for the next match) | the letter, then the line of the match (in a page: its paragraph, and the reading line goes there) |
 
 A click that also gives the text the focus says only the focus (the field
 and its text, as before), not the line once more; what it selected, if
@@ -964,15 +965,39 @@ along with text the program inserted or deleted: text inserted before the
 caret or right at it (a log appended to at the end where the caret is, a
 text put in anew), or deleted before it, carries the caret; only a caret
 that lands elsewhere has jumped and is read. What gets selected just as it
-is inserted (a completion) is not read either. A Find bar that keeps the
-focus in its own field doesn't have the text's caret read (it isn't the
-focus); Find next by a key in the text is. Nothing is
+is inserted (a completion) is not read either. Find next by a key in the
+text is read that way, and (1.14.0) the match a Find bar selects while
+it keeps the focus in its own field (below; 1.13.0 didn't read it). Nothing is
 read in password fields, in browse mode on a page (the reading line is the
 reader's own there, the keys above are Chromium's and move only its caret),
 for Up / Down in spin buttons and combo boxes (their value or entry is
 said), and in terminals: xterm isn't on the accessibility bus, `my-term`
 says what a key changed and (1.13.0) reads the caret on a shell's command
 line the same way from its copy of the screen (see above).
+
+(1.14.0) A Find bar that keeps the focus in its own field (a text field of
+one line: GTK's entries, Chromium's Ctrl+F bar, a page's own search field)
+and selects the match in another text of the same window (a text view, a
+text area, a page) has the match read, like NVDA and Orca do: the letter
+typed is said as before, then, once the other text's caret and selection
+have been still for 0.4 s, the line the match is on (the start of what is
+selected, else the caret), once. Only after a key in the field (not when
+the program moves that text by itself); not again when the next letter
+only makes the same match longer (its start stays: "g", "Pears are
+green", "r"); Enter (or F3, Ctrl+G) for the next match reads that one's
+line each time; no match, nothing more (what the program says about it,
+if it is a label that changes, is read as before); not when that text
+only went along with text the program put into it (System logs' search,
+which shows only the lines found, puts the whole text in anew: nothing is
+read there); not when the other text is a field of one line, a password
+field or a terminal, nor when the focus left the field before the moves
+stopped (Escape: the focus is said). In Chromium's own Find bar the match
+is in the page: Chromium names the paragraph it went to (not where in it),
+so the paragraph is read, the reader's reading line goes there
+(Ctrl+Shift+Down goes on after it), and the next letter typed doesn't read
+the same paragraph again (Enter does). The image has no GTK editor with a
+Find bar of its own (the text editors are nano and Neovim in xterm), so
+GTK's case is any GTK program's that works so.
 
 (1.9.0) Ctrl+Shift+F7 opens a list of the page's headings, each with its
 level; Left and Right switch to the list of its links and back. The reader
@@ -1787,7 +1812,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
-bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads; no VM, seconds
+bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
@@ -1858,7 +1883,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   own first button), (1.13.0) when the program itself moves it (the line
   or the selection, once its moves stop; not when the caret only goes along
   with text the program inserts, nor with a focus change), not in browse
-  mode. In terminals (xterm isn't on the accessibility bus) (1.13.0)
+  mode; (1.14.0) the line of the match a Find bar selects in another text
+  while the focus stays in its field (only after a key there; a page's
+  match in Chromium's own Find bar by its paragraph, as Chromium doesn't
+  say where in the paragraph it is; a text the program fills anew with
+  each letter, like System logs' filter, isn't read). In terminals (xterm
+  isn't on the accessibility bus) (1.13.0)
   `my-term` reads the caret on a command line from its copy of the screen
   by the keys bash and BusyBox ash use; a program with other line-editing
   keys, a click, or (1.14.0: only without the shell's prompt markers,

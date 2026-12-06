@@ -41,7 +41,9 @@
  *     a Chromium window comes to the front with a text field focused
  *     ("The focus in a window that comes to the front"). 1.12.0: also the
  *     line a click put the caret on, what a drag selected; 1.13.0: the
- *     line (or selection) the program itself moved the caret to
+ *     line (or selection) the program itself moved the caret to; 1.14.0:
+ *     the line of the match a Find bar selects in another text while the
+ *     focus stays in its field ("The match a Find bar moves to")
  *   - (1.12.0) announcements (AT-SPI's object:announcement): alerts a
  *     program shows that aren't a window of their own, e.g. the Settings
  *     app's warning that the keyboard couldn't be reserved
@@ -2362,6 +2364,20 @@ static gint64 burst_when;            /* when they began, */
 static int burst_free, burst_command; /* with no key nor click then / with a command key */
 static guint caret_timer;
 
+/* (1.14.0) a Find bar (see "The match a Find bar moves to") */
+static int find_field;               /* the focus is a field a Find bar may have */
+static AtspiAccessible *match_obj;   /* the other text whose caret moves, */
+static int match_at = -1;            /* its caret as last seen (-1: not known), */
+static int match_ss, match_se;       /* its selection then, */
+static int match_from = -1, match_os, match_oe; /* both before the moves not read yet, */
+static int match_lo = -1, match_hi = -1; /* where their text changes carried it, */
+static int match_burst, match_changed; /* moves not read yet, with text changes, */
+static int match_key, match_next;    /* begun just after a key, one that finds the next */
+static int match_hint = -1;          /* the caret a caret event of theirs named */
+static AtspiAccessible *match_field; /* the focus when they began */
+static AtspiAccessible *match_said;  /* the paragraph of a page whose match was read last */
+static guint match_timer;
+
 /* A raw key press: noted with the modifiers (still down now, the raw event
  * comes at once) */
 static void key_pressed(int keycode)
@@ -2431,6 +2447,32 @@ static void text_selection(AtspiText *t, int caret, int *s, int *e)
 	}
 }
 
+/* (1.14.0) Is A, with the focus, a field a Find bar may have: an editable
+ * text of one line (caret_match_texts)? */
+static int is_find_field(AtspiAccessible *a)
+{
+	AtspiRole r = atspi_accessible_get_role(a, NULL);
+	int one_line = !has_state(a, ATSPI_STATE_MULTI_LINE) &&
+	               (has_state(a, ATSPI_STATE_SINGLE_LINE) || r == ATSPI_ROLE_ENTRY || r == ATSPI_ROLE_TEXT);
+
+	return caret_match_texts(has_state(a, ATSPI_STATE_EDITABLE), one_line,
+	                         r == ATSPI_ROLE_PASSWORD_TEXT || r == ATSPI_ROLE_TERMINAL, 0, 0, 1);
+}
+
+/* (1.14.0) The focus moved: no text followed for a Find bar (its caret is
+ * not known any more) */
+static void match_forget(void)
+{
+	if (match_timer)
+		g_source_remove(match_timer);
+	match_timer = 0;
+	match_burst = 0;
+	set_object(&match_obj, NULL);
+	set_object(&match_said, NULL);
+	match_at = -1;
+	match_hint = -1;
+}
+
 /* The focus went to A: its caret and selection are where moves start */
 static void caret_follow(AtspiAccessible *a)
 {
@@ -2445,6 +2487,8 @@ static void caret_follow(AtspiAccessible *a)
 	caret_at = -1;
 	sel_start = sel_end = 0;
 	burst_from = burst_lo = burst_hi = -1;
+	match_forget();                   /* (1.14.0) */
+	find_field = t && is_find_field(a);
 	if (t) {
 		caret_at = atspi_text_get_caret_offset(t, NULL);
 		text_selection(t, caret_at, &sel_start, &sel_end);
@@ -2664,11 +2708,15 @@ static void caret_event(AtspiAccessible *a)
  * caret, for a move of the program's (caret_say); in the focus' text it
  * begins or lengthens a burst of moves like a caret event (text inserted
  * after the caret doesn't move it: nothing to read then) */
+static void match_event(AtspiAccessible *a, int hint, int pos, int len, int inserted);
+
 static void caret_text_event(AtspiEvent *e, int inserted)
 {
 	caret_event(e->source);
 	if (e->source && e->source == caret_obj)
 		caret_text_moved(&burst_lo, &burst_hi, e->detail1, e->detail2, inserted);
+	else                              /* (1.14.0: in the text a Find bar searches) */
+		match_event(e->source, -1, e->detail1, e->detail2 > 0 ? e->detail2 : 1, inserted);
 }
 
 /* (1.12.0) The button was let go: a drag's moves are read now */
@@ -2682,15 +2730,208 @@ static void caret_released(void)
 	caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
 }
 
+/* --- The match a Find bar moves to (1.14.0) -------------------------------------------- */
+
+/* A Find bar keeps the focus in its own field (GTK's search entries,
+ * Chromium's Ctrl+F bar, a page's search field) while the program moves the
+ * caret or the selection of the text searched (a text view, a text area, a
+ * page) to the match. That text isn't the focus, so its caret isn't read
+ * above; like NVDA and Orca the reader reads the line of the match:
+ *
+ *   - the focus is an editable text of one line (find_field, worked out
+ *     when the focus moves), the text whose caret moved or whose selection
+ *     changed another one, not of one line, no password field nor
+ *     terminal, in the same window (the same top-level object; or of the
+ *     same program, in its active window: a find bar of its own);
+ *   - the moves began just after a key (in the field: a letter typed,
+ *     Backspace, Enter, F3; one that finds the next match: caret_match_next)
+ *     and have been still for CARET_PROGRAM_QUIET_MS; the focus is still
+ *     the field then (Escape that closes the bar and gives the text the
+ *     focus: the focus is said);
+ *   - read: the line at the start of what is selected (the match), else at
+ *     the caret, with say_unit, once; the letter typed was said as it came
+ *     (on_insert), so the line comes after it. Not read (caret_match_at):
+ *     no change, the same match made longer by the next letter (its start
+ *     stays; Enter for the next one is read), a caret that only went along
+ *     with text the program put in (a filter like System logs' search,
+ *     which shows only the lines found: the whole text put in anew), no
+ *     match (nothing moves; what the program says or shows about it, if
+ *     it is a label that changes, is read as before).
+ *
+ * A page's paragraph (a page in Chromium, not editable): Chromium says
+ * where Find (Ctrl+F) went with a caret event on the paragraph of the match
+ * (its "scrolled to anchor"; the offset it names isn't the match's), so
+ * each burst counts as a jump; there the reader's reading line goes to it
+ * (Ctrl+Shift+Down goes on from there) and is read, as Ctrl+Shift+End
+ * would; the next letter typed (no Enter) doesn't read the same paragraph
+ * again. */
+
+/* The top-level object A is in (a window: the child of its application) */
+static AtspiAccessible *top_of(AtspiAccessible *a)
+{
+	AtspiAccessible *p = a ? g_object_ref(a) : NULL;
+
+	for (int depth = 0; p && depth < 100; depth++) {
+		AtspiAccessible *up = atspi_accessible_get_parent(p, NULL);
+		AtspiRole r = up ? atspi_accessible_get_role(up, NULL) : ATSPI_ROLE_INVALID;
+
+		if (!up || r == ATSPI_ROLE_APPLICATION || r == ATSPI_ROLE_DESKTOP_FRAME || r == ATSPI_ROLE_INVALID) {
+			if (up)
+				g_object_unref(up);
+			return p;
+		}
+		g_object_unref(p);
+		p = up;
+	}
+	return p;
+}
+
+/* Are A and B in the same window (or of the same program, A in its active
+ * window)? */
+static int same_window(AtspiAccessible *a, AtspiAccessible *b)
+{
+	AtspiAccessible *ta = top_of(a), *tb = top_of(b);
+	int r = ta && ta == tb;
+
+	if (!r && ta && tb) {
+		AtspiAccessible *pa = atspi_accessible_get_parent(ta, NULL), *pb = atspi_accessible_get_parent(tb, NULL);
+
+		r = pa && pa == pb && has_state(ta, ATSPI_STATE_ACTIVE);
+		if (pa)
+			g_object_unref(pa);
+		if (pb)
+			g_object_unref(pb);
+	}
+	if (ta)
+		g_object_unref(ta);
+	if (tb)
+		g_object_unref(tb);
+	return r;
+}
+
+/* Is A (not the focus) a text a Find bar in the focus moves the caret of? */
+static int match_text(AtspiAccessible *a)
+{
+	AtspiRole r;
+	AtspiText *t;
+
+	if (!find_field || !a || !focused || a == focused || a == caret_obj)
+		return 0;
+	r = atspi_accessible_get_role(a, NULL);
+	if (!caret_match_texts(1, 1, 0, has_state(a, ATSPI_STATE_SINGLE_LINE),
+	                       r == ATSPI_ROLE_PASSWORD_TEXT || r == ATSPI_ROLE_TERMINAL, 1))
+		return 0;
+	if (!(t = atspi_accessible_get_text_iface(a)))
+		return 0;
+	g_object_unref(t);
+	return same_window(a, focused);
+}
+
+/* Is A a page's paragraph (in Chromium's page, not editable)? */
+static int page_text(AtspiAccessible *a)
+{
+	AtspiAccessible *doc;
+
+	if (has_state(a, ATSPI_STATE_EDITABLE) || !(doc = doc_of(a)))
+		return 0;
+	g_object_unref(doc);
+	return 1;
+}
+
+/* The moves have stopped: read the line of the match */
+static gboolean match_say(gpointer d)
+{
+	AtspiAccessible *a = match_obj;
+	AtspiText *t;
+	int at, ss, se, pos, page;
+
+	(void)d;
+	match_timer = 0;
+	match_burst = 0;
+	if (!a || !(t = atspi_accessible_get_text_iface(a)))
+		return G_SOURCE_REMOVE;
+	page = page_text(a);
+	at = atspi_text_get_caret_offset(t, NULL);
+	if (at < 0)                       /* (Chromium: a paragraph it went to, a text */
+		at = match_hint;          /* field without the focus may not tell) */
+	text_selection(t, at, &ss, &se);
+	pos = caret_match_at(match_key, match_next, page && a == match_said, match_from, at,
+	                     match_os, match_oe, ss, se, match_changed, match_lo, match_hi);
+	match_at = at;
+	match_ss = ss;
+	match_se = se;
+	if (pos < 0 || !focused || focused != match_field || !match_text(a)) {
+		g_object_unref(t);
+		return G_SOURCE_REMOVE;
+	}
+	if (page) {
+		set_object(&match_said, a);
+		set_object(&moved_to, a); /* (the reading line goes there) */
+		if (browser_active && lines_ready() && line_index(a) >= 0) {
+			line_fresh = 0;
+			item_at = -1;
+			say(LINE(line_at)->text);
+			g_object_unref(t);
+			return G_SOURCE_REMOVE;
+		}
+	}
+	say_unit(t, pos, ATSPI_TEXT_GRANULARITY_LINE);
+	g_object_unref(t);
+	return G_SOURCE_REMOVE;
+}
+
+/* A's caret moved (HINT: to there, -1: not said), its selection changed or
+ * (LEN > 0) text was inserted (INSERTED) or deleted at POS: if it is the
+ * text a Find bar searches, its moves are read once they stop */
+static void match_event(AtspiAccessible *a, int hint, int pos, int len, int inserted)
+{
+	/* (text changes matter in moves that are read: after a key; a page
+	 * that loads while the address bar has the focus has many) */
+	if (!find_field || (len > 0 && !match_burst && !key_recent()) || !match_text(a))
+		return;
+	if (a != match_obj) {             /* (the latest text counts) */
+		set_object(&match_obj, a);
+		match_at = -1;
+		match_ss = match_se = 0;
+		match_burst = 0;
+	}
+	if (!match_burst) {
+		enum caret_cause cause = caret_cause(g_get_monotonic_time(), key_sym != NoSymbol, key_when, key_held,
+		                                     button_known, button_when, button_held);
+
+		match_burst = 1;
+		match_key = cause == CAUSE_KEY;
+		match_next = match_key && caret_match_next(key_sym, key_mods);
+		set_object(&match_field, focused);
+		if (page_text(a))
+			match_at = -1;    /* (Chromium doesn't tell a paragraph's caret) */
+		match_from = match_lo = match_hi = match_at;
+		match_os = match_ss;
+		match_oe = match_se;
+		match_changed = 0;
+		match_hint = -1;
+	}
+	if (len > 0) {
+		match_changed = 1;
+		caret_text_moved(&match_lo, &match_hi, pos, len, inserted);
+	}
+	if (hint >= 0)
+		match_hint = hint;
+	if (match_timer)
+		g_source_remove(match_timer);
+	match_timer = g_timeout_add(CARET_PROGRAM_QUIET_MS, match_say, NULL);
+}
+
 /* The caret moved (a click into the text, caret browsing): reading goes on
  * from there; (1.11.0) in the focus' text it is read (1.12.0: after a click
- * too) */
+ * too; 1.14.0: in the text a Find bar searches) */
 static void on_caret(AtspiEvent *e, void *d)
 {
 	(void)d;
 	if (browser_active && e->source)
 		set_object(&moved_to, e->source);
 	caret_event(e->source);
+	match_event(e->source, e->detail1, 0, 0, 0);
 }
 
 /* (1.11.0) The selection changed (Ctrl+A doesn't always move the caret) */
@@ -2698,6 +2939,7 @@ static void on_text_selection(AtspiEvent *e, void *d)
 {
 	(void)d;
 	caret_event(e->source);
+	match_event(e->source, -1, 0, 0, 0);
 }
 
 /* (1.11.0) Text deleted in the focus: by Backspace, what it deleted; by

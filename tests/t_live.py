@@ -1540,6 +1540,7 @@ STEPS = {
     "log": T + "var n = 0; var iv = setInterval(function () { n++; t.setRangeText(String.fromCharCode(10) + "
            "'Log line ' + n, t.value.length, t.value.length, 'end'); if (n >= 8) clearInterval(iv); }, 300); 8",
     "focus": "var f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 3); 3",
+    "find": "document.getElementById('ff').focus(); 0",
 }
 pages = [p for p in json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=10))
          if p.get("type") == "page"]
@@ -1599,8 +1600,26 @@ CLICKP = base64.b64encode(b'<!doctype html><html><head><title>Click page</title>
                           b'<p><textarea aria-label="Jotter" rows="6" cols="30" '
                           b'style="font: 20px/30px monospace; padding: 0; border: 1px solid">'
                           b'Row one text\nRow two words\nRow three here\nRow four end</textarea></p>'
+                          # (1.14.0) a find field of the page's own, which
+                          # selects the match in the text area below without
+                          # giving it the focus (Enter: the next one), and
+                          # two paragraphs for Chromium's own Find (Ctrl+F)
+                          b'<p><input aria-label="Findfield" id="ff"></p>'
+                          b'<p><textarea aria-label="Haystack" id="hs" rows="5" cols="30">'
+                          b'Apples are red\nPears are green\nPlums are blue\nGrapes are green</textarea></p>'
+                          b'<p>Zebra quokka meadow</p><p>Second quokka here</p>'
+                          b'<script>var ff = document.getElementById("ff"), hs = document.getElementById("hs");'
+                          b'function find(from) { var q = ff.value; if (!q) return;'
+                          b' var i = hs.value.indexOf(q, from); if (i < 0) i = hs.value.indexOf(q);'
+                          b' if (i >= 0) hs.setSelectionRange(i, i + q.length); }'
+                          b'ff.addEventListener("input", function () { find(0); });'
+                          b'ff.addEventListener("keydown", function (e) { if (e.key === "Enter") {'
+                          b' e.preventDefault(); find(hs.selectionEnd); } });</script>'
                           b'</body></html>').decode()
-vm.run('echo %s | base64 -d > /tmp/click.html; chmod 644 /tmp/click.html' % CLICKP, 30)
+vm.run('rm -f /tmp/click.b64', 30)                # (1.14.0: longer, in parts like the tools)
+for i in range(0, len(CLICKP), 600):
+    vm.run('printf %s ' + CLICKP[i:i + 600] + ' >> /tmp/click.b64', 30)
+vm.run('base64 -d /tmp/click.b64 > /tmp/click.html; chmod 644 /tmp/click.html', 30)
 vm.run(as_user('(chromium --user-data-dir=/tmp/chr-profile --remote-debugging-port=9222 file:///tmp/click.html '
                '>/tmp/chr.log 2>&1 &)'), 30)
 time.sleep(90)
@@ -1660,6 +1679,45 @@ m = cdp_says('focus', 'the page moves the focus to the text field and selects in
 check('... the field is said', said_since(m), 'Jotfield')
 check('... not what got selected (it came with the focus)',
       'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=0')
+# 1.14.0: a Find bar keeps the focus in its field and selects the match in
+# another text: the letter typed is said, then the line of the match, once;
+# the next letter that only makes the same match longer reads nothing more;
+# Enter (find next) reads each new match's line; no match, nothing. Here the
+# page's own find field (a script selects in the text area "Haystack"
+# without focusing it), then Chromium's own Find bar (Ctrl+F), whose match
+# is a page's paragraph: read, and the reading line goes there.
+m = cdp_says('find', 'the page\'s find field gets the focus')
+check('... it is said', said_since(m), 'Findfield')
+m = mark(); vm.type('g'); time.sleep(5)
+check('a letter typed in the find field is said once', said_x(m, 'g'), 'N=1')
+check('... then the line of the match in the text area, once', said_x(m, 'Pears are green'), 'N=1')
+check('... in that order', 'echo O=$(' + said_since(m) + ' | grep -x -E "g|Pears are green" | tr "\\n" /)',
+      'O=g/Pears are green/')
+check('... nothing else is selected aloud', 'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=0')
+m = mark(); vm.type('r'); time.sleep(5)
+check('the next letter (the same match, longer) is said', said_x(m, 'r'), 'N=1')
+check('... not the line again', 'echo N=$(' + said_since(m) + ' | grep -c "are green")', 'N=0')
+m = key_says('ret', 'Enter (find next): the next match\'s line', 'Grapes are green')
+check('... only that', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=1')
+key_says('ret', 'Enter again (round to the first): its line', 'Pears are green')
+m = mark(); vm.type('x'); time.sleep(5)
+check('no match: only the letter', 'echo N=$(' + said_since(m) + ' | grep -c "are ")', 'N=0')
+check('... the letter is said', said_x(m, 'x'), 'N=1')
+vm.shot(SHOTS + '/14a-reader-find-field.png')
+m = mark(); vm.keys('ctrl-f'); time.sleep(5)
+check('Chromium\'s Find bar (Ctrl+F) gets the focus (nothing found yet)',
+      'echo N=$(' + said_since(m) + ' | grep -c quokka)', 'N=0')
+m = mark(); vm.type('quokka'); time.sleep(6)
+vm.shot(SHOTS + '/14b-reader-chromium-find.png')
+check('typing in it reads the paragraph of the first match', said_x(m, 'Zebra quokka meadow'), 'N=1')
+check('... once, not after every letter', 'echo N=$(' + said_since(m) + ' | grep -c "quokka")', 'N=1')
+key_says('ret', 'Enter (find next): the next match\'s paragraph', 'Second quokka here')
+# (Escape closes the bar; Chromium gives the page the focus at the match:
+# browse mode, the reading line there)
+vm.keys('esc'); time.sleep(5)
+m = mark(); vm.keys('ctrl-shift-end'); time.sleep(5)
+check('the reading line is at the match: Ctrl+Shift+End reads its paragraph',
+      said_x(m, 'Second quokka here'), 'N=1')
 # 1.12.0: the Settings app's warning that the keyboard couldn't be reserved
 # for the password dialog is an alert and announced: my-reader says it.
 # Another program holds the keyboard (/tmp/grab.py: XGrabKeyboard); giving

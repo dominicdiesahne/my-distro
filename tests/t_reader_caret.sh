@@ -5,7 +5,8 @@
 # the names said for a character alone, and (1.12.0) whether a key or a
 # click moved the caret and what a click reads, (1.13.0) which keys edit or
 # are commands, where text changes carry the caret and what a move of the
-# program's reads. Needs gcc and the X11 and GLib
+# program's reads, (1.14.0) when and where the match a Find bar moved to
+# in another text is read. Needs gcc and the X11 and GLib
 # headers: bash tests/t_reader_caret.sh
 # What AT-SPI programs (GTK, Chromium) report and what the reader then says
 # is checked on the live system (tests/t_live.py).
@@ -224,6 +225,62 @@ int main(void)
 	   caret_program_unit(1, FAR, 50, 45, 50, 50, 45, 45, 45, 45), CARET_LINE);
 	is("Ctrl+Z put deleted text back, selected: what is selected",
 	   caret_program_unit(1, FAR, 50, 58, 50, 50, 50, 58, 50, 58), CARET_ALL);
+
+	/* (1.14.0) a Find bar: the focus in its field, the match in another text */
+	is("a find field (one line) and a text view: read", caret_match_texts(1, 1, 0, 0, 0, 1), 1);
+	is("... the focus not editable: not", caret_match_texts(0, 1, 0, 0, 0, 1), 0);
+	is("... the focus a text area (more lines): not", caret_match_texts(1, 0, 0, 0, 0, 1), 0);
+	is("... the focus a password field or terminal: not", caret_match_texts(1, 1, 1, 0, 0, 1), 0);
+	is("... the other text of one line (another field): not", caret_match_texts(1, 1, 0, 1, 0, 1), 0);
+	is("... the other text a password field or terminal: not", caret_match_texts(1, 1, 0, 0, 1, 1), 0);
+	is("... in another window: not", caret_match_texts(1, 1, 0, 0, 0, 0), 0);
+	is("Enter finds the next match", caret_match_next(XK_Return, 0), 1);
+	is("Shift+Enter (the previous one)", caret_match_next(XK_Return, ShiftMask), 1);
+	is("keypad Enter", caret_match_next(XK_KP_Enter, 0), 1);
+	is("F3", caret_match_next(XK_F3, 0), 1);
+	is("Ctrl+G", caret_match_next(XK_g, ControlMask), 1);
+	is("a typed letter doesn't", caret_match_next(XK_e, 0), 0);
+	is("Backspace doesn't", caret_match_next(XK_BackSpace, 0), 0);
+	/* caret_match_at(key, next, same, from, at, os, oe, ns, ne, changed, lo, hi) */
+	is("a letter typed: the match selected elsewhere, its start",
+	   caret_match_at(1, 0, 0, 0, 33, 0, 0, 30, 33, 0, 0, 0), 30);
+	is("... the text seen for the first time (caret not known): the match",
+	   caret_match_at(1, 0, 0, -1, 33, 0, 0, 30, 33, 0, -1, -1), 30);
+	is("... the ends the other way round", caret_match_at(1, 0, 0, 0, 30, 0, 0, 33, 30, 0, 0, 0), 30);
+	is("no key just before (the program's own move in a text not the focus): nothing",
+	   caret_match_at(0, 0, 0, 0, 33, 0, 0, 30, 33, 0, 0, 0), -1);
+	is("the next letter makes the same match longer: nothing",
+	   caret_match_at(1, 0, 0, 33, 34, 30, 33, 30, 34, 0, 33, 33), -1);
+	is("... Backspace makes it shorter: nothing",
+	   caret_match_at(1, 0, 0, 34, 33, 30, 34, 30, 33, 0, 34, 34), -1);
+	is("the next letter: the first match is further on: its start",
+	   caret_match_at(1, 0, 0, 33, 64, 30, 33, 60, 64, 0, 33, 33), 60);
+	is("Enter: the next match", caret_match_at(1, 1, 0, 64, 84, 60, 64, 80, 84, 0, 64, 64), 80);
+	is("Enter: the next match before (wrapped round)", caret_match_at(1, 1, 0, 84, 34, 80, 84, 30, 34, 0, 84, 84), 30);
+	is("Enter, only one match (the same selection): nothing",
+	   caret_match_at(1, 1, 0, 34, 34, 30, 34, 30, 34, 0, 34, 34), -1);
+	is("no match (nothing changed): nothing", caret_match_at(1, 0, 0, 34, 34, 30, 34, 30, 34, 0, 34, 34), -1);
+	is("only the selection went away: nothing", caret_match_at(1, 0, 0, 34, 34, 30, 34, 34, 34, 0, 34, 34), -1);
+	is("a find that only moves the caret: there", caret_match_at(1, 0, 0, 5, 40, 5, 5, 40, 40, 0, 5, 5), 40);
+	is("... the caret where it was: nothing", caret_match_at(1, 0, 0, 40, 40, 40, 40, 40, 40, 0, 40, 40), -1);
+	is("the caret not known now (and nothing selected): nothing",
+	   caret_match_at(1, 0, 0, 5, -1, 5, 5, -1, -1, 0, 5, 5), -1);
+	is("a filter that puts in only the lines found (the caret went along): nothing",
+	   caret_match_at(1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 120), -1);
+	is("... the caret left at the end of it: nothing",
+	   caret_match_at(1, 0, 0, 0, 120, 0, 0, 120, 120, 1, 0, 120), -1);
+	is("... the text seen for the first time: nothing (it changed)",
+	   caret_match_at(1, 0, 0, -1, 0, 0, 0, 0, 0, 1, -1, -1), -1);
+	is("what got selected was just inserted: nothing",
+	   caret_match_at(1, 0, 0, 3, 12, 3, 3, 3, 12, 1, 3, 12), -1);
+	is("text inserted, but the match selected elsewhere: its start",
+	   caret_match_at(1, 0, 0, 3, 44, 3, 3, 40, 44, 1, 3, 12), 40);
+	is("a page's paragraph (Chromium: the caret not known), a new one: read",
+	   caret_match_at(1, 0, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1), 0);
+	is("... the paragraph read last, by the next letter: nothing",
+	   caret_match_at(1, 0, 1, -1, 0, 0, 0, 0, 0, 0, -1, -1), -1);
+	is("... the paragraph read last, by Enter (the next match in it): read",
+	   caret_match_at(1, 1, 1, -1, 0, 0, 0, 0, 0, 0, -1, -1), 0);
 	return fails != 0;
 }
 EOF
