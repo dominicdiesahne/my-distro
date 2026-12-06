@@ -980,9 +980,9 @@ says what a key changed and (1.13.0) reads the caret on a shell's command
 line the same way from its copy of the screen (see above).
 
 (1.14.0) A Find bar that keeps the focus in its own field (a text field of
-one line: GTK's entries, Chromium's Ctrl+F bar, a page's own search field)
+one line: GTK's entries, Chromium's Ctrl+F bar)
 and selects the match in another text of the same window (a text view, a
-text area, a page) has the match read, like NVDA and Orca do: the letter
+page) has the match read, like NVDA and Orca do: the letter
 typed is said as before, then, once the other text's caret and selection
 have been still for 0.4 s, the line the match is on (the start of what is
 selected, else the caret), once. Only after a key in the field (not when
@@ -999,7 +999,11 @@ stopped (Escape: the focus is said). In Chromium's own Find bar the match
 is in the page: Chromium names the paragraph it went to (not where in it),
 so the paragraph is read, the reader's reading line goes there
 (Ctrl+Shift+Down goes on after it), and the next letter typed doesn't read
-the same paragraph again (Enter does). The image has no GTK editor with a
+the same paragraph again (Enter does). After Escape closes the bar the page has the
+focus (browse mode) and the reading line stays at the match read last.
+A page's own search field that selects in a text area of the page is read
+only as its letters: Chromium reports nothing for a selection in a text
+area that hasn't the focus. The image has no GTK editor with a
 Find bar of its own (the text editors are nano and Neovim in xterm), so
 GTK's case is any GTK program's that works so.
 
@@ -1978,7 +1982,8 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   mode; (1.14.0) the line of the match a Find bar selects in another text
   while the focus stays in its field (only after a key there; a page's
   match in Chromium's own Find bar by its paragraph, as Chromium doesn't
-  say where in the paragraph it is; a text the program fills anew with
+  say where in the paragraph it is; not a page's own search field that
+  selects in a text area, which Chromium doesn't report; a text the program fills anew with
   each letter, like System logs' filter, isn't read). In terminals (xterm
   isn't on the accessibility bus) (1.13.0)
   `my-term` reads the caret on a command line from its copy of the screen

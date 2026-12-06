@@ -3157,9 +3157,17 @@ static void on_focus(AtspiEvent *e, void *d)
 	const char *mode = NULL;          /* (1.10.0) "Focus mode", "Browse mode" */
 	int jumped = 0;
 
+	AtspiAccessible *found = NULL;    /* (1.14.0) the match a Find bar left */
+
 	(void)d;
 	if (!e->detail1 || !e->source)
 		return;
+	/* (1.14.0) a Find bar that closes (Escape) gives the page the focus;
+	 * Chromium puts its caret at the match only after that, and the match
+	 * is forgotten with the focus change (caret_follow): keep the
+	 * paragraph whose match was read last, for the reading line below */
+	if (find_field && match_said)
+		found = g_object_ref(match_said);
 	/* (1.11.0) where caret moves start; a window that came to the front
 	 * needn't be asked for its focus any more */
 	set_object(&focused, e->source);
@@ -3182,8 +3190,18 @@ static void on_focus(AtspiEvent *e, void *d)
 
 		close_list();             /* (1.9.0: Tab, a click; Enter closed it first) */
 		if (doc) {
+			AtspiAccessible *fdoc = found ? doc_of(found) : NULL;
+
 			set_object(&last_doc, doc);
-			set_object(&moved_to, e->source);
+			/* (1.14.0) the page itself got the focus from a Find bar
+			 * whose match was read in it: the reading line goes to
+			 * the match, as with NVDA and Orca, not to the top */
+			if (fdoc == doc && atspi_accessible_get_role(e->source, NULL) == ATSPI_ROLE_DOCUMENT_WEB)
+				set_object(&moved_to, found);
+			else
+				set_object(&moved_to, e->source);
+			if (fdoc)
+				g_object_unref(fdoc);
 			g_object_unref(doc);
 			/* (1.10.0) focus mode in a text field or combo box (not
 			 * one jumped to), browse mode again after it */
@@ -3195,6 +3213,8 @@ static void on_focus(AtspiEvent *e, void *d)
 			ui_text = field;  /* (the address bar: its keys) */
 		}
 	}
+	if (found)
+		g_object_unref(found);
 	update_grab();
 	if (jumped)
 		return;

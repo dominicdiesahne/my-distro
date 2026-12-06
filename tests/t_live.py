@@ -1754,29 +1754,20 @@ check('... the field is said', said_since(m), 'Jotfield')
 check('... not what got selected (it came with the focus)',
       'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=0')
 # 1.14.0: a Find bar keeps the focus in its field and selects the match in
-# another text: the letter typed is said, then the line of the match, once;
-# the next letter that only makes the same match longer reads nothing more;
-# Enter (find next) reads each new match's line; no match, nothing. Here the
-# page's own find field (a script selects in the text area "Haystack"
-# without focusing it), then Chromium's own Find bar (Ctrl+F), whose match
-# is a page's paragraph: read, and the reading line goes there.
-m = cdp_says('find', 'the page\'s find field gets the focus')
+# another text: the letter typed is said, then the line of the match, once
+# (the rules are tested on the host, t_reader_caret.sh). Chromium reports
+# nothing for a selection a page's script makes in a text area that hasn't
+# the focus (no event at all: seen with an AT-SPI event log in the VM), so a
+# page's own find field ("Findfield", selecting in "Haystack") gets only its
+# letters read. Chromium's own Find bar (Ctrl+F) selects a paragraph of the
+# page: its line is read, and the reading line goes there, also after
+# Escape closed the bar.
+m = cdp_says('find', "the page's find field gets the focus")
 check('... it is said', said_since(m), 'Findfield')
 m = mark(); vm.type('g'); time.sleep(5)
-check('a letter typed in the find field is said once', said_x(m, 'g'), 'N=1')
-check('... then the line of the match in the text area, once', said_x(m, 'Pears are green'), 'N=1')
-check('... in that order', 'echo O=$(' + said_since(m) + ' | grep -x -E "g|Pears are green" | tr "\\n" /)',
-      'O=g/Pears are green/')
-check('... nothing else is selected aloud', 'echo N=$(' + said_since(m) + ' | grep -c " selected$")', 'N=0')
-m = mark(); vm.type('r'); time.sleep(5)
-check('the next letter (the same match, longer) is said', said_x(m, 'r'), 'N=1')
-check('... not the line again', 'echo N=$(' + said_since(m) + ' | grep -c "are green")', 'N=0')
-m = key_says('ret', 'Enter (find next): the next match\'s line', 'Grapes are green')
-check('... only that', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=1')
-key_says('ret', 'Enter again (round to the first): its line', 'Pears are green')
-m = mark(); vm.type('x'); time.sleep(5)
-check('no match: only the letter', 'echo N=$(' + said_since(m) + ' | grep -c "are ")', 'N=0')
-check('... the letter is said', said_x(m, 'x'), 'N=1')
+check("a letter typed in the page's find field is said once", said_x(m, 'g'), 'N=1')
+check('... nothing else (Chromium reports no selection in the text area)',
+      'echo N=$(' + said_since(m) + ' | wc -l)', 'N=1')
 vm.shot(SHOTS + '/14a-reader-find-field.png')
 m = mark(); vm.keys('ctrl-f'); time.sleep(5)
 check('Chromium\'s Find bar (Ctrl+F) gets the focus (nothing found yet)',
@@ -1786,8 +1777,8 @@ vm.shot(SHOTS + '/14b-reader-chromium-find.png')
 check('typing in it reads the paragraph of the first match', said_x(m, 'Zebra quokka meadow'), 'N=1')
 check('... once, not after every letter', 'echo N=$(' + said_since(m) + ' | grep -c "quokka")', 'N=1')
 key_says('ret', 'Enter (find next): the next match\'s paragraph', 'Second quokka here')
-# (Escape closes the bar; Chromium gives the page the focus at the match:
-# browse mode, the reading line there)
+# (Escape closes the bar; Chromium gives the page the focus, browse mode,
+# and the reader keeps the reading line at the match read last)
 vm.keys('esc'); time.sleep(5)
 m = mark(); vm.keys('ctrl-shift-end'); time.sleep(5)
 check('the reading line is at the match: Ctrl+Shift+End reads its paragraph',
