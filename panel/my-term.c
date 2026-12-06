@@ -1,6 +1,6 @@
 /*
  * my-term (1.4.0, review keys and full-screen programs 1.5.0, the caret on
- * a command line 1.13.0): lets the
+ * a command line 1.13.0, its start marked by the shell 1.14.0): lets the
  * screen reader read terminals. xterm knows nothing about the accessibility
  * bus, so my-reader can't ask it for its text; instead the xterm wrapper
  * (/usr/bin/xterm) runs the program in it through my-term while the screen
@@ -41,6 +41,17 @@
  *     the line) nothing is said. A key held down is read once, when it
  *     stops. A character alone goes as "WINDOWID:c<tab>CHAR" ("space" for a
  *     space; my-reader says it in its language).
+ *   - (1.14.0) where the command line starts isn't guessed when the shell
+ *     marks its prompt: the desktop's shell (BusyBox ash, /etc/profile.d/
+ *     prompt.sh, in xterm only) writes the invisible semantic prompt
+ *     sequences "ESC ] 133 ; A BEL" before the prompt and "ESC ] 133 ; B BEL"
+ *     after it (and ";D;status" for the end of a command). The command line
+ *     starts at the cursor where 133;B arrives; that follows scrolling and
+ *     clears like before, and survives Ctrl+L, so Up / Down always read only
+ *     the command. Without markers (another shell, a PS1 of the user's own)
+ *     the cursor once quiet after Enter or Ctrl+C is taken as before. The
+ *     sequences aren't said and aren't on the screen copy; xterm ignores
+ *     them, so they pass on unchanged.
  *   - review keys, kept from the program (my-term keeps a copy of the
  *     screen for them):
  *        Ctrl+Shift+Up / Down    the line above / below (the review line)
@@ -89,6 +100,11 @@ static int utf8_more;
 static int mute;                          /* (1.13.0) a caret key's echo isn't said */
 static int out_newline;                   /* the output had a new line */
 static int in_y = -1, in_x;               /* (1.13.0) where the command line starts */
+static int mark_b;                        /* (1.14.0) 133;B came in this output */
+static int prompt_pending = 1;            /* the command line starts at the next quiet cursor */
+static char osc[16];                      /* (1.14.0) the start of an OSC string */
+static size_t osc_len;
+static int osc_is;                        /* ... of an OSC ("ESC ]"; not DCS and the like) */
 
 /* the output's text is said: not of full-screen programs, nor a caret key's echo */
 static int speaking(void)
@@ -120,6 +136,28 @@ static void scroll_down(int t, int b, int n)
 		if (!alt && in_y >= t && in_y <= b)
 			in_y = in_y == b ? -1 : in_y + 1;
 	}
+}
+
+/* (1.14.0) an OSC string ended: "133;B" is the end of the prompt, where the
+ * command line starts (A, C and D aren't needed). Nothing of it is said or
+ * put on the copy of the screen. */
+static void osc_end(void)
+{
+	osc[osc_len] = '\0';
+	if (osc_is && !alt && !strncmp(osc, "133;", 4)) {
+		if (osc[4] == 'B') {
+			in_y = cy;
+			in_x = cx;
+			if (wrap_next) {             /* (the cursor waits at the last column) */
+				in_x = 0;
+				in_y = cy < rows - 1 ? cy + 1 : cy;
+			}
+			prompt_pending = 0;
+			mark_b = 1;
+		}
+	}
+	osc_len = 0;
+	osc_is = 0;
 }
 
 static void clamp(void)
@@ -374,8 +412,11 @@ static void collect(const char *buf, ssize_t n)
 			csi_len = 0;
 			if (c == '[')
 				state = CSI;
-			else if (c == ']' || c == 'P' || c == '_' || c == '^')
+			else if (c == ']' || c == 'P' || c == '_' || c == '^') {
 				state = OSC;             /* (window titles; DCS and the like alike) */
+				osc_is = c == ']';
+				osc_len = 0;
+			}
 			else if (c == '(' || c == ')' || c == '*' || c == '+' || c == '#' || c == '%')
 				state = ESC_SKIP;        /* (character sets: one more byte) */
 			else if (c == '7') {
@@ -418,13 +459,22 @@ static void collect(const char *buf, ssize_t n)
 			}
 			break;
 		case OSC:
-			if (c == 7)
+			if (c == 7) {
 				state = TEXT;
-			else if (c == 0x1b)
+				osc_end();
+			} else if (c == 0x1b) {
 				state = OSC_ESC;
+			} else if (osc_len < sizeof osc - 1) {
+				osc[osc_len++] = c;
+			}
 			break;
 		case OSC_ESC:
-			state = c == '\\' ? TEXT : OSC;
+			if (c == '\\') {
+				state = TEXT;
+				osc_end();
+			} else {
+				state = OSC;
+			}
 			break;
 		}
 	}
@@ -620,7 +670,6 @@ static int key_alt;                       /* the burst began on the alternate sc
 static int key_pos;                       /* the cursor then (row * cols + column) */
 static int out_since_key;                 /* the program wrote since the burst began */
 static uint32_t key_scr[MAXR][MAXC];      /* the screen then */
-static int prompt_pending = 1;            /* the command line starts at the next quiet cursor */
 
 static int kind_of_csi(char intro, const char *p, size_t len, char final)
 {
@@ -972,9 +1021,11 @@ int main(int argc, char **argv)
 				int col0 = cx == 0 && !wrap_next;
 
 				out_newline = 0;
+				mark_b = 0;
 				collect(buf, n);
-				/* written without a key: a new prompt, if on a line of its own */
-				if (!key_at && !alt && (col0 || out_newline))
+				/* written without a key: a new prompt, if on a line of its own
+				 * (not if the shell marked where it ends: 133;B, 1.14.0) */
+				if (!key_at && !alt && !mark_b && (col0 || out_newline))
 					prompt_pending = 1;
 			}
 		} else if (p[1].revents & (POLLHUP | POLLERR)) {

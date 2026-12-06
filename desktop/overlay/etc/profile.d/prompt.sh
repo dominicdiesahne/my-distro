@@ -2,3 +2,15 @@
 # The language: the session's (Settings, Language), else English
 export LANG="${LANG:-en_US.UTF-8}"
 PS1='\[\e[1;36m\]\u@\h\[\e[0m\]:\[\e[1;94m\]\w\[\e[0m\]\$ '
+# 1.14.0: in xterm the prompt is marked with the invisible semantic prompt
+# sequences (OSC 133: D;status ends the last command, A starts the prompt, B
+# ends it) so that my-term (the screen reader in terminals) knows exactly
+# where the command line starts, even after Ctrl+L. xterm ignores them. Only
+# for xterm: the Linux console (TERM=linux or vt100) isn't known to skip
+# unknown OSC strings. \[ \] keep them out of the width BusyBox's line editing
+# counts (FEATURE_EDITING_FANCY_PROMPT); \a ends each one.
+case "$TERM" in
+xterm*)
+	PS1='\[\e]133;D;$?\a\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
+	;;
+esac

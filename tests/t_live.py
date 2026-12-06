@@ -500,6 +500,19 @@ check('command line: Delete says the character now at the cursor', said_line(m),
 m = mark(); vm.keys('ctrl-shift-end'); time.sleep(4)
 check('... and the line on the screen is that (Ctrl+Shift+End)', said_line(m), 'echo hello wol/')
 vm.keys('ctrl-u'); time.sleep(2)
+# 1.14.0: the shell marks its prompt (OSC 133, /etc/profile.d/prompt.sh), so my-term
+# knows where the command line starts even after Ctrl+L (before: the whole row)
+check('the xterm shell\'s prompt has the OSC 133 markers',
+      'grep -q "133;B" /etc/profile.d/prompt.sh')
+vm.keys('ctrl-c'); time.sleep(3)
+vm.keys('ctrl-l'); time.sleep(3)
+m = mark(); vm.keys('up'); time.sleep(4)
+check('after Ctrl+L Up says only the command, not the prompt',
+      said_line(m), 'S=echo second line/')
+vm.keys('ctrl-a'); time.sleep(3)
+m = mark(); vm.keys('right'); time.sleep(4)
+check('... and Right says the character at the cursor (the prompt width is right)', said_line(m), 'S=c/')
+vm.keys('ctrl-u'); time.sleep(2)
 # no echo (a password): caret keys and Backspace say nothing
 layout = re.findall(r'layout:\s+(\S+)', vm.run(as_user('setxkbmap -query'), 30))
 vm.run(as_user('setxkbmap us'), 30)
