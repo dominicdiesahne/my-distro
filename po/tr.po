@@ -2303,3 +2303,52 @@ msgstr "Klavye bu pencere için ayrılamadı: diğer programlar yazdıklarınız
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr "Arka arkaya çok fazla yanlış parola: bir dakikaya kadar bekleyin, sonra yeniden deneyin. Hiçbir şey değiştirilmedi."
+
+#, c-format
+msgid "%s: the camera"
+msgstr "%s: kamera"
+
+#, c-format
+msgid "%s: the microphone"
+msgstr "%s: mikrofon"
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr "%s: tüm ev klasörü"
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr "%s: ev klasörü, salt okunur"
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr "%s: Downloads klasörü"
+
+msgid "Give permissions back"
+msgstr "İzinleri geri ver"
+
+msgid "Give these programs back what you took from them?"
+msgstr "Bu programlardan aldıklarınızı geri vermek istiyor musunuz?"
+
+#, c-format
+msgid "Asked for by %s"
+msgstr "İsteyen: %s"
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr "İzin vermek için parolanızı yazıp Enter tuşuna basın. Escape iptal eder; 2 dakika hiçbir tuşa basılmaması da öyle."
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr "Bu, sistemin kendi ekranıdır: oturumunuzdaki programlar burada yazdıklarınızı göremez."
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr "Çok fazla yanlış parola: %d sn sonra yeniden deneyin"
+
+msgid "The password could not be checked."
+msgstr "Parola denetlenemedi."
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr "Parola şu anda ayrı bir ekranda sorulamıyor, bu yüzden bu pencere soruyor: diğer programlar burada yazdıklarınızı görebilir. Parolanızı yalnızca çalışan programlara güveniyorsanız yazın ya da iptal edin."
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr "Parola ekranı zaten açık ya da az önce kapatıldı: biraz bekleyip yeniden deneyin. Hiçbir şey değiştirilmedi."

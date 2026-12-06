@@ -26,7 +26,9 @@
  *   - Permissions page (0.9.7): camera, microphone and home folder per
  *     program, applied by my-run when the Start menu starts it (1.10.0:
  *     saved by my-perms, as root; giving a permission back asks for your
- *     password; 1.11.0: its dialog has the keyboard to itself)
+ *     password; 1.11.0: its dialog has the keyboard to itself; 1.14.0: on
+ *     a screen of its own, "my-perms ask", the dialog only if that can't
+ *     be shown)
  *
  * `my-settings --apply` only does apply_desktop and exits; Openbox's
  * autostart runs it at every login. Run it yourself after editing the
@@ -1135,6 +1137,13 @@ static void build_sound(GtkWidget *stack)
  * set") asks for your password here. So a program running as you can't
  * give itself back what you took from it. Until 1.9.0 the list was
  * ~/.config/my-distro/permissions, which any program could change.
+ *
+ * 1.14.0: the password isn't typed in here any more: "my-perms ask" gets
+ * the new list and asks for it on a screen of its own (my-perms-prompt: an
+ * X server on another console, where the session's programs can't see the
+ * keys), checks it and saves. Only when that screen can't be shown (exit
+ * 5) this app asks in its own window as before, with a warning in red
+ * that the screen reader says.
  */
 #define PERM_DIR "/var/lib/my-distro/permissions"
 #define PERM_TOOL "/usr/bin/my-perms"
@@ -1212,10 +1221,23 @@ static int run_perms(const char *cmd, const char *input)
  * assertive: AT-SPI's object:announcement, which my-reader says; the focus
  * stays in the password field). */
 struct pw_grab {
-	GtkWidget *dialog, *warning;
-	guint timer;
+	GtkWidget *dialog, *warning, *fallback;
+	guint timer, said;
 	int tries, held;
 };
+
+/* (1.14.0) The dialog is only the fallback: its warning about that is an
+ * alert too, announced once the dialog is up (a moment after it maps, so
+ * the screen reader says the window first) */
+static gboolean pw_fallback_say(gpointer data)
+{
+	struct pw_grab *g = data;
+
+	g->said = 0;
+	g_signal_emit_by_name(gtk_widget_get_accessible(g->fallback), "notification",
+	                      gtk_label_get_text(GTK_LABEL(g->fallback)), ATK_LIVE_ASSERTIVE);
+	return G_SOURCE_REMOVE;
+}
 
 static gboolean pw_grab_try(gpointer data)
 {
@@ -1244,6 +1266,8 @@ static gboolean pw_grab_start(GtkWidget *w, GdkEvent *ev, gpointer data)
 	struct pw_grab *g = data;
 
 	(void)w; (void)ev;
+	if (g->fallback && !g->said)
+		g->said = g_timeout_add(700, pw_fallback_say, g);
 	if (!g->held && !g->timer && pw_grab_try(g) == G_SOURCE_CONTINUE)
 		g->timer = g_timeout_add(100, pw_grab_try, g);
 	return FALSE;
@@ -1257,12 +1281,16 @@ static void pw_grab_end(GtkWidget *w, gpointer data)
 	if (g->timer)
 		g_source_remove(g->timer);
 	g->timer = 0;
+	if (g->said)
+		g_source_remove(g->said);
+	g->said = 0;
 	if (g->held)
 		gdk_seat_ungrab(gdk_display_get_default_seat(gtk_widget_get_display(g->dialog)));
 	g->held = 0;
 }
 
-/* Asks for your password. NULL = cancelled. */
+/* Asks for your password in this app's window (1.14.0: only when the
+ * password screen can't be shown). NULL = cancelled. */
 static char *perm_ask_password(void)
 {
 	GtkWidget *d = gtk_dialog_new_with_buttons(_("Permissions"),
@@ -1274,13 +1302,22 @@ static char *perm_ask_password(void)
 	GtkWidget *warn = gtk_label_new(_("The keyboard could not be reserved for this window: "
 		"other programs might see what you type. Type your password only if you trust "
 		"the programs that are running, or cancel and try again."));
-	struct pw_grab g = { d, warn, 0, 0, 0 };
+	GtkWidget *fb = gtk_label_new(_("The password can't be asked on a screen of its own now, "
+		"so this window asks for it: other programs might see what you type here. Type your "
+		"password only if you trust the programs that are running, or cancel."));
+	struct pw_grab g = { d, warn, fb, 0, 0, 0, 0 };
 	char *pw = NULL;
 
 	gtk_container_set_border_width(GTK_CONTAINER(box), 18);
 	gtk_box_set_spacing(GTK_BOX(box), 10);
 	gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
 	gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+	/* (1.14.0) in red from the start, an alert (said when the dialog is up) */
+	gtk_label_set_line_wrap(GTK_LABEL(fb), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(fb), 50);
+	gtk_style_context_add_class(gtk_widget_get_style_context(fb), "error");
+	atk_object_set_role(gtk_widget_get_accessible(fb), ATK_ROLE_ALERT);
+	gtk_box_pack_start(GTK_BOX(box), fb, FALSE, FALSE, 0);
 	gtk_entry_set_visibility(GTK_ENTRY(e), FALSE);
 	gtk_entry_set_activates_default(GTK_ENTRY(e), TRUE);
 	gtk_box_pack_start(GTK_BOX(box), e, FALSE, FALSE, 0);
@@ -1353,7 +1390,19 @@ static void perm_save(void)
 	GString *s = perm_list();
 	int r = run_perms("tighten", s->str);
 
-	if (r == 3) {                        /* it gives a permission back */
+	/* it gives a permission back: (1.14.0) the password on a screen of
+	 * its own (my-perms ask: 0 saved, 6 cancelled, 7 one is open already),
+	 * this window's dialog only if that can't be shown (5) */
+	if (r == 3) {
+		r = run_perms("ask", s->str);
+		if (r == 6)
+			r = -1;
+		else if (r != 5)
+			r = r == 7 ? -7 : r == 4 ? 1 : r;  /* (ask's 4 isn't "set"'s) */
+		else
+			r = 3;
+	}
+	if (r == 3) {
 		char *pw = perm_ask_password(), *input;
 
 		if (!pw)
@@ -1372,6 +1421,10 @@ static void perm_save(void)
 	                   /* (1.11.0) my-perms didn't check it: too many wrong ones in a row */
 	                   r == 4 ? _("Too many wrong passwords in a row: wait up to a minute, "
 	                              "then try again. Nothing was changed.") :
+	                   /* (1.14.0) */
+	                   r == -7 ? _("The password screen is open already, or was closed a "
+	                               "moment ago: wait a moment and try again. Nothing was "
+	                               "changed.") :
 	                   _("The permissions could not be saved."));
 	if (r == 0)
 		/* the starters that apply them outside the Start menu, too */

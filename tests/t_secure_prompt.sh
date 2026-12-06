@@ -1,0 +1,209 @@
+#!/bin/bash
+# The permissions password on a screen of its own (1.14.0) without a VM and
+# without root: bash tests/t_secure_prompt.sh
+# "my-perms ask" (login/my-perms.c) is built as in tests/t_permissions.sh
+# (folders of its own, the files owned by whoever runs this, a password hash
+# of its own, waits in units of 0.1 s) and with a fake password screen
+# instead of /usr/libexec/my-perms-prompt: a script that writes down what
+# my-perms sent it (what is given back, who asked), then plays the steps of
+# each test on the socket (fd 3) as the real one would ("V 12", "S",
+# "P PASSWORD", "C") and writes down my-perms' answers. Checked: only a
+# list that gives something back starts the screen; what it is told is
+# given back; the right password saves, a wrong one is answered and may be
+# typed again (with the waits of 1.11.0), Escape (C), a screen that ends
+# before it showed (5: Settings' fallback) or after (6); a password before
+# the screen showed is ignored; a saved list that changed meanwhile isn't
+# overwritten; one screen at a time and a pause after it; the screen
+# starts with a clean environment and only the socket; PROMPT_OFF.
+# Then my-perms-prompt's text (--dry-run: no X server): the lines it shows
+# and says for what my-perms sends.
+# The X server on its own console, the keys not reaching the session, the
+# speech and the console coming back are checked in tests/t_live.py.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$HERE/..
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+FAILS=0
+ok() { echo "PASS $1"; }
+bad() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
+same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"; fi; }
+has() { if grep -q -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1 (no '$3' in $2)"; fi; }
+hasnt() { if grep -q -- "$3" "$2" 2>/dev/null; then bad "$1 ('$3' in $2)"; else ok "$1"; fi; }
+ME=$(id -un)
+P=$W/var/lib/my-distro/permissions
+F=$P/$ME
+C=$W/var/lib/my-distro/perms-fail/$ME
+
+cat >"$W/hash.c" <<'EOF'
+#include <crypt.h>
+#include <stdio.h>
+int main(void) { puts(crypt("right one", "$6$t_secure_prompt$")); return 0; }
+EOF
+gcc -o "$W/hash" "$W/hash.c" -lcrypt || { echo "FAIL can't build (gcc and libcrypt needed)"; exit 1; }
+HASH=$("$W/hash")
+mkdir -p "$W/var/lib"
+gcc -Wall -Wextra -Werror -o "$W/my-perms" "$SRC/login/my-perms.c" -lcrypt \
+	-DPERMS_DIR="\"$P\"" -DFAIL_DIR="\"${C%/*}\"" -DUNIT_MS=100 \
+	-DOWNER="$(id -u)" -DTEST_HASH="\"$HASH\"" -DPROMPT="\"$W/fake-prompt\"" \
+	-DPROMPT_OFF="\"$W/prompt-off\"" -DPROMPT_RUN="\"$W/run\"" ||
+	{ echo "FAIL my-perms.c doesn't build"; exit 1; }
+
+# The fake screen: what my-perms sent into got, its environment, arguments
+# and open files, then the steps (one per line) of $W/steps
+cat >"$W/fake-prompt" <<EOF
+#!/bin/bash
+fds=; for f in /proc/\$\$/fd/*; do [ -e "\$f" ] && fds="\$fds \${f##*/}"; done
+echo "\$fds" >"$W/fds"     # (the folder the * read, closed by now, isn't counted)
+env >"$W/env"
+echo "\$*" >"$W/args"
+: >"$W/got"
+while IFS= read -r line <&3; do [ -z "\$line" ] && break; echo "\$line" >>"$W/got"; done
+while IFS= read -r step; do
+	case \$step in
+	send\ *) printf '%s\n' "\${step#send }" >&3 ;;
+	reply) IFS= read -r r <&3; echo "\$r" >>"$W/replies" ;;
+	sleep\ *) sleep "\${step#sleep }" ;;
+	write\ *) printf '%b' "\${step#write }" >"$F" ;;
+	exit\ *) exit "\${step#exit }" ;;
+	esac
+done <"$W/steps"
+EOF
+chmod 755 "$W/fake-prompt"
+steps() { printf '%s\n' "$@" >"$W/steps"; rm -f "$W/got" "$W/replies"; }
+perms() { "$W/my-perms" "$@" 2>"$W/err"; echo $?; }
+lines() { grep -v '^#' "$F" 2>/dev/null | tr '\n' ';'; }
+replies() { tr '\n' ';' <"$W/replies" 2>/dev/null; }
+pause() { sleep 3.2; }          # (PROMPT_PAUSE: 3 s after a screen before the next)
+
+same "a first list (takes away): tighten" \
+	"$(printf 'mpv camera=no microphone=no home=read\n' | perms tighten)" 0
+
+# --- only taking away: no screen ------------------------------------------
+steps "exit 0"
+same "ask with a list that only takes away: saved (0)" \
+	"$(printf 'mpv camera=no microphone=no home=none\n' | perms ask)" 0
+if [ -e "$W/got" ]; then bad "... but it started the screen"; else ok "... without the screen"; fi
+same "... saved" "$(lines)" "mpv camera=no microphone=no home=none;"
+
+# --- giving back: the screen, a wrong password, then the right one ---------
+export MY_SECRET_VAR=leak LD_PRELOAD=
+steps "send V 12" "send S" "send P wrong one" "reply" "sleep 0.3" "send P right one" "reply" "exit 0"
+NEW='mpv camera=yes microphone=no home=full\nvlc camera=no\n'
+same "ask giving mpv the camera and the home folder back: saved with the right password (0)" \
+	"$(printf "$NEW" | perms ask)" 0
+same "... the screen was told what is given back, and who asked" "$(tr '\n' ';' <"$W/got")" \
+	"G mpv camera;G mpv home=full;A $(readlink /proc/$$/exe);"
+same "... the wrong one: answered 2, the right one 0" "$(replies)" "R 2 0;R 0 0;"
+same "... saved" "$(lines)" "mpv camera=yes microphone=no home=full;vlc camera=no microphone=yes home=full;"
+same "... the count of wrong passwords back to 0" "$(awk '{ print $1 }' "$C")" 0
+same "... the screen started with --user and the name" "$(cat "$W/args")" "--user $ME"
+hasnt "... with nothing of the caller's environment" "$W/env" "MY_SECRET_VAR"
+hasnt "... (nor LD_PRELOAD)" "$W/env" "LD_PRELOAD"
+has  "... a PATH of its own" "$W/env" "^PATH=/usr/sbin:/usr/bin:/sbin:/bin$"
+same "... and only standard input/output/error and the socket open (3; 255: bash's)" "$(cat "$W/fds")" " 0 1 2 255 3"
+unset MY_SECRET_VAR LD_PRELOAD
+pause
+
+# --- the waits of 1.11.0 count on the screen too -----------------------------
+printf 'right one\nmpv camera=no microphone=no home=none\n' | perms set >/dev/null
+steps "send S" "send P wrong one" "reply" "sleep 0.1" "send P wrong one" "reply" "send P right one" "reply" "send C" "sleep 0.5"
+same "wrong, wrong, right right after: cancelled at the end (6)" \
+	"$(printf 'mpv camera=yes\n' | perms ask)" 6
+case $(replies) in
+"R 2 0;R 2 0;R 4 "[1-4]";") ok "... answered 2, 2, then 4 with the seconds to wait ($(replies))" ;;
+*) bad "... answers $(replies) (want R 2 0;R 2 0;R 4 N)" ;;
+esac
+same "... nothing changed" "$(lines)" "mpv camera=no microphone=no home=none;"
+sleep 0.5; printf 'right one\nmpv camera=no microphone=no home=none\n' | perms set >/dev/null
+pause
+
+# --- cancelled, gone before or after it showed --------------------------------
+steps "send V 12" "send S" "send C" "sleep 1"
+same "Escape on the screen (C): 6" "$(printf 'mpv camera=yes\n' | perms ask)" 6
+same "... nothing changed" "$(lines)" "mpv camera=no microphone=no home=none;"
+pause
+steps "send V 12" "exit 1"
+same "the screen ends before it showed (no X server): 5" "$(printf 'mpv camera=yes\n' | perms ask)" 5
+pause
+steps "send S" "exit 0"
+same "the screen ends after it showed, without an answer: 6" "$(printf 'mpv camera=yes\n' | perms ask)" 6
+pause
+steps "send P right one" "exit 0"
+same "a password before the screen showed is ignored (5)" "$(printf 'mpv camera=yes\n' | perms ask)" 5
+same "... nothing changed" "$(lines)" "mpv camera=no microphone=no home=none;"
+pause
+
+# --- the saved list changed while the screen was up -----------------------------
+steps "send S" "write # changed\nmpv camera=yes microphone=no home=none\n" "send P right one" "reply" "exit 0"
+same "the saved list changed meanwhile (something else given back): not saved (1)" \
+	"$(printf 'mpv camera=yes microphone=no home=full\n' | perms ask)" 1
+has  "... it says why" "$W/err" "changed while the password was asked"
+same "... the changed list stays" "$(lines)" "mpv camera=yes microphone=no home=none;"
+printf 'right one\nmpv camera=no microphone=no home=none\n' | perms set >/dev/null
+pause
+
+# --- one at a time, a pause after it -------------------------------------------
+steps "send S" "sleep 1.5" "send C"
+(printf 'mpv camera=yes\n' | "$W/my-perms" ask 2>/dev/null; echo $? >"$W/rc1") &
+sleep 0.5
+same "a second screen while one is open: 7" "$(printf 'mpv camera=yes\n' | perms ask)" 7
+wait
+same "... the first one: cancelled (6)" "$(cat "$W/rc1")" 6
+steps "send S" "send C"
+same "right after it ended: 7 (the pause)" "$(printf 'mpv camera=yes\n' | perms ask)" 7
+pause
+same "after the pause: shown again (cancelled: 6)" "$(printf 'mpv camera=yes\n' | perms ask)" 6
+printf '%20d\n' 99999999999999 >"$W/run/lock"
+pause
+same "a pause in the lock's file far ahead (the clock went back) doesn't hold it up" \
+	"$(printf 'mpv camera=yes\n' | perms ask)" 6
+pause
+
+# --- switched off; root; usage --------------------------------------------------
+touch "$W/prompt-off"
+steps "send S" "send C"
+same "PROMPT_OFF there: 5 (Settings asks in its window)" "$(printf 'mpv camera=yes\n' | perms ask)" 5
+if [ -e "$W/got" ]; then bad "... but it started the screen"; else ok "... without starting the screen"; fi
+has  "... it says so" "$W/err" "switched off"
+rm -f "$W/prompt-off"
+same "ask --user is for root only" "$(printf 'mpv camera=yes\n' | perms ask --user root)" 1
+same "an unknown command still: 1" "$(printf '' | perms loosen)" 1
+
+# --- my-perms-prompt's text (--dry-run) -------------------------------------------
+gcc -Wall -Wextra -Werror -I"$SRC/settings" -o "$W/my-perms-prompt" "$SRC/login/my-perms-prompt.c" \
+	"$SRC/settings/settings.c" $(pkg-config --cflags --libs x11 xft xrender) ||
+	{ echo "FAIL my-perms-prompt.c doesn't build (X11, Xft, Xrender headers)"; exit 1; }
+printf 'G mpv camera\nG mpv home=full\nG vlc microphone\nG gimp home=read\nG zoom home=downloads\nG odd frobnicate\nA /usr/bin/my-settings\n\n' |
+	"$W/my-perms-prompt" --dry-run --lang en_US.UTF-8 >"$W/dry"
+has  "the screen shows its title" "$W/dry" "^SHOW Give permissions back$"
+has  "... the camera" "$W/dry" "^SHOW • mpv: the camera$"
+has  "... the whole home folder" "$W/dry" "^SHOW • mpv: the whole home folder$"
+has  "... the microphone" "$W/dry" "^SHOW • vlc: the microphone$"
+has  "... the home folder read-only" "$W/dry" "^SHOW • gimp: the home folder, read-only$"
+has  "... the Downloads folder" "$W/dry" "^SHOW • zoom: the Downloads folder$"
+hasnt "... not what it doesn't know" "$W/dry" "odd"
+has  "... who asked" "$W/dry" "^SHOW Asked for by /usr/bin/my-settings$"
+has  "... the password field" "$W/dry" "^SHOW Password$"
+has  "... Cancel and OK" "$W/dry" "^BUTTON Cancel$"
+has  "... that the session can't see it" "$W/dry" "can't see what you type here"
+has  "it says the title, what is given back, who asked and the field" "$W/dry" \
+	"^SAY Give permissions back\. .*mpv: the camera\. mpv: the whole home folder\. .*Asked for by /usr/bin/my-settings\. Password$"
+{ for i in $(seq 1 12); do echo "G prog$i camera"; done; printf 'A /bin/sh\n\n'; } |
+	"$W/my-perms-prompt" --dry-run >"$W/dry2"
+same "12 programs: 10 shown" "$(grep -c '^SHOW • prog' "$W/dry2")" 10
+has  "... and (+2)" "$W/dry2" "^SHOW (+2)$"
+printf 'G mpv camera\nA /tmp/\033[2Jevil\n\n' | "$W/my-perms-prompt" --dry-run >"$W/dry3"
+has  "control characters in who asked are shown as ?" "$W/dry3" "Asked for by /tmp/?\[2Jevil"
+printf 'A /bin/sh\n\n' | "$W/my-perms-prompt" --dry-run >/dev/null
+same "nothing given back: it doesn't show (1)" "$?" 1
+printf 'G mpv camera\nA /bin/sh\n\n' | "$W/my-perms-prompt" --dry-run --lang "../../tmp/x" >"$W/dry4"
+has  "a language that isn't one of my-distro's: the system's (English here)" "$W/dry4" "^SHOW • mpv: the camera$"
+if [ "$(id -u)" != 0 ]; then
+	"$W/my-perms-prompt" --user "$ME" 3</dev/null >/dev/null 2>"$W/perr"
+	same "my-perms-prompt as a user: refused (5)" "$?" 5
+	has  "... for root only" "$W/perr" "for root only"
+fi
+
+echo
+if [ "$FAILS" = 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi

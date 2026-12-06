@@ -2454,3 +2454,52 @@ msgstr ""
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr ""
+
+#, c-format
+msgid "%s: the camera"
+msgstr ""
+
+#, c-format
+msgid "%s: the microphone"
+msgstr ""
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr ""
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr ""
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr ""
+
+msgid "Give permissions back"
+msgstr ""
+
+msgid "Give these programs back what you took from them?"
+msgstr ""
+
+#, c-format
+msgid "Asked for by %s"
+msgstr ""
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr ""
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr ""
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr ""
+
+msgid "The password could not be checked."
+msgstr ""
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr ""
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr ""

@@ -1469,6 +1469,79 @@ print("GRAB=%d" % x11.XGrabKeyboard(dpy, x11.XDefaultRootWindow(dpy), 0, 1, 1, 0
 x11.XSync(dpy, 0)
 time.sleep(float(sys.argv[1]))
 '''
+# 1.14.0: keys.py SECONDS: what a program on the display sees of the
+# keyboard without having the focus (the holes of README, Limitations):
+# XInput 2 raw key events (root window, all master devices), XQueryKeymap
+# polled every 20 ms, and the RECORD extension (the key presses of all
+# clients, through a second connection); prints the counts and SEES=yes
+# (all three saw keys), SEES=none (none did) or SEES=some
+KEYS_TOOL = '''#!/usr/bin/python3
+import ctypes, sys, time
+P, I, U = ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong
+x = ctypes.CDLL("libX11.so.6"); xi = ctypes.CDLL("libXi.so.6"); xt = ctypes.CDLL("libXtst.so.6")
+x.XOpenDisplay.restype = P; x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XDefaultRootWindow.restype = U; x.XDefaultRootWindow.argtypes = [P]
+x.XQueryExtension.argtypes = [P, ctypes.c_char_p, ctypes.POINTER(I), ctypes.POINTER(I), ctypes.POINTER(I)]
+x.XPending.argtypes = [P]; x.XNextEvent.argtypes = [P, P]; x.XSync.argtypes = [P, I]
+x.XQueryKeymap.argtypes = [P, ctypes.c_char_p]
+class Mask(ctypes.Structure):
+    _fields_ = [("deviceid", I), ("mask_len", I), ("mask", ctypes.POINTER(ctypes.c_ubyte))]
+xi.XIQueryVersion.argtypes = [P, ctypes.POINTER(I), ctypes.POINTER(I)]
+xi.XISelectEvents.argtypes = [P, U, ctypes.POINTER(Mask), I]
+dpy = x.XOpenDisplay(None)
+op, ev, err = I(), I(), I()
+x.XQueryExtension(dpy, b"XInputExtension", ctypes.byref(op), ctypes.byref(ev), ctypes.byref(err))
+maj, mnr = I(2), I(2)
+xi.XIQueryVersion(dpy, ctypes.byref(maj), ctypes.byref(mnr))
+bits = (ctypes.c_ubyte * 4)(); bits[1] = 1 << 5                  # XI_RawKeyPress (13)
+m = Mask(1, 4, bits)                                             # XIAllMasterDevices
+xi.XISelectEvents(dpy, x.XDefaultRootWindow(dpy), ctypes.byref(m), 1)
+x.XSync(dpy, 0)
+class Data(ctypes.Structure):
+    _fields_ = [("id_base", U), ("server_time", U), ("client_seq", U), ("category", I),
+                ("client_swapped", I), ("data", ctypes.POINTER(ctypes.c_ubyte)), ("data_len", U)]
+CB = ctypes.CFUNCTYPE(None, P, ctypes.POINTER(Data))
+xt.XRecordAllocRange.restype = P
+xt.XRecordCreateContext.restype = U
+xt.XRecordCreateContext.argtypes = [P, I, ctypes.POINTER(U), I, ctypes.POINTER(P), I]
+xt.XRecordEnableContextAsync.argtypes = [P, U, CB, P]
+xt.XRecordProcessReplies.argtypes = [P]
+xt.XRecordFreeData.argtypes = [ctypes.POINTER(Data)]
+n = {"raw": 0, "poll": 0, "record": 0}
+def on_record(closure, d):
+    if d.contents.category == 0 and d.contents.data and d.contents.data[0] == 2:
+        n["record"] += 1
+    xt.XRecordFreeData(d)
+cb = CB(on_record)
+rdpy = x.XOpenDisplay(None)
+rng = xt.XRecordAllocRange()
+ctypes.memmove(rng + 18, bytes([2, 2]), 2)                       # device_events: KeyPress
+clients = (U * 1)(3)                                             # XRecordAllClients
+rngs = (P * 1)(rng)
+ctx = xt.XRecordCreateContext(dpy, 0, clients, 1, rngs, 1)
+x.XSync(dpy, 0)
+rec = ctx != 0 and xt.XRecordEnableContextAsync(rdpy, ctx, cb, None) != 0
+buf = ctypes.create_string_buffer(256); keys = ctypes.create_string_buffer(32)
+down = False
+end = time.time() + float(sys.argv[1])
+while time.time() < end:
+    while x.XPending(dpy):
+        x.XNextEvent(dpy, buf)
+        b = buf.raw
+        if (int.from_bytes(b[0:4], "little") == 35 and int.from_bytes(b[32:36], "little") == op.value
+                and int.from_bytes(b[36:40], "little") == 13):
+            n["raw"] += 1
+    x.XQueryKeymap(dpy, keys)
+    now = any(keys.raw)
+    if now and not down:
+        n["poll"] += 1
+    down = now
+    if rec:
+        xt.XRecordProcessReplies(rdpy)
+    time.sleep(0.02)
+print("RAW=%d POLL=%d RECORD=%d%s" % (n["raw"], n["poll"], n["record"], "" if rec else " (no RECORD)"), flush=True)
+print("SEES=" + ("yes" if all(n.values()) else "none" if not any(n.values()) else "some"), flush=True)
+'''
 # 1.13.0: cdp.py STEP runs the JavaScript STEP in Chromium's page (the
 # click page) through its DevTools (port 9222, a WebSocket by hand: the
 # image has no websocket module): the program moving the caret itself,
@@ -1530,7 +1603,8 @@ while True:
             print("DONE", json.dumps(r.get("result", {}).get("result", {}).get("value")))
             break
 '''
-for fname, src in (('click.py', CLICK_TOOL), ('grab.py', GRAB_TOOL), ('cdp.py', CDP_TOOL)):
+for fname, src in (('click.py', CLICK_TOOL), ('grab.py', GRAB_TOOL), ('cdp.py', CDP_TOOL),
+                   ('keys.py', KEYS_TOOL)):
     b64 = base64.b64encode(src.encode()).decode()
     vm.run('rm -f /tmp/tool.b64', 30)
     for i in range(0, len(b64), 600):
@@ -1608,7 +1682,11 @@ check('... not what got selected (it came with the focus)',
 # Another program holds the keyboard (/tmp/grab.py: XGrabKeyboard); giving
 # xcalc the camera back (a click on its check box: the pointer isn't
 # grabbed) opens the dialog, which can't get it; after 2 s the warning.
+# (1.14.0) The dialog is only the fallback when the password screen of its
+# own can't be shown: switched off here (/etc/my-distro/perms-prompt-off,
+# root's), so "my-perms ask" says 5; the dialog then says that in red too.
 vm.run(perms_put('xcalc camera=no microphone=yes home=full\\n'), 30)
+vm.run('touch /etc/my-distro/perms-prompt-off', 30)
 vm.run(as_user('my-settings --page permissions >/dev/null 2>&1 &'), 30)
 time.sleep(40)
 vm.run(as_user('(python3 /tmp/grab.py 60 >/tmp/grab.log 2>&1 &)'), 30)
@@ -1618,13 +1696,88 @@ m = mark()
 check('a click gives xcalc the camera back (its check box)', as_user('python3 /tmp/click.py settings - 7'), 'CLICKED')
 time.sleep(10)
 vm.shot(SHOTS + '/12b-password-dialog-warning.png')
+check('(1.14.0) the screen of its own switched off: the dialog says it asks in the session instead',
+      said_since(m), 'The password can\'t be asked on a screen of its own now')
 check('the password dialog\'s warning is said', said_since(m), 'The keyboard could not be reserved for this window')
 check('... once', 'echo N=$(' + said_since(m) + ' | grep -c "keyboard could not be reserved")', 'N=1')
 vm.run(kill_f('/tmp/grab.py') + '; sleep 3', 30)
 vm.keys('esc'); time.sleep(3)                    # (Cancel: the dialog has the keyboard now)
+# 1.14.0: the same click with the screen on: the password is asked on a
+# console of its own (my-perms-prompt), which says what is given back
+# (the screen reader runs); the right password saves, Settings goes on
+vm.run('rm -f /etc/my-distro/perms-prompt-off', 30)
+check('a click gives xcalc the camera back again', as_user('python3 /tmp/click.py settings - 7'), 'CLICKED')
+time.sleep(30)
+vm.shot(SHOTS + '/12c-password-screen-from-settings.png')
+check('... now the password is asked on a console of its own (12)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+check('... which says what is given back', 'cat /run/my-login/perms-prompt-speech.log', 'xcalc: the camera')
+vm.type('dominic\n'); time.sleep(15)
+check('... the right password: saved, the session\'s console back',
+      'echo VT=$(cat /sys/class/tty/tty0/active) N=$(grep -c "^xcalc " ' + PERMS + ') S=$(pidof my-settings | wc -w)',
+      'VT=tty7 N=0 S=1')
 vm.run('killall my-settings; true', 30)
 vm.run(perms_put(''), 30)
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
+# 1.14.0: "my-perms ask" (what the Settings app runs) asks for the password
+# on a screen of its own: an X server (:20) on console 12, root's. While it
+# is shown a program on :0 sees none of the keys typed (/tmp/keys.py: XI2
+# raw events, XQueryKeymap, RECORD; it does see them in the session).
+# Escape, 2 minutes without a key and a crashed screen all cancel (exit 6)
+# and bring console 7 back. The login screen's reader switch makes it
+# speak (its log: /run/my-login/perms-prompt-speech.log). (vm.type and
+# vm.keys go to the console that is shown.)
+vm.run('touch /var/lib/my-distro/login-reader', 30)
+ASK = ('({ grep -v "^#" ' + PERMS + ' | grep -v "^xcalc "; } | my-perms ask >/dev/null 2>&1; '
+       'echo $? >/tmp/ask.rc) &')
+STATE = ('echo RC=$(cat /tmp/ask.rc 2>/dev/null) VT=$(cat /sys/class/tty/tty0/active) '
+         'N=$(grep -c "^xcalc " ' + PERMS + ')')
+def ask_start(wait=30):
+    vm.run(perms_put('xcalc camera=no microphone=yes home=full\\n') + '; rm -f /tmp/ask.rc; sleep 4', 30)
+    vm.run(as_user('(' + ASK + ')'), 30)
+    time.sleep(wait)
+def keys_start(seconds):
+    vm.run('rm -f /tmp/keys.log', 30)
+    vm.run(as_user('(python3 /tmp/keys.py %d >/tmp/keys.log 2>&1 &)' % seconds), 30)
+    time.sleep(3)
+keys_start(8)
+vm.keys('shift'); time.sleep(1); vm.keys('shift'); time.sleep(7)
+check('in the session a program on :0 sees the keys (raw events, the key map, RECORD)', 'cat /tmp/keys.log', 'SEES=yes')
+ask_start()
+vm.shot(SHOTS + '/12d-password-screen.png')
+check('my-perms ask: the password screen is on console 12', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+check('... its X server (:20) runs as root', procs('Xorg :20 vt12') +
+      'echo N=$(echo $P | wc -w) $(grep "^Uid:" /proc/${P# }/status | tr -s "\\t" " ")', 'N=1 Uid: 0 0 0 0')
+check('... in a /tmp of its own: no lock file of :20 in the system\'s', 'echo L=$(ls /tmp/.X20-lock 2>/dev/null | wc -l)', 'L=0')
+check('... it says what is given back, who asked and the field',
+      'cat /run/my-login/perms-prompt-speech.log', 'xcalc: the camera')
+check('... (and "Password")', 'echo N=$(grep -c "Password" /run/my-login/perms-prompt-speech.log)', 'N=1')
+check('... my-perms is root\'s altogether now: the user can\'t stop it',
+      as_user('P=; for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = my-perms ] && P="$P ${d#/proc/}"; done; '
+              'if [ -n "$P" ]; then kill -STOP $P 2>/dev/null; echo RC=$?; else echo NONE; fi'), 'RC=1')
+keys_start(14)
+vm.type('wrong\n'); time.sleep(8)
+check('... a wrong password: it says so, the screen stays', 'echo VT=$(cat /sys/class/tty/tty0/active) N=$(grep -c "Wrong password" '
+      '/run/my-login/perms-prompt-speech.log)', 'VT=tty12 N=1')
+time.sleep(6)
+check('... a program on :0 saw none of the keys typed there', 'cat /tmp/keys.log', 'SEES=none')
+vm.type('dominic\n'); time.sleep(15)
+check('... the right password: saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
+check('... the X server of the screen ended', procs('Xorg :20 vt12') + 'echo N=$(echo $P | wc -w)', 'N=0')
+ask_start()
+check('Escape: (the screen is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+vm.keys('esc'); time.sleep(10)
+check('... cancels (6), console 7 back, nothing saved', STATE, 'RC=6 VT=tty7 N=1')
+ask_start()
+check('2 minutes without a key: (the screen is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+time.sleep(125)
+check('... cancel it (6), console 7 back', STATE, 'RC=6 VT=tty7 N=1')
+ask_start()
+check('a crashed screen: (it is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+vm.run(procs('my-perms-prompt --user') + '[ -n "$P" ] && kill -9 $P', 30)
+time.sleep(15)
+check('... killed (kill -9): cancelled (6), console 7 back', STATE, 'RC=6 VT=tty7 N=1')
+check('... its X server ended with it', procs('Xorg :20 vt12') + 'echo N=$(echo $P | wc -w)', 'N=0')
+vm.run('rm -f /var/lib/my-distro/login-reader /tmp/keys.log /tmp/ask.rc; ' + perms_put(''), 30)
 # 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
 # when the reader is switched on is started again too, through
 # /usr/bin/chromium, so it comes back in its sandbox. my-run marks its

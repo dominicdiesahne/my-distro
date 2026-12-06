@@ -274,7 +274,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   permission away needs no password, giving one back asks for yours, so a
   program can't give itself back what you took from it. (1.11.0) Each wrong
   password in a row makes the next try wait longer (up to a minute), and
-  the password dialog has the keyboard to itself while it is shown. Kernel hardening (Yama ptrace scope, Landlock,
+  the password dialog has the keyboard to itself while it is shown.
+  (1.14.0) The password is asked on a screen of its own, on another
+  console like a login screen, where the programs of your session can't
+  see the keys; it says what is given back, speaks with the screen reader
+  and has the on-screen keyboard. Kernel hardening (Yama ptrace scope, Landlock,
   hidden kernel addresses, protected links in `/tmp`) and an **audit log**
   (auditd: changes to users, passwords, sudo rules, every sudo; *System
   logs*, *Audit*, as root).
@@ -1106,7 +1110,60 @@ keyboard shortcut another program may hold the keyboard for a moment, so
 it keeps trying; after 2 seconds without it the dialog says so, and you
 can type all the same or cancel. (1.12.0) The warning is an alert: the
 screen reader says it when it shows up (an AT-SPI announcement), the focus
-stays in the password field. Until 1.9.0 the list was
+stays in the password field.
+
+(1.14.0) **The password on a screen of its own.** The Settings app no
+longer asks for the password in its window: it runs `my-perms ask` with
+the new list, and `my-perms` (as root) works out what that gives back,
+compared with the saved list, and shows it on a password screen
+(`my-perms-prompt`, `login/my-perms-prompt.c`): an X server of its own
+(display :20) on a console of its own (12, or the first free one), like
+the login screen. The screen changes to it and back by itself. It reads
+"Give permissions back", a line per permission (`mpv: the camera`, `mpv:
+the whole home folder`), who asked (the program that started `my-perms`,
+normally `/usr/bin/my-settings`) and the password field. The password goes
+from there to `my-perms` (root to root), which checks it as `my-perms set`
+does (the same count of wrong passwords and waits): a wrong one can be
+typed again on the screen, the right one saves the list and the screen
+ends; if the saved list changed meanwhile so that the new one would give
+back something else than shown, nothing is saved. Escape or *Cancel*
+cancels, and so do 2 minutes without a key or a click and leaving the
+console (Ctrl+Alt+F7); the console of the session comes back in every
+case, also when the password screen crashes (its X server ends with it,
+and `my-perms` checks the console once more). Why this is safer: only the
+X server of the console that is shown reads the keyboard and the mouse
+(Xorg closes its input devices when its console goes to the back), so the
+session's X server gets no keys while the password is typed, and its
+programs can't see them in any way: XInput 2 raw events, `XQueryKeymap`
+and RECORD all belong to one X server. Nothing of the session can reach
+the password screen's X server: it wants a cookie only root can read, and
+it runs in a mount and network namespace of its own (its own `/tmp`, its
+own abstract socket names, so no program can take its name first and
+stand in between). `my-perms ask` becomes root altogether (the user's
+programs can't stop it, read it or change its limits any more) and leaves
+the user's control group (they could freeze it). The screen uses its own
+colors (dark, or the high-contrast ones with a high-contrast theme), not
+your theme's (a program could change your settings to hide the text), the
+size of text from Settings (Display) and the screen's pixel density, the
+system's keyboard layout (as on the login screen: the password takes plain
+ASCII) and your language. With the screen reader on (Settings, a running
+screen reader, or the login screen's switch) it says what it shows,
+"Password" and its messages, never the password's letters (`login/
+speech.h`, like the login screen; through your sound server; Super+Alt+S
+switches it here); what it says also goes to
+`/run/my-login/perms-prompt-speech.log`. The on-screen keyboard works on it
+too: its *Keyboard* button, and it comes up by itself when your session
+has one open (it runs as a user number of its own, never as root). One
+password screen at a time, and the next one 3 seconds after the last
+(so a program can't keep it up); `my-perms ask` then says 7 and the
+Settings app asks you to try again. Exit codes: 0 saved, 5 the screen
+can't be shown, 6 cancelled, 7 another one is open. Only when the screen
+can't be shown (no free console, the X server doesn't start, or switched
+off by root with `/etc/my-distro/perms-prompt-off`) the Settings app asks
+in its window as in 1.11.0, with a warning in red at the top that the
+screen reader says ("The password can't be asked on a screen of its own
+now..."); you can cancel there. Until 1.13.0 that dialog was the only
+way. Until 1.9.0 the list was
 `~/.config/my-distro/permissions`, which any program running as you could
 change, and so give itself back what you took from it. `my-perms` writes
 only what it understood (comments, odd program names and lines that take
@@ -1590,7 +1647,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 |---|---|
 | `Makefile` | `make desktop` (ISO and update package), `make release-files` (signature), `make packages` / `make release-packages` (Software app), `make run-iso`; `make` / `make run` for the minimal version |
 | `init/init.c` | PID 1 |
-| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0) |
+| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0), `my-perms-prompt` (their password screen, 1.14.0) |
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
@@ -1628,7 +1685,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
-| `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones) |
+| `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
+| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
@@ -1731,6 +1789,7 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
+bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads; no VM, seconds
@@ -1855,7 +1914,30 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   (xvkbd) and the AT-SPI registry need. So a program that sets out to read
   the keyboard can still catch the password; the grab only stops the
   simplest way. It can't guess it quickly either (1.11.0: one check at a
-  time, growing waits), but it can make you wait up to a minute. A program that is a script guards itself and the
+  time, growing waits), but it can make you wait up to a minute.
+  (1.14.0) The password is asked on a screen of its own on another
+  console (see [Permissions](#permissions)), so these ways see nothing of
+  it any more. What is left: a program of your session can't see the real
+  screen, but it can draw a copy of it on the session's screen and so get
+  you to type your password there. There is no key that only the system
+  gets (a Secure Attention Key like Windows' Ctrl+Alt+Del): Ctrl+Alt+F1..F12
+  is handled by the session's X server, and any program can change its
+  keyboard map. Signs of the real one: it only comes up right after you
+  changed a permission in Settings yourself, it names what you changed,
+  and it is on its own console, so the session's screen is gone (with a
+  copy, Ctrl+Alt+F1 still shows the text console and Ctrl+Alt+F7 the
+  copy again; on the real one these keys cancel it). A program can also
+  ask for the screen itself (`my-perms ask` with a list of its own): the
+  screen then shows what that list gives back and who asked (a hint only:
+  a program can start `my-perms` from a copy of the Settings app), so
+  cancel a password screen you didn't ask for. A program can make the
+  screen fail and so get the old dialog in the session only by making the
+  Settings app itself do so (then it could fake anything in it anyway);
+  that dialog warns in red. The password screen finds the keyboards and
+  mice there are when it starts: one plugged in while it is shown works
+  only after it. The screen reader speaks there through your session's
+  sound server (PipeWire); a program running as you could stop that
+  (kill its speech), not hear the password (it is never spoken). A program that is a script guards itself and the
   real programs it names (`# my-guard-also:`; 1.8.0: the web browser's
   `chromium.bin`), not other files it starts. While Chromium runs, its
   user can start another copy of it past the permissions through

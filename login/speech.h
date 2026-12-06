@@ -6,7 +6,10 @@
  * user name (never the password's) and their messages. Something new
  * interrupts what is being said.
  *
- * Included by my-login.c and my-lock.c (one program each, no shared object).
+ * Included by my-login.c and my-lock.c (one program each, no shared object),
+ * and (1.14.0) my-perms-prompt.c (the password screen of the app
+ * permissions), which sets speech_child: it speaks as the user, through
+ * their sound server.
  */
 #include <ctype.h>
 #include <signal.h>
@@ -19,6 +22,8 @@ static pid_t speech_pid;               /* espeak | aplay, in its own group */
 static char speech_voice[8] = "en";
 static const char *speech_device;      /* aplay -D DEVICE; NULL: ALSA's default */
 static const char *speech_log;         /* also write what is said into this file */
+static void (*speech_child)(void);     /* (1.14.0) run in the child that speaks,
+                                          before espeak: NULL = nothing */
 
 static void speech_hush(void)
 {
@@ -60,6 +65,8 @@ static void speech_say(const char *text)
 		signal(SIGCHLD, SIG_DFL);
 		signal(SIGTERM, SIG_DFL);
 		setsid();
+		if (speech_child)
+			speech_child();
 		snprintf(cmd, sizeof cmd, "espeak --stdin --stdout -s 170 -v %s 2>/dev/null | "
 		         "aplay -q%s%s 2>/dev/null", speech_voice,
 		         speech_device ? " -D " : "", speech_device ? speech_device : "");

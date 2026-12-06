@@ -1,0 +1,1084 @@
+/*
+ * my-perms-prompt (1.14.0): asks for your password on a screen of its own
+ * when the Settings app gives a program a permission back (Permissions).
+ *
+ *     my-perms-prompt --user NAME      started by "my-perms ask", as root;
+ *                                      file descriptor 3: the socket to it
+ *     my-perms-prompt --dry-run [--lang LANG]
+ *                                      (the tests) reads what my-perms
+ *                                      sends on standard input and prints
+ *                                      what it would show and say
+ *
+ * Until 1.13.0 the Settings app asked for the password in a window of the
+ * session. All programs of a session share its X server, and X11 has ways
+ * to see every key that a keyboard grab doesn't stop (XInput 2 raw key
+ * events, XQueryKeymap, the RECORD extension). So this program asks
+ * where the session's programs can't look: like the login screen, on an X
+ * server of its own (display :20) on a console of its own (VT 12 to 15,
+ * or the first free one). Only the X server of the console that is shown
+ * reads the keyboard and the mouse (Xorg closes its input devices when its
+ * console goes to the back and opens them again when it comes back), so
+ * while this screen is shown the session's X server gets no keys at all,
+ * and its programs can't see any: raw events, the key map and RECORD are
+ * per X server. Nothing of the session can connect to this X server:
+ *   - it runs in a mount and network namespace of its own: a /tmp of its
+ *     own (the server's lock file, its socket and the cookie files) and
+ *     the abstract socket names of its own network namespace (so no
+ *     program can take the server's name first and stand in between);
+ *   - it wants a cookie (-auth), which only root (and the on-screen
+ *     keyboard's user, see below) can read;
+ *   - this program runs as root, not as the user: the user's programs
+ *     can't read its memory nor send it signals. It reads the user's
+ *     settings with the user's rights (setfsuid), only what it needs:
+ *     the language (one of my-distro's), the size of text, high contrast,
+ *     the screen reader.
+ * The password goes from here to my-perms over the socket (root to root),
+ * which checks it (its count of wrong passwords and waits) and answers;
+ * this program never checks it itself. What is given back comes from
+ * my-perms (worked out there from the saved list), never from the Settings
+ * app, and the screen shows it: "mpv: the camera", and who asked (the
+ * program that started my-perms: a hint, not a proof).
+ *
+ * Colors are its own (dark, or the high-contrast ones), not the user's
+ * theme: a program can change the user's settings, and so could make the
+ * text as dark as the background. Escape or "Cancel" cancels, and so do 2
+ * minutes without a key or a click, and leaving the console
+ * (Ctrl+Alt+F7). When it ends the X server ends too and the console that
+ * was shown before comes back (the X server switches back itself; this
+ * program and my-perms check it again, also when the other one crashed:
+ * the X server ends with this program, PR_SET_PDEATHSIG).
+ *
+ * The screen reader (login/speech.h, like the login screen): when the
+ * user's screen reader is on (Settings, a my-reader running) or the login
+ * screen's is (/var/lib/my-distro/login-reader), it says what the screen
+ * shows, "Password", and its messages; never the letters of the password.
+ * It speaks as the user through their sound server (PipeWire holds the
+ * sound card while the session runs), outside this program's namespaces;
+ * only what is said leaves this program. Super+Alt+S switches it on and
+ * off here. What is said goes to SPEECH_LOG too (for the tests).
+ *
+ * The on-screen keyboard (xvkbd) works here too: the "Keyboard" button,
+ * and it comes up by itself when the user's session has one open. It runs
+ * as a user number of its own (KBD_UID, no account), never as root (xvkbd
+ * can start programs from its menus) and not as "nobody" (other programs
+ * may run as nobody): it gets its own copy of the cookie.
+ *
+ * The keyboard layout is the system's (/etc/X11/xorg.conf.d, as on the
+ * login screen); like there, the password takes plain ASCII only. The size
+ * follows the user's setting for text (Display, 100 to 200 %) and the
+ * screen's pixel density.
+ *
+ * What it can't do: prove that it is the real one. A program of the
+ * session can draw a copy of this screen in the session's X server; there
+ * is no key that only the system gets (a Secure Attention Key). The copy
+ * can't switch consoles, though (console 12 is root's), so with the copy
+ * the session stays on its console: README, Limitations.
+ */
+#define _GNU_SOURCE
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/cursorfont.h>
+#include <X11/keysym.h>
+#include <X11/Xft/Xft.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <linux/vt.h>
+#include <poll.h>
+#include <pwd.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/fsuid.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "settings.h"
+#include "i18n.h"
+#include "speech.h"
+
+#define XORG         "/usr/bin/Xorg"
+#define XVKBD        "/usr/bin/xvkbd"
+#define XORG_LOG     "/var/log/Xorg.perms-prompt.log"
+#define LOGIN_READER "/var/lib/my-distro/login-reader"
+#define SPEECH_LOG   "/run/my-login/perms-prompt-speech.log"
+#define DISPLAY_NO   20
+#define AUTH         "/tmp/.perms-prompt-auth"      /* in its own /tmp */
+#define KBD_AUTH     "/tmp/.perms-prompt-kbd-auth"
+#define KBD_UID      65530    /* the on-screen keyboard's (no account) */
+#define SOCK         3        /* the socket to my-perms */
+#define IDLE_S       120      /* cancelled after so long without a key */
+#define XORG_WAIT_S  30
+#define REPLY_WAIT_S 30
+#define PASS_MAX     128
+#define ITEMS_MAX    64
+#define ITEMS_SHOWN  10
+
+static Display *dpy;
+static int scr, sw, sh;
+static Window root, win;
+static Visual *vis;
+static Colormap cmap;
+static Pixmap buf;
+static XftDraw *draw;
+static XftFont *f_title, *f_text, *f_small;
+static XftColor c_bg, c_card, c_text, c_dim, c_accent, c_field, c_error, c_on_accent;
+static double scale = 1;
+
+struct rect { int x, y, w, h; };
+static struct rect r_field, r_ok, r_cancel, r_kbd;
+
+static char items[ITEMS_MAX][192], who[256], pass[PASS_MAX + 1], message[256];
+static int nitems, extra, checking, reader, dry_run;
+static time_t last_input, reply_until;
+
+static struct settings cfg;
+static char user_name[64], user_home[256];
+static uid_t user_uid;
+static gid_t user_gid;
+static int vt_orig, vt_mine, ns_mnt = -1, ns_net = -1, kbd_ok;
+static pid_t xorg_pid, kbd_pid;
+static volatile sig_atomic_t stopping;
+
+static int px(double v)
+{
+	return (int)(v * scale + 0.5);
+}
+
+/* --- What is given back (from my-perms) ----------------------------------- */
+
+/* A line from FD (without the "\n") within MS milliseconds: 1, else 0 */
+static int fd_line(int fd, char *line, size_t len, int ms)
+{
+	size_t n = 0;
+
+	for (;;) {
+		struct pollfd p = { fd, POLLIN, 0 };
+		char c;
+		ssize_t r = poll(&p, 1, ms);
+
+		if (r < 0 && errno == EINTR && !stopping)
+			continue;
+		if (r <= 0)
+			return 0;
+		r = read(fd, &c, 1);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			return 0;
+		if (c == '\n') {
+			line[n] = '\0';
+			return 1;
+		}
+		if (n + 1 < len)
+			line[n++] = c;
+	}
+}
+
+/* "G PROGRAM what" -> "PROGRAM: the camera" (translated) */
+static void add_item(const char *prog, const char *what)
+{
+	const char *fmt = !strcmp(what, "camera") ? _("%s: the camera") :
+	                  !strcmp(what, "microphone") ? _("%s: the microphone") :
+	                  !strcmp(what, "home=full") ? _("%s: the whole home folder") :
+	                  !strcmp(what, "home=read") ? _("%s: the home folder, read-only") :
+	                  !strcmp(what, "home=downloads") ? _("%s: the Downloads folder") : NULL;
+
+	if (!fmt)
+		return;
+	if (nitems >= ITEMS_MAX || nitems >= ITEMS_SHOWN) {
+		extra++;
+		return;
+	}
+	snprintf(items[nitems++], sizeof items[0], fmt, prog);
+}
+
+/* What my-perms sends first: "G ..." lines, "A WHO", an empty line */
+static int read_request(int fd)
+{
+	char line[512], prog[64], what[32];
+
+	while (fd_line(fd, line, sizeof line, 10000)) {
+		if (!line[0])
+			return nitems > 0;
+		for (char *p = line; *p; p++)
+			if ((unsigned char)*p < 0x20 || *p == 0x7f)
+				*p = '?';
+		if (!strncmp(line, "A ", 2))
+			snprintf(who, sizeof who, "%s", line + 2);
+		else if (sscanf(line, "G %63s %31s", prog, what) == 2)
+			add_item(prog, what);
+	}
+	return 0;
+}
+
+/* --- The user's settings, language and screen reader -------------------- */
+
+/* Is a process COMM of the user running? */
+static int user_runs(const char *comm)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *e;
+	int found = 0;
+
+	while (d && !found && (e = readdir(d))) {
+		char path[300], name[64] = "";
+		struct stat st;
+		FILE *f;
+
+		if (e->d_name[0] < '1' || e->d_name[0] > '9')
+			continue;
+		snprintf(path, sizeof path, "/proc/%s", e->d_name);
+		if (stat(path, &st) != 0 || st.st_uid != user_uid)
+			continue;
+		snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
+		if ((f = fopen(path, "r"))) {
+			if (fgets(name, sizeof name, f))
+				name[strcspn(name, "\n")] = '\0';
+			fclose(f);
+		}
+		found = !strcmp(name, comm);
+	}
+	if (d)
+		closedir(d);
+	return found;
+}
+
+/* One of my-distro's languages, else the system's */
+static void set_language(const char *wanted)
+{
+	static const char *langs[][2] = { LANGUAGES };
+	char lang[64], language[80];
+
+	i18n_system_language(lang, sizeof lang);
+	for (size_t i = 0; wanted && i < sizeof langs / sizeof langs[0]; i++)
+		if (!strcmp(wanted, langs[i][0]))
+			snprintf(lang, sizeof lang, "%s", wanted);
+	snprintf(language, sizeof language, "%.*s:en", (int)strcspn(lang, "."), lang);
+	setenv("LANG", lang, 1);
+	setenv("LANGUAGE", language, 1);
+	unsetenv("LC_ALL");
+	unsetenv("LC_MESSAGES");
+	i18n_init();
+	speech_language(lang);
+}
+
+static void load_user(const char *name)
+{
+	struct passwd *pw = getpwnam(name);
+
+	if (!pw || pw->pw_uid == 0) {
+		fprintf(stderr, "my-perms-prompt: no such user\n");
+		exit(5);
+	}
+	snprintf(user_name, sizeof user_name, "%s", pw->pw_name);
+	snprintf(user_home, sizeof user_home, "%s", pw->pw_dir);
+	user_uid = pw->pw_uid;
+	user_gid = pw->pw_gid;
+	/* with the user's rights: a link in the home folder to a file of
+	 * root's reads nothing */
+	setfsgid(user_gid);
+	setfsuid(user_uid);
+	settings_load(&cfg, user_home);
+	setfsuid(0);
+	setfsgid(0);
+	set_language(cfg.language[0] ? cfg.language : NULL);
+	reader = cfg.screen_reader || access(LOGIN_READER, F_OK) == 0 || user_runs("my-reader");
+}
+
+/* In the child that speaks (speech.h): out of this program's namespaces,
+ * the user's sound server as the user (else ALSA's sysdefault, as root:
+ * no session sound server) */
+static void speak_outside(void)
+{
+	char rt[64], sock[96];
+
+	for (int fd = 3; fd < 1024; fd++)
+		if (fd != ns_mnt && fd != ns_net)
+			close(fd);
+	if ((ns_mnt >= 0 && setns(ns_mnt, CLONE_NEWNS) != 0) ||
+	    (ns_net >= 0 && setns(ns_net, CLONE_NEWNET) != 0))
+		_exit(1);
+	close(ns_mnt);
+	close(ns_net);
+	snprintf(rt, sizeof rt, "/run/user/%u", (unsigned)user_uid);
+	snprintf(sock, sizeof sock, "%s/pipewire-0", rt);
+	if (access(sock, F_OK) != 0) {
+		speech_device = "sysdefault";
+		return;
+	}
+	if (initgroups(user_name, user_gid) != 0 || setgid(user_gid) != 0 || setuid(user_uid) != 0)
+		_exit(1);
+	clearenv();
+	setenv("PATH", "/usr/bin:/bin", 1);
+	setenv("HOME", user_home, 1);
+	setenv("XDG_RUNTIME_DIR", rt, 1);
+	speech_device = NULL;
+}
+
+static void say(const char *text)
+{
+	if (dry_run)
+		printf("SAY %s\n", text);
+	else if (reader)
+		speech_say(text);
+}
+
+/* What the screen says when it comes up (after BEFORE: "Screen reader on") */
+static void say_all(const char *before)
+{
+	char all[4096];
+	size_t n = 0;
+
+	if (before)
+		n += snprintf(all + n, sizeof all - n, "%s. ", before);
+	n += snprintf(all + n, sizeof all - n, "%s. %s ", _("Give permissions back"),
+	              _("Give these programs back what you took from them?"));
+	for (int i = 0; i < nitems && n < sizeof all; i++)
+		n += snprintf(all + n, sizeof all - n, "%s. ", items[i]);
+	if (extra && n < sizeof all)
+		n += snprintf(all + n, sizeof all - n, "(+%d). ", extra);
+	if (n < sizeof all) {
+		n += snprintf(all + n, sizeof all - n, _("Asked for by %s"), who);
+		if (n < sizeof all)
+			snprintf(all + n, sizeof all - n, ". %s", _("Password"));
+	}
+	say(all);
+}
+
+/* --- Console, namespaces, X server ---------------------------------------- */
+
+static int vt_active(void)
+{
+	char b[16] = "";
+	FILE *f = fopen("/sys/class/tty/tty0/active", "r");
+	int vt = 0;
+
+	if (f) {
+		if (fgets(b, sizeof b, f))
+			sscanf(b, "tty%d", &vt);
+		fclose(f);
+	}
+	return vt;
+}
+
+/* A free console (12 to 15, else the first free one); the one shown now
+ * in *ORIG */
+static int pick_vt(int *orig)
+{
+	struct vt_stat st;
+	int fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC), vt = 0, n;
+
+	if (fd < 0)
+		return 0;
+	if (ioctl(fd, VT_GETSTATE, &st) == 0) {
+		*orig = st.v_active;
+		for (n = 12; n <= 15 && !vt; n++)
+			if (!(st.v_state & (1 << n)))
+				vt = n;
+	}
+	if (!vt && ioctl(fd, VT_OPENQRY, &n) == 0 && n > 1)
+		vt = n;
+	close(fd);
+	return vt;
+}
+
+static void on_alarm(int sig)
+{
+	(void)sig;
+}
+
+/* The console that was shown before back (if ours is still shown), and
+ * ours freed */
+static void restore_vt(void)
+{
+	int fd;
+
+	if (!vt_mine || !vt_orig || vt_orig == vt_mine)
+		return;
+	fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (vt_active() == vt_mine) {
+		signal(SIGALRM, on_alarm);           /* (WAITACTIVE: 3 s at most) */
+		ioctl(fd, VT_ACTIVATE, vt_orig);
+		alarm(3);
+		ioctl(fd, VT_WAITACTIVE, vt_orig);
+		alarm(0);
+	}
+	ioctl(fd, VT_DISALLOCATE, vt_mine);
+	close(fd);
+}
+
+static void stop_xorg(void)
+{
+	if (xorg_pid <= 0)
+		return;
+	kill(xorg_pid, SIGTERM);
+	for (int i = 0; i < 100 && waitpid(xorg_pid, NULL, WNOHANG) == 0; i++)
+		usleep(50000);
+	if (waitpid(xorg_pid, NULL, WNOHANG) == 0) {
+		kill(xorg_pid, SIGKILL);
+		waitpid(xorg_pid, NULL, 0);
+	}
+	xorg_pid = 0;
+}
+
+static void stop_keyboard(void)
+{
+	if (kbd_pid > 0) {
+		kill(-kbd_pid, SIGTERM);
+		waitpid(kbd_pid, NULL, 0);
+	}
+	kbd_pid = 0;
+}
+
+/* Ends it all: the on-screen keyboard, the X server, the console back */
+static void finish(int code)
+{
+	memset(pass, 0, sizeof pass);
+	stop_keyboard();
+	if (dpy) {
+		XUngrabKeyboard(dpy, CurrentTime);
+		XCloseDisplay(dpy);
+		dpy = NULL;
+	}
+	stop_xorg();
+	restore_vt();
+	speech_hush();
+	exit(code);
+}
+
+static void cancel(void)
+{
+	if (write(SOCK, "C\n", 2) != 2) {
+		/* (my-perms is gone: it ends all the same) */
+	}
+	finish(0);
+}
+
+static int on_io_error(Display *d)
+{
+	(void)d;
+	dpy = NULL;                              /* (the server is gone) */
+	cancel();
+	return 0;
+}
+
+static int ignore_x_errors(Display *d, XErrorEvent *e)
+{
+	(void)d; (void)e;
+	return 0;
+}
+
+static void on_stop(int sig)
+{
+	(void)sig;
+	stopping = 1;
+}
+
+/* A mount and network namespace of its own, with a /tmp of its own (see
+ * the top); the old ones kept for the speech */
+static int own_namespaces(void)
+{
+	ns_mnt = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC);
+	ns_net = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	if (ns_mnt < 0 || ns_net < 0 || unshare(CLONE_NEWNS | CLONE_NEWNET) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=1777,size=8m") != 0)
+		return 0;
+	return mkdir("/tmp/.X11-unix", 01777) == 0 && chmod("/tmp/.X11-unix", 01777) == 0;
+}
+
+static void put16(unsigned char *b, size_t *n, size_t v)
+{
+	b[(*n)++] = (unsigned char)(v >> 8);
+	b[(*n)++] = (unsigned char)v;
+}
+
+/* An X authority file for display :DISPLAY_NO with COOKIE, OWNER's (0400) */
+static int write_auth(const char *path, uid_t owner, const unsigned char *cookie)
+{
+	static const char name[] = "MIT-MAGIC-COOKIE-1";
+	unsigned char rec[128];
+	char num[8];
+	size_t n = 0;
+	int fd, ok;
+
+	snprintf(num, sizeof num, "%d", DISPLAY_NO);
+	put16(rec, &n, 0xffff);                   /* FamilyWild: any address */
+	put16(rec, &n, 0);
+	put16(rec, &n, strlen(num));
+	memcpy(rec + n, num, strlen(num));
+	n += strlen(num);
+	put16(rec, &n, sizeof name - 1);
+	memcpy(rec + n, name, sizeof name - 1);
+	n += sizeof name - 1;
+	put16(rec, &n, 16);
+	memcpy(rec + n, cookie, 16);
+	n += 16;
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return 0;
+	ok = write(fd, rec, n) == (ssize_t)n && fchown(fd, owner, owner) == 0 && fchmod(fd, 0400) == 0;
+	return close(fd) == 0 && ok;
+}
+
+/* Xorg on console VT; returns when it is ready (it sends SIGUSR1 to its
+ * parent when it was started with SIGUSR1 ignored, as xinit does) */
+static int start_xorg(int vt)
+{
+	char dpyname[8], vtarg[8];
+	sigset_t set, old;
+	siginfo_t info;
+	struct timespec wait = { XORG_WAIT_S, 0 };
+	pid_t me = getpid();
+
+	snprintf(dpyname, sizeof dpyname, ":%d", DISPLAY_NO);
+	snprintf(vtarg, sizeof vtarg, "vt%d", vt);
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	sigaddset(&set, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &set, &old);
+	xorg_pid = fork();
+	if (xorg_pid == 0) {
+		int null = open("/dev/null", O_RDWR);
+
+		prctl(PR_SET_PDEATHSIG, SIGTERM);   /* this program gone: it ends too */
+		if (getppid() != me)
+			_exit(1);
+		signal(SIGUSR1, SIG_IGN);
+		sigprocmask(SIG_SETMASK, &old, NULL);
+		if (null >= 0) {
+			dup2(null, 0);
+			dup2(null, 1);
+			dup2(null, 2);
+		}
+		execl(XORG, "Xorg", dpyname, vtarg, "-auth", AUTH, "-nolisten", "tcp", "-noreset",
+		      "-logfile", XORG_LOG, (char *)NULL);
+		_exit(127);
+	}
+	for (;;) {
+		int sig = xorg_pid > 0 ? sigtimedwait(&set, &info, &wait) : -1;
+
+		if (sig == SIGUSR1)
+			break;
+		if (sig == SIGCHLD && waitpid(xorg_pid, NULL, WNOHANG) != xorg_pid)
+			continue;
+		if (sig < 0 && errno == EINTR && !stopping)
+			continue;
+		if (sig == SIGCHLD)
+			xorg_pid = 0;                     /* it ended */
+		sigprocmask(SIG_SETMASK, &old, NULL);
+		stop_xorg();                          /* (too slow, or stopped) */
+		fprintf(stderr, "my-perms-prompt: the X server didn't start (" XORG_LOG ")\n");
+		return 0;
+	}
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	return 1;
+}
+
+/* --- On-screen keyboard ---------------------------------------------------- */
+
+static void toggle_keyboard(void)
+{
+	char geo[64];
+	int kw = sw * 2 / 3, kh = kw / 3;
+	pid_t pid;
+
+	if (kbd_pid) {
+		stop_keyboard();
+		return;
+	}
+	if (!kbd_ok)
+		return;
+	snprintf(geo, sizeof geo, "%dx%d+%d+%d", kw, kh, (sw - kw) / 2, sh - kh - px(16));
+	pid = fork();
+	if (pid == 0) {
+		char d[8];
+
+		setsid();
+		if (setgroups(0, NULL) != 0 || setgid(KBD_UID) != 0 || setuid(KBD_UID) != 0)
+			_exit(1);
+		snprintf(d, sizeof d, ":%d", DISPLAY_NO);
+		clearenv();
+		setenv("DISPLAY", d, 1);
+		setenv("XAUTHORITY", KBD_AUTH, 1);
+		setenv("HOME", "/tmp", 1);
+		setenv("PATH", "/usr/bin:/bin", 1);
+		execl(XVKBD, "xvkbd", "-compact", "-no-keypad", "-geometry", geo, (char *)NULL);
+		_exit(127);
+	}
+	if (pid > 0)
+		kbd_pid = pid;
+}
+
+/* --- Drawing ----------------------------------------------------------------- */
+
+static int text_width(XftFont *f, const char *s, int len)
+{
+	XGlyphInfo g;
+
+	XftTextExtentsUtf8(dpy, f, (const FcChar8 *)s, len, &g);
+	return g.xOff;
+}
+
+static void text_at(XftFont *f, XftColor *c, int x, int top, int h, const char *s)
+{
+	int y = top + (h - (f->ascent + f->descent)) / 2 + f->ascent;
+
+	XftDrawStringUtf8(draw, c, f, x, y, (const FcChar8 *)s, strlen(s));
+}
+
+/* S wrapped into width W from (X, Y); returns the y under it. DOIT = 0:
+ * only measures. --dry-run: prints it. */
+static int para(XftFont *f, XftColor *c, int x, int y, int w, const char *s, int doit)
+{
+	int lh = f ? f->ascent + f->descent + px(4) : 0;
+
+	if (dry_run) {
+		if (doit)
+			printf("SHOW %s\n", s);
+		return y;
+	}
+	while (*s) {
+		int len = 0, fit = 0;
+
+		while (s[len]) {                        /* as many words as fit */
+			int end = len;
+
+			while (s[end] == ' ')
+				end++;
+			while (s[end] && s[end] != ' ')
+				end++;
+			if (fit && text_width(f, s, end) > w)
+				break;
+			fit = end;
+			len = end;
+		}
+		if (doit)
+			XftDrawStringUtf8(draw, c, f, x, y + f->ascent, (const FcChar8 *)s, fit);
+		s += fit;
+		while (*s == ' ')
+			s++;
+		y += lh;
+	}
+	return y;
+}
+
+static void button(struct rect *r, const char *label, int strong, int doit)
+{
+	if (dry_run) {
+		if (doit)
+			printf("BUTTON %s\n", label);
+		return;
+	}
+	if (!doit)
+		return;
+	XftDrawRect(draw, strong ? &c_accent : &c_field, r->x, r->y, r->w, r->h);
+	text_at(f_text, strong ? &c_on_accent : &c_text,
+	        r->x + (r->w - text_width(f_text, label, strlen(label))) / 2, r->y, r->h, label);
+}
+
+/* Lays the screen out and (DOIT) draws it; returns the card's height */
+static int render(int top, int doit)
+{
+	int cw = sw - 2 * px(24) < px(640) ? sw - 2 * px(24) : px(640);
+	int pad = px(32), x = (sw - cw) / 2 + pad, w = cw - 2 * pad, y = top + pad, bw, i;
+	char line[256], dots[PASS_MAX * 3 + 1] = "";
+
+	if (doit && !dry_run) {
+		XftDrawRect(draw, &c_bg, 0, 0, sw, sh);
+		/* (the card's height from the measuring pass) */
+		XftDrawRect(draw, &c_card, (sw - cw) / 2, top, cw, render(top, 0));
+		XftDrawRect(draw, &c_accent, (sw - cw) / 2, top, cw, px(3));
+	}
+	y = para(f_title, &c_text, x, y, w, _("Give permissions back"), doit) + px(8);
+	y = para(f_text, &c_text, x, y, w, _("Give these programs back what you took from them?"),
+	         doit) + px(6);
+	for (i = 0; i < nitems; i++) {
+		snprintf(line, sizeof line, "\xe2\x80\xa2 %s", items[i]);     /* "• " */
+		y = para(f_text, &c_text, x + px(12), y, w - px(12), line, doit);
+	}
+	if (extra) {
+		snprintf(line, sizeof line, "(+%d)", extra);
+		y = para(f_text, &c_text, x + px(12), y, w - px(12), line, doit);
+	}
+	snprintf(line, sizeof line, _("Asked for by %s"), who);
+	y = para(f_small, &c_dim, x, y + px(6), w, line, doit) + px(14);
+
+	y = para(f_small, &c_dim, x, y, w, _("Password"), doit) + px(2);
+	r_field = (struct rect){ x, y, w, px(42) };
+	if (doit && !dry_run) {
+		int maxw = w - px(24);
+
+		XftDrawRect(draw, &c_field, x, y, w, r_field.h);
+		XftDrawRect(draw, &c_accent, x, y + r_field.h - px(2), w, px(2));
+		for (size_t k = 0; k < strlen(pass); k++)
+			strcat(dots, "\xe2\x80\xa2");
+		while (dots[0] && text_width(f_text, dots, strlen(dots)) > maxw)
+			memmove(dots, dots + 3, strlen(dots + 3) + 1);
+		if (dots[0])
+			text_at(f_text, &c_text, x + px(12), y, r_field.h, dots);
+		else if (!checking)
+			text_at(f_small, &c_dim, x + px(12), y, r_field.h,
+			        _("Type your password and press Enter"));
+		if (!checking)                                    /* the text cursor */
+			XftDrawRect(draw, &c_accent, x + px(12) + (dots[0] ? text_width(f_text, dots,
+			            strlen(dots)) + 1 : 0), y + px(10), px(2), r_field.h - px(20));
+	}
+	y += r_field.h + px(8);
+	if (checking)
+		y = para(f_small, &c_dim, x, y, w, _("Checking…"), doit);
+	else if (message[0])
+		y = para(f_small, &c_error, x, y, w, message, doit);
+	else
+		y += f_small ? f_small->ascent + f_small->descent + px(4) : 0;
+
+	bw = px(130);
+	r_ok = (struct rect){ x + w - bw, y + px(10), bw, px(42) };
+	r_cancel = (struct rect){ x + w - 2 * bw - px(12), y + px(10), bw, px(42) };
+	button(&r_cancel, _("Cancel"), 0, doit);
+	button(&r_ok, _("OK"), 1, doit);
+	y += px(10) + px(42) + px(18);
+	y = para(f_small, &c_dim, x, y, w, _("Type your password and press Enter to allow it. "
+	         "Escape cancels, and so do 2 minutes without a key."), doit) + px(4);
+	y = para(f_small, &c_dim, x, y, w, _("This is a screen of the system's own: the programs "
+	         "of your session can't see what you type here."), doit);
+
+	r_kbd = (struct rect){ 0, 0, 0, 0 };
+	if (kbd_ok && !dry_run) {
+		const char *k = _("Keyboard");
+
+		r_kbd = (struct rect){ px(16), sh - px(56), text_width(f_text, k, strlen(k)) + px(32),
+		                       px(40) };
+		button(&r_kbd, k, kbd_pid > 0, doit);
+	}
+	return y + pad - top;
+}
+
+static void redraw(void)
+{
+	int h = render(0, 0), top = (sh - h) / 2;
+
+	render(top < px(16) ? px(16) : top, 1);
+	XCopyArea(dpy, buf, win, DefaultGC(dpy, scr), 0, 0, sw, sh, 0, 0);
+	XFlush(dpy);
+}
+
+static void color(XftColor *c, const char *name)
+{
+	XftColorAllocName(dpy, vis, cmap, name, c);
+}
+
+static XftFont *font(const char *style, double size)
+{
+	char name[96];
+
+	snprintf(name, sizeof name, "DejaVu Sans:%spixelsize=%d", style, px(size));
+	return XftFontOpenName(dpy, scr, name);
+}
+
+/* The screen: colors of its own, the size from the setting and the
+ * screen's density */
+static void setup_screen(void)
+{
+	XSetWindowAttributes a = { 0 };
+	double mm = DisplayHeightMM(dpy, DefaultScreen(dpy));
+	int hc = settings_high_contrast(&cfg);
+
+	scr = DefaultScreen(dpy);
+	root = RootWindow(dpy, scr);
+	vis = DefaultVisual(dpy, scr);
+	cmap = DefaultColormap(dpy, scr);
+	sw = DisplayWidth(dpy, scr);
+	sh = DisplayHeight(dpy, scr);
+	scale = cfg.scale >= 100 && cfg.scale <= 200 ? cfg.scale / 100.0 : 1;
+	if (mm > 0 && sh / (mm / 25.4) >= 170 && scale < 2)
+		scale = 2;                                /* ~ 4K on a laptop */
+	else if (sh >= 2000 && scale < 1.5)
+		scale = 1.5;
+	color(&c_bg, hc ? "#000000" : "#14171c");
+	color(&c_card, hc ? "#000000" : "#1f242c");
+	color(&c_text, "#ffffff");
+	color(&c_dim, hc ? "#ffffff" : "#b4bcc6");
+	color(&c_accent, hc ? "#ffff00" : "#3db8a5");
+	color(&c_field, hc ? "#1a1a1a" : "#2b313b");
+	color(&c_error, hc ? "#ffff00" : "#ff9a8f");
+	color(&c_on_accent, "#000000");
+	f_title = font("bold:", 26);
+	f_text = font("", 17);
+	f_small = font("", 15);
+	if (!f_title || !f_text || !f_small) {
+		fprintf(stderr, "my-perms-prompt: no font\n");
+		cancel();
+	}
+	buf = XCreatePixmap(dpy, root, sw, sh, DefaultDepth(dpy, scr));
+	draw = XftDrawCreate(dpy, buf, vis, cmap);
+	a.override_redirect = True;
+	a.background_pixel = BlackPixel(dpy, scr);
+	a.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
+	win = XCreateWindow(dpy, root, 0, 0, sw, sh, 0, CopyFromParent, InputOutput, CopyFromParent,
+	                    CWOverrideRedirect | CWBackPixel | CWEventMask, &a);
+	XStoreName(dpy, win, "my-perms-prompt");
+	XDefineCursor(dpy, win, XCreateFontCursor(dpy, XC_left_ptr));
+	XDefineCursor(dpy, root, XCreateFontCursor(dpy, XC_left_ptr));
+	XMapRaised(dpy, win);
+	XSync(dpy, False);
+	for (int i = 0; i < 100; i++) {          /* (nothing else holds it here) */
+		if (XGrabKeyboard(dpy, win, True, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess)
+			break;
+		usleep(20000);
+	}
+	XSetInputFocus(dpy, win, RevertToParent, CurrentTime);
+}
+
+/* --- Input ------------------------------------------------------------------- */
+
+static void submit(void)
+{
+	char line[PASS_MAX + 4];
+	int n;
+
+	if (!pass[0] || checking)
+		return;
+	n = snprintf(line, sizeof line, "P %s\n", pass);
+	memset(pass, 0, sizeof pass);
+	if (write(SOCK, line, n) != n) {
+		memset(line, 0, sizeof line);
+		finish(0);                               /* (my-perms is gone) */
+	}
+	memset(line, 0, sizeof line);
+	checking = 1;
+	message[0] = '\0';
+	reply_until = time(NULL) + REPLY_WAIT_S;
+	redraw();
+	say(_("Checking…"));
+}
+
+/* my-perms' answer: "R CODE SECONDS" */
+static void reply(const char *line)
+{
+	int code = 1, wait_s = 0;
+
+	if (sscanf(line, "R %d %d", &code, &wait_s) < 1)
+		return;
+	checking = 0;
+	if (code == 0)
+		finish(0);                               /* right: saved by my-perms */
+	if (code == 2)
+		snprintf(message, sizeof message, "%s", _("Wrong password"));
+	else if (code == 4)
+		snprintf(message, sizeof message, _("Too many wrong passwords: try again in %d s"),
+		         wait_s > 0 ? wait_s : 1);
+	else
+		snprintf(message, sizeof message, "%s", _("The password could not be checked."));
+	redraw();
+	say(message);
+}
+
+static void key(XKeyEvent *e)
+{
+	char typed[32];
+	KeySym ks;
+	int n = XLookupString(e, typed, sizeof typed - 1, &ks, NULL);
+	size_t len = strlen(pass);
+
+	last_input = time(NULL);
+	if ((ks == XK_s || ks == XK_S) && (e->state & Mod4Mask) && (e->state & Mod1Mask)) {
+		/* Super+Alt+S, as in the session (here only, not saved) */
+		if (reader) {
+			speech_say(_("Screen reader off"));
+			reader = 0;
+		} else {
+			reader = 1;
+			say_all(_("Screen reader on"));
+		}
+		return;
+	}
+	if (ks == XK_Escape)
+		cancel();
+	if (checking)
+		return;
+	switch (ks) {
+	case XK_Return: case XK_KP_Enter:
+		submit();
+		return;
+	case XK_BackSpace:
+		if (len)
+			pass[len - 1] = '\0';
+		break;
+	default:
+		/* plain ASCII only, like the login screen */
+		for (int i = 0; i < n && len < PASS_MAX; i++)
+			if ((unsigned char)typed[i] >= 0x20 && (unsigned char)typed[i] < 0x7f)
+				pass[len++] = typed[i];
+		pass[len] = '\0';
+		memset(typed, 0, sizeof typed);
+	}
+	message[0] = '\0';
+	redraw();
+}
+
+static int inside(struct rect *r, int x, int y)
+{
+	return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+}
+
+static void click(int x, int y)
+{
+	last_input = time(NULL);
+	if (inside(&r_cancel, x, y))
+		cancel();
+	else if (inside(&r_ok, x, y))
+		submit();
+	else if (inside(&r_kbd, x, y)) {
+		toggle_keyboard();
+		redraw();
+	}
+}
+
+/* --- Main -------------------------------------------------------------------- */
+
+static int dry(const char *lang)
+{
+	dry_run = 1;
+	set_language(lang);
+	if (!read_request(0))
+		return 1;
+	render(0, 1);
+	say_all(NULL);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	unsigned char cookie[16];
+	char line[256];
+	const char *name = NULL;
+	int vt, fd, shown_vt;
+
+	if (argc >= 2 && !strcmp(argv[1], "--dry-run"))
+		return dry(argc == 4 && !strcmp(argv[2], "--lang") ? argv[3] : NULL);
+	if (argc == 3 && !strcmp(argv[1], "--user"))
+		name = argv[2];
+	if (!name) {
+		fprintf(stderr, "usage: my-perms-prompt --user NAME   (my-perms ask starts it)\n");
+		return 1;
+	}
+	if (getuid() != 0 || geteuid() != 0) {
+		fprintf(stderr, "my-perms-prompt: for root only (my-perms ask starts it)\n");
+		return 5;
+	}
+	signal(SIGTERM, on_stop);
+	signal(SIGHUP, on_stop);
+	signal(SIGINT, on_stop);
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, SIG_DFL);
+	fcntl(SOCK, F_SETFD, FD_CLOEXEC);
+	load_user(name);
+	if (!read_request(SOCK))
+		return 5;
+
+	/* Its own namespaces, console, cookies and X server */
+	vt = pick_vt(&vt_orig);
+	if (!vt || !own_namespaces()) {
+		fprintf(stderr, "my-perms-prompt: no console or namespace of its own\n");
+		return 5;
+	}
+	if (getrandom(cookie, sizeof cookie, 0) != sizeof cookie || !write_auth(AUTH, 0, cookie))
+		return 5;
+	kbd_ok = access(XVKBD, X_OK) == 0 && !getpwuid(KBD_UID) &&
+	         write_auth(KBD_AUTH, KBD_UID, cookie);
+	memset(cookie, 0, sizeof cookie);
+	vt_mine = vt;
+	if (!start_xorg(vt)) {
+		restore_vt();
+		return 5;
+	}
+	snprintf(line, sizeof line, "V %d\n", vt);
+	if (write(SOCK, line, strlen(line)) < 0)
+		finish(0);
+	setenv("XAUTHORITY", AUTH, 1);
+	snprintf(line, sizeof line, ":%d", DISPLAY_NO);
+	dpy = XOpenDisplay(line);
+	if (!dpy) {
+		fprintf(stderr, "my-perms-prompt: can't open the display\n");
+		finish(5);
+	}
+	fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
+	XSetErrorHandler(ignore_x_errors);
+	XSetIOErrorHandler(on_io_error);
+	setup_screen();
+	redraw();
+	if (write(SOCK, "S\n", 2) != 2)
+		finish(0);
+
+	/* speech (as the user, see speak_outside) */
+	speech_child = speak_outside;
+	mkdir("/run/my-login", 0755);
+	fd = open(SPEECH_LOG, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd >= 0) {
+		close(fd);
+		speech_log = SPEECH_LOG;
+	}
+	say_all(NULL);
+	if (user_runs("xvkbd")) {
+		toggle_keyboard();                   /* the session has one open */
+		redraw();
+	}
+	last_input = time(NULL);
+
+	for (;;) {
+		fd_set fds;
+		struct timeval tv = { 1, 0 };
+		int xfd = ConnectionNumber(dpy);
+
+		while (XPending(dpy)) {
+			XEvent e;
+
+			XNextEvent(dpy, &e);
+			if (e.type == Expose && e.xexpose.count == 0)
+				redraw();
+			else if (e.type == KeyPress)
+				key(&e.xkey);
+			else if (e.type == ButtonPress)
+				click(e.xbutton.x, e.xbutton.y);
+		}
+		if (stopping)
+			finish(0);
+		FD_ZERO(&fds);
+		FD_SET(xfd, &fds);
+		FD_SET(SOCK, &fds);
+		if (select((xfd > SOCK ? xfd : SOCK) + 1, &fds, NULL, NULL, &tv) > 0 &&
+		    FD_ISSET(SOCK, &fds)) {
+			if (!fd_line(SOCK, line, sizeof line, 1000))
+				finish(0);                       /* my-perms is gone */
+			reply(line);
+		}
+		if (kbd_pid > 0 && waitpid(kbd_pid, NULL, WNOHANG) == kbd_pid) {
+			kbd_pid = 0;                         /* closed from its window */
+			redraw();
+		}
+		if (checking && time(NULL) > reply_until) {
+			checking = 0;
+			snprintf(message, sizeof message, "%s", _("The password could not be checked."));
+			redraw();
+			say(message);
+		}
+		/* 2 minutes without a key, or the console left (Ctrl+Alt+F7) */
+		shown_vt = vt_active();
+		if (time(NULL) - last_input >= IDLE_S || (shown_vt && shown_vt != vt_mine))
+			cancel();
+	}
+}
