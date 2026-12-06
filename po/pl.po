@@ -2308,3 +2308,52 @@ msgstr "Nie udało się zarezerwować klawiatury dla tego okna: inne programy mo
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr "Zbyt wiele błędnych haseł z rzędu: odczekaj do minuty, a potem spróbuj ponownie. Nic nie zostało zmienione."
+
+#, c-format
+msgid "%s: the camera"
+msgstr "%s: kamera"
+
+#, c-format
+msgid "%s: the microphone"
+msgstr "%s: mikrofon"
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr "%s: cały folder domowy"
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr "%s: folder domowy, tylko do odczytu"
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr "%s: folder Downloads"
+
+msgid "Give permissions back"
+msgstr "Przywróć uprawnienia"
+
+msgid "Give these programs back what you took from them?"
+msgstr "Przywrócić tym programom to, co im zabrano?"
+
+#, c-format
+msgid "Asked for by %s"
+msgstr "Żądanie od: %s"
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr "Wpisz hasło i naciśnij Enter, aby na to pozwolić. Escape anuluje, podobnie jak 2 minuty bez naciśnięcia klawisza."
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr "To jest własny ekran systemu: programy Twojej sesji nie widzą, co tu wpisujesz."
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr "Zbyt wiele błędnych haseł: spróbuj ponownie za %d s"
+
+msgid "The password could not be checked."
+msgstr "Nie udało się sprawdzić hasła."
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr "Hasła nie można teraz zapytać na osobnym ekranie, więc pyta o nie to okno: inne programy mogą widzieć, co tu wpisujesz. Wpisz hasło tylko wtedy, gdy ufasz uruchomionym programom, albo anuluj."
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr "Ekran hasła jest już otwarty albo właśnie został zamknięty: odczekaj chwilę i spróbuj ponownie. Nic nie zostało zmienione."

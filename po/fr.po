@@ -2303,3 +2303,52 @@ msgstr "Le clavier n'a pas pu être réservé à cette fenêtre : d'autres progr
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr "Trop de mots de passe incorrects d'affilée : attendez jusqu'à une minute, puis réessayez. Rien n'a été modifié."
+
+#, c-format
+msgid "%s: the camera"
+msgstr "%s : la caméra"
+
+#, c-format
+msgid "%s: the microphone"
+msgstr "%s : le microphone"
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr "%s : tout le dossier personnel"
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr "%s : le dossier personnel, en lecture seule"
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr "%s : le dossier Downloads"
+
+msgid "Give permissions back"
+msgstr "Rendre des autorisations"
+
+msgid "Give these programs back what you took from them?"
+msgstr "Rendre à ces programmes ce que vous leur avez retiré ?"
+
+#, c-format
+msgid "Asked for by %s"
+msgstr "Demandé par %s"
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr "Tapez votre mot de passe et appuyez sur Entrée pour l'autoriser. Échap annule, de même que 2 minutes sans toucher au clavier."
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr "Ceci est un écran propre au système : les programmes de votre session ne peuvent pas voir ce que vous tapez ici."
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr "Trop de mots de passe incorrects : réessayez dans %d s"
+
+msgid "The password could not be checked."
+msgstr "Le mot de passe n'a pas pu être vérifié."
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr "Le mot de passe ne peut pas être demandé sur un écran à part pour le moment, c'est donc cette fenêtre qui le demande : d'autres programmes pourraient voir ce que vous tapez ici. Ne tapez votre mot de passe que si vous faites confiance aux programmes en cours d'exécution, ou annulez."
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr "L'écran du mot de passe est déjà ouvert ou vient d'être fermé : attendez un instant et réessayez. Rien n'a été modifié."

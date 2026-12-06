@@ -2308,3 +2308,52 @@ msgstr "Tastatura nu a putut fi rezervată pentru această fereastră: alte prog
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr "Prea multe parole greșite la rând: așteptați până la un minut, apoi încercați din nou. Nu s-a schimbat nimic."
+
+#, c-format
+msgid "%s: the camera"
+msgstr "%s: camera"
+
+#, c-format
+msgid "%s: the microphone"
+msgstr "%s: microfonul"
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr "%s: tot dosarul personal"
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr "%s: dosarul personal, doar citire"
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr "%s: dosarul Downloads"
+
+msgid "Give permissions back"
+msgstr "Redați permisiuni"
+
+msgid "Give these programs back what you took from them?"
+msgstr "Le redați acestor programe ce le-ați luat?"
+
+#, c-format
+msgid "Asked for by %s"
+msgstr "Solicitat de %s"
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr "Introduceți parola și apăsați Enter pentru a permite. Escape anulează, la fel și 2 minute fără nicio tastă."
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr "Acesta este un ecran propriu al sistemului: programele sesiunii dvs. nu pot vedea ce tastați aici."
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr "Prea multe parole greșite: încercați din nou peste %d s"
+
+msgid "The password could not be checked."
+msgstr "Parola nu a putut fi verificată."
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr "Parola nu poate fi cerută acum pe un ecran separat, așa că o cere această fereastră: alte programe ar putea vedea ce tastați aici. Introduceți parola doar dacă aveți încredere în programele care rulează, sau anulați."
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr "Ecranul pentru parolă este deja deschis sau tocmai a fost închis: așteptați puțin și încercați din nou. Nu s-a schimbat nimic."

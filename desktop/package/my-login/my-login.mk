@@ -8,7 +8,9 @@
 # the programs behind my-guard's guards), and 1.8.0 login/my-guard-exe.c
 # (libmy-guard-exe.so: lets a program my-guard closed, Chromium's chromium.bin,
 # find its files and start itself again), and 1.10.0 login/my-perms.c
-# (changes the app permissions, root's, in /var/lib/my-distro/permissions)
+# (changes the app permissions, root's, in /var/lib/my-distro/permissions),
+# and 1.14.0 login/my-perms-prompt.c (asks for the password "my-perms ask"
+# checks, on a screen of its own: an X server on another console)
 #
 ################################################################################
 
@@ -35,6 +37,8 @@ define MY_LOGIN_BUILD_CMDS
 	$(MY_LOGIN_CC) -o $(@D)/my-wificert $(@D)/my-wificert.c
 	$(MY_LOGIN_CC) -o $(@D)/my-guard-exec $(@D)/my-guard-exec.c
 	$(MY_LOGIN_CC) -o $(@D)/my-perms $(@D)/my-perms.c $$($(PKG_CONFIG_HOST_BINARY) --cflags --libs libxcrypt)
+	$(MY_LOGIN_CC) -I$(MY_LOGIN_SHARED) -o $(@D)/my-perms-prompt $(@D)/my-perms-prompt.c \
+		$(MY_LOGIN_SHARED)/settings.c $$($(PKG_CONFIG_HOST_BINARY) --cflags --libs x11 xft xrender)
 	$(MY_LOGIN_CC) -shared -fPIC -o $(@D)/libmy-guard-exe.so $(@D)/my-guard-exe.c
 endef
 
@@ -49,6 +53,7 @@ define MY_LOGIN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/my-wificert $(TARGET_DIR)/usr/bin/my-wificert
 	$(INSTALL) -D -m 0755 $(@D)/my-perms $(TARGET_DIR)/usr/bin/my-perms
 	$(INSTALL) -D -m 0755 $(@D)/my-guard-exec $(TARGET_DIR)/usr/libexec/my-guard-exec
+	$(INSTALL) -D -m 0755 $(@D)/my-perms-prompt $(TARGET_DIR)/usr/libexec/my-perms-prompt
 	$(INSTALL) -D -m 0755 $(@D)/libmy-guard-exe.so $(TARGET_DIR)/usr/lib/libmy-guard-exe.so
 endef
 

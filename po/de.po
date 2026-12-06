@@ -2304,3 +2304,52 @@ msgstr "Die Tastatur konnte nicht für dieses Fenster reserviert werden: Andere 
 
 msgid "Too many wrong passwords in a row: wait up to a minute, then try again. Nothing was changed."
 msgstr "Zu viele falsche Passwörter hintereinander: Warten Sie bis zu einer Minute und versuchen Sie es dann erneut. Es wurde nichts geändert."
+
+#, c-format
+msgid "%s: the camera"
+msgstr "%s: die Kamera"
+
+#, c-format
+msgid "%s: the microphone"
+msgstr "%s: das Mikrofon"
+
+#, c-format
+msgid "%s: the whole home folder"
+msgstr "%s: der ganze persönliche Ordner"
+
+#, c-format
+msgid "%s: the home folder, read-only"
+msgstr "%s: der persönliche Ordner, nur lesen"
+
+#, c-format
+msgid "%s: the Downloads folder"
+msgstr "%s: der Ordner Downloads"
+
+msgid "Give permissions back"
+msgstr "Berechtigungen zurückgeben"
+
+msgid "Give these programs back what you took from them?"
+msgstr "Diesen Programmen zurückgeben, was Sie ihnen genommen haben?"
+
+#, c-format
+msgid "Asked for by %s"
+msgstr "Angefordert von %s"
+
+msgid "Type your password and press Enter to allow it. Escape cancels, and so do 2 minutes without a key."
+msgstr "Geben Sie Ihr Passwort ein und drücken Sie die Eingabetaste, um es zu erlauben. Escape bricht ab, ebenso 2 Minuten ohne Tastendruck."
+
+msgid "This is a screen of the system's own: the programs of your session can't see what you type here."
+msgstr "Dies ist ein eigener Bildschirm des Systems: Die Programme Ihrer Sitzung können nicht sehen, was Sie hier tippen."
+
+#, c-format
+msgid "Too many wrong passwords: try again in %d s"
+msgstr "Zu viele falsche Passwörter: Versuchen Sie es in %d s erneut"
+
+msgid "The password could not be checked."
+msgstr "Das Passwort konnte nicht geprüft werden."
+
+msgid "The password can't be asked on a screen of its own now, so this window asks for it: other programs might see what you type here. Type your password only if you trust the programs that are running, or cancel."
+msgstr "Das Passwort kann gerade nicht auf einem eigenen Bildschirm abgefragt werden, deshalb fragt dieses Fenster danach: Andere Programme könnten sehen, was Sie hier tippen. Geben Sie Ihr Passwort nur ein, wenn Sie den laufenden Programmen vertrauen, oder brechen Sie ab."
+
+msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
+msgstr "Der Passwort-Bildschirm ist schon offen oder wurde gerade geschlossen: Warten Sie einen Moment und versuchen Sie es erneut. Es wurde nichts geändert."
