@@ -1197,7 +1197,7 @@ root's. To read one as an administrator:
 `sudo ls /var/crash/root`, `sudo less /var/crash/root/*/report.txt`, and
 for the core dump `sudo xz -dc /var/crash/root/FOLDER/core.xz > /tmp/core`
 (`gzip -dc` for `core.gz`), then `sudo gdb PROGRAM /tmp/core` (PROGRAM is
-the `program:` line of the report; delete the copy afterwards, it is
+the `program:` line of the report; delete the copy afterwards:
 it holds memory the user may not read). If an update
 replaced the program while it ran, the old file is gone afterwards: open
 the core dump with the version that was running. Normal programs still keep
