@@ -6,7 +6,7 @@
  * (/usr/bin/xterm) runs the program in it through my-term while the screen
  * reader is on:
  *
- *     my-term [PROGRAM [ARGS]]       (default: $SHELL, else /bin/sh)
+ *     my-term [PROGRAM [ARGS]]       (default: $SHELL, else /bin/sh; 1.14.0: as a login shell)
  *
  * my-term runs PROGRAM on a pseudo-terminal of its own and copies
  * everything between it and the xterm unchanged (keys in, output out,
@@ -915,8 +915,18 @@ int main(int argc, char **argv)
 
 		if (argc > 1)
 			execvp(argv[1], argv + 1);
-		else
-			execl(sh && *sh ? sh : "/bin/sh", sh && *sh ? sh : "/bin/sh", (char *)NULL);
+		else {
+			/* 1.14.0: a login shell ("-sh"), as xterm starts one
+			 * without my-term (XTerm*loginShell): it reads
+			 * /etc/profile.d, so the prompt is the usual one, with
+			 * the marks my-term uses to find the command line. */
+			const char *path = sh && *sh ? sh : "/bin/sh";
+			const char *base = strrchr(path, '/');
+			char login[64];
+
+			snprintf(login, sizeof login, "-%s", base ? base + 1 : path);
+			execl(path, login, (char *)NULL);
+		}
 		perror("my-term");
 		_exit(127);
 	}
