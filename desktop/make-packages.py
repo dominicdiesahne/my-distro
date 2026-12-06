@@ -3,17 +3,24 @@
 
 The extra programs (desktop/packages.fragment) are built in the same
 Buildroot tree as the image, so they use exactly the image's libraries. This
-script then cuts them apart again:
+script then cuts them apart again.
 
-  check-config OUT WORK FRAGMENT
+(1.14.0) In rounds: Buildroot builds Qt 5 or Qt 6, never both, so the Qt 6
+programs are in a fragment of their own (desktop/packages-qt6.fragment).
+make packages builds, cuts and cleans one fragment after the other in the
+same tree; the second round adds its packages to the first one's list.
+
+  check-config OUT WORK FRAGMENT [ROUND]
       Compares the build config with the image's (OUT/.config.last). A program
       may bring new packages, but must not change an option of one that is in
       the image: that package would not be rebuilt, and installed systems have
       the image's version. Options of build tools (host-...) may change: their
-      names are printed, so the Makefile can build them again. Also writes the
-      list of extra packages (OUT/.extra-packages) for "clean".
+      names are printed, so the Makefile can build them again (compared with
+      the same round's last build, OUT/.config.ROUND-last; ROUND is
+      "packages" if not given). Also writes the list of extra packages
+      (OUT/.extra-packages) for "clean".
 
-  cut OUT WORK BUILDROOT UPDATE CATALOG DEST
+  cut OUT WORK BUILDROOT UPDATE CATALOG DEST [add]
       One .tar.xz per extra package that has files, with only the files that
       are not in the image (UPDATE = the image's root filesystem as a tar),
       plus the package list my-pkg-index.json. Dependencies on other extra
@@ -22,6 +29,14 @@ script then cuts them apart again:
       package needs (make show-info, in WORK/info.json). Files get the modes
       of the packages' permission tables (WORK/permissions.txt), e.g.
       setuid, which Buildroot sets only in images.
+      add (1.14.0, the later rounds): keeps DEST's packages and list and adds
+      to them. A package that is in the list already (a library both rounds
+      bring) stays as it is; a file another package of the list has stops it
+      (my-pkg could not install both).
+
+  check-catalog CATALOG DEST
+      (1.14.0, after the last round) Every program of the catalog is in the
+      package list, and every package's dependencies are.
 
   clean OUT [UPDATE]
       Takes the extra packages out of the build tree again (target and staging
@@ -65,8 +80,9 @@ sys.path.insert(0, os.path.join(HERE, "overlay", "usr", "lib", "my-distro"))
 from mydistro import deb_compare  # noqa: E402
 
 # Switches that only show packages in the menu (no package of their own):
-# BusyBox's for bash & co.; (1.12.0) Qt 5's menu, for qt5base and qt5tools
-ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS", "BR2_PACKAGE_QT5"}
+# BusyBox's for bash & co.; (1.12.0) Qt 5's menu, for qt5base and qt5tools;
+# (1.14.0) Qt 6's, for qt6base and qt6tools (packages-qt6.fragment)
+ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS", "BR2_PACKAGE_QT5", "BR2_PACKAGE_QT6"}
 LIBRARIES = "Libraries"
 
 
@@ -107,10 +123,10 @@ def extra_packages(work):
 
 # --- check-config ---------------------------------------------------------------------
 
-def check_config(out, work, fragment):
+def check_config(out, work, fragment, round_name="packages"):
     base = read_config(os.path.join(out, ".config.last"))
     pkg = read_config(os.path.join(out, ".config"))
-    last_path = os.path.join(out, ".config.packages-last")
+    last_path = os.path.join(out, ".config.%s-last" % round_name)
     last = read_config(last_path) if os.path.exists(last_path) else base
     extras = extra_packages(work)
     info = load_info(os.path.join(work, "info.json"))
@@ -290,16 +306,43 @@ def tarinfo(name, st, kind, link=""):
     return ti
 
 
-def cut(out, work, buildroot, update, catalog_path, dest):
+def packed_files(dest, index):
+    """path -> package, the files (no folders) of the packages in the list"""
+    owner = {}
+    for p in index["packages"]:
+        if p.get("kind"):
+            continue                             # the Chromium update: its own folder
+        with tarfile.open(os.path.join(dest, p["file"])) as tar:
+            for m in tar:
+                if not m.isdir():
+                    owner.setdefault(m.name, p["name"])
+    return owner
+
+
+def cut(out, work, buildroot, update, catalog_path, dest, mode=""):
+    if mode not in ("", "add"):
+        die("cut: the last argument is 'add' or nothing, not %r" % mode)
     target = os.path.join(out, "target")
     with open(os.path.join(target, "etc", "my-distro", "version")) as f:
         system = f.read().strip()
     extras = extra_packages(work)
     catalog = configparser.ConfigParser(interpolation=None)
     catalog.read(catalog_path)
-    for n in catalog.sections():
-        if n not in extras:
-            die("%s is in the catalog but not built (not in packages.fragment?)" % n)
+    # (Whether every catalog program was built: check-catalog, after the
+    # last round; a round builds only some of them.)
+
+    # The earlier rounds' packages (add)
+    earlier, earlier_files = [], {}
+    if mode == "add":
+        with open(os.path.join(dest, "my-pkg-index.json")) as f:
+            index = json.load(f)
+        if index.get("system") != system:
+            die("%s/my-pkg-index.json is for my-distro %s, this tree is %s"
+                % (dest, index.get("system"), system))
+        earlier = index["packages"]
+        print("Reading the earlier rounds' %d packages..." % len(earlier), flush=True)
+        earlier_files = packed_files(dest, index)
+    earlier_names = {p["name"]: p for p in earlier}
 
     print("Reading the image's file list...", flush=True)
     base_files, base_dirs = base_listing(update)
@@ -340,13 +383,34 @@ def cut(out, work, buildroot, update, catalog_path, dest):
                 found |= deps_of(d, seen | {d})
         return found
 
+    # (add) No file of a new package may be another's of the list (checked
+    # before anything is packed, so the list stays as it was)
+    for n in sorted(extras):
+        clash = sorted(p for p in files_of[n] if p in earlier_files) \
+            if n not in earlier_names else []
+        if clash:
+            die("%s has files of the package %s: %s (my-pkg could not install both; take "
+                "them out of one, e.g. in external.mk)" % (
+                    n, earlier_files[clash[0]], " ".join(clash[:5])))
+
     os.makedirs(dest, exist_ok=True)
-    for old in glob.glob(os.path.join(dest, "pkg-*.tar.xz")):
-        os.remove(old)
+    if mode != "add":
+        for old in glob.glob(os.path.join(dest, "pkg-*.tar.xz")):
+            os.remove(old)
     packages = []
     for n in sorted(extras):
         entry = dict(catalog[n]) if catalog.has_section(n) else {}
         files = list(files_of[n])
+        if n in earlier_names:
+            # A library an earlier round brought too (Qt 5's and Qt 6's
+            # xcb-util libraries): built in the same tree on the same image,
+            # so the same files. Its package stays.
+            if earlier_names[n].get("version") != (extras[n].get("version") or
+                                                   earlier_names[n].get("version")):
+                die("%s: version %s here, %s in an earlier round" % (
+                    n, extras[n].get("version"), earlier_names[n].get("version")))
+            print("  %-20s (in the list already)" % n)
+            continue
         extra_files = {}
         if entry.get("run"):
             extra_files["usr/share/applications/my-pkg-%s.desktop" % n] = \
@@ -429,6 +493,8 @@ def cut(out, work, buildroot, update, catalog_path, dest):
             n, version[:16], len(files), os.path.getsize(path) / 1e6,
             ", ".join(sorted(deps))), flush=True)
 
+    if mode == "add":
+        packages = sorted(earlier + packages, key=lambda p: p["name"])
     index = {"format": 1, "system": system,
              "made": time.strftime("%Y-%m-%d %H:%M"), "packages": packages}
     with open(os.path.join(dest, "my-pkg-index.json"), "w") as f:
@@ -438,6 +504,21 @@ def cut(out, work, buildroot, update, catalog_path, dest):
         if os.path.exists(os.path.join(dest, stale)):
             os.remove(os.path.join(dest, stale))
     print("%d packages for my-distro %s in %s" % (len(packages), system, dest))
+
+
+def check_catalog(catalog_path, dest):
+    with open(os.path.join(dest, "my-pkg-index.json")) as f:
+        names = {p["name"]: p for p in json.load(f)["packages"]}
+    catalog = configparser.ConfigParser(interpolation=None)
+    catalog.read(catalog_path)
+    errors = ["%s is in the catalog but not built (not in packages.fragment or "
+              "packages-qt6.fragment?)" % n for n in catalog.sections() if n not in names]
+    for n, p in sorted(names.items()):
+        errors += ["%s needs %s, which is not in the list" % (n, d)
+                   for d in p.get("dependencies", []) if d not in names]
+    if errors:
+        die("\n  ".join(errors))
+    print("%d packages; every catalog program and every dependency is there" % len(names))
 
 
 # --- clean ------------------------------------------------------------------------------
@@ -730,17 +811,20 @@ def merge_chromium(index, entry, dest):
 
 def main():
     a = sys.argv[1:]
-    if a[:1] == ["check-config"] and len(a) == 4:
+    if a[:1] == ["check-config"] and len(a) in (4, 5):
         check_config(*a[1:])
-    elif a[:1] == ["cut"] and len(a) == 7:
+    elif a[:1] == ["cut"] and len(a) in (7, 8):
         cut(*a[1:])
+    elif a[:1] == ["check-catalog"] and len(a) == 3:
+        check_catalog(*a[1:])
     elif a[:1] == ["clean"] and len(a) in (2, 3):
         clean(*a[1:])
     elif a[:1] == ["chromium"] and len(a) in (4, 5):
         chromium(*a[1:])
     else:
-        die("usage: check-config OUT WORK FRAGMENT | cut OUT WORK BUILDROOT UPDATE "
-            "CATALOG DEST | clean OUT [UPDATE] | chromium UPDATE WORK DEST [PATCHELF]")
+        die("usage: check-config OUT WORK FRAGMENT [ROUND] | cut OUT WORK BUILDROOT UPDATE "
+            "CATALOG DEST [add] | check-catalog CATALOG DEST | clean OUT [UPDATE] | "
+            "chromium UPDATE WORK DEST [PATCHELF]")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,41 @@
+# Software app programs with Qt 6 (1.14.0). Like packages.fragment, NOT part
+# of the image, but a second round of `make packages`: Buildroot has Qt 5
+# and Qt 6 only one at a time (its Qt6 menu depends on !BR2_PACKAGE_QT5), so
+# make packages builds packages.fragment (with Qt 5, for Pixeltool) first,
+# takes it out of the tree again and then builds this one on the image's
+# configuration. The packages of both go into the same package list; a
+# library both bring (the xcb-util ones) is packed once, from the first
+# round. The two Qt versions don't share files: Qt 5 is libQt5*.so with its
+# plugins in /usr/lib/qt/plugins, Qt 6 libQt6*.so with /usr/lib/qt6/plugins.
+#
+# The same rule as for packages.fragment: a program may bring new
+# libraries, but must not change an option of a package in the image.
+
+# D-Bus Viewer (qdbusviewer, from qt6tools): the Software app's Qt 6
+# program, so the screen reader's Qt 6 part is tested in a VM too (until
+# 1.13.0 only on the build machine, tests/t_reader_restart.sh). Qt 6 is the
+# package qt6base it needs (with libb2, double-conversion and
+# xcb-util-cursor; the xcb-util libraries are Qt 5's packages): widgets on
+# X11 (xcb as the default platform), the image's fonts through fontconfig
+# and HarfBuzz, PNG, no OpenGL. D-Bus with Qt's AT-SPI bridge, so the
+# reader can read it (my-reader and my-run switch Qt's accessibility on).
+# Qt builds the bridge only when it finds at-spi2-core (in the image, built
+# by make desktop before); external.mk names the feature, so Qt's configure
+# stops instead of building Qt without it. XML: qdbusviewer reads the
+# programs' D-Bus descriptions with QtXml. qt6tools brings Qt's network
+# module along (its config selects it; OpenSSL with PSK is in the image).
+# Its other programs (qdbus, qtdiag, qtplugininfo, kmap2qmap) come along in
+# the package; a Pixeltool would not (external.mk): /usr/bin/pixeltool is
+# Qt 5's (qt5tools). Measured (test build): Qt 6 10 MB to download, 41 MB
+# installed; qt6tools 0.3 and 1.2 MB.
+BR2_PACKAGE_QT6=y
+BR2_PACKAGE_QT6BASE_GUI=y
+BR2_PACKAGE_QT6BASE_WIDGETS=y
+BR2_PACKAGE_QT6BASE_XCB=y
+BR2_PACKAGE_QT6BASE_DEFAULT_QPA="xcb"
+BR2_PACKAGE_QT6BASE_FONTCONFIG=y
+BR2_PACKAGE_QT6BASE_HARFBUZZ=y
+BR2_PACKAGE_QT6BASE_PNG=y
+BR2_PACKAGE_QT6BASE_DBUS=y
+BR2_PACKAGE_QT6BASE_XML=y
+BR2_PACKAGE_QT6TOOLS=y

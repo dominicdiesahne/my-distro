@@ -1072,7 +1072,8 @@ to the accessibility bus only with its accessibility switched on, so the
 reader starts them again with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and
 `QT_ACCESSIBILITY=1`, and `my-run` sets both in the sandboxes it makes
 while the reader runs (1.12.0: the Software app's Pixeltool is such a
-program). (1.12.0) `my-run` also gives them the bus' address
+program; 1.14.0: and, with Qt 6, its D-Bus Viewer). (1.12.0) `my-run` also
+gives them the bus' address
 (`AT_SPI_BUS_ADDRESS`): Qt 5 asks the session bus for it and, when it
 can't reach that (in a sandbox), gives up before it reads the screen's
 `AT_SPI_BUS` as GTK does, so until 1.12.0 no Qt program in a sandbox was
@@ -1549,6 +1550,7 @@ From a terminal: `my-pkg search pdf`, `my-pkg info vim`, `my-pkg list`
 | Docker | Tools | | Virus scanner (ClamAV) | Tools |
 | Samba (sharing) | Internet | | Podman (rootless containers) | Tools |
 | Intel video driver (iHD) | Graphics | | Screen magnifier (Pixeltool, Qt) | Graphics |
+| D-Bus Viewer (Qt 6, 1.14.0) | Programming | | | |
 
 **Containers:** Docker is for administrators (`sudo docker ...`, an engine
 that starts with the computer). **Podman** runs the same images for every
@@ -1587,6 +1589,24 @@ that Qt's core needs (`make packages` must not change the image's packages).
 The screen reader reads it like the GTK programs: started in a sandbox
 before the reader, it is started again with Qt's accessibility on
 (`tests/t_pkg.py` checks that in a VM).
+
+**D-Bus Viewer (1.14.0):** Qt's `qdbusviewer` shows the programs on the
+session's message bus and what each offers (objects, methods, properties,
+signals); a double click calls a method or reads a property. It is the
+Software app's Qt 6 program, so the screen reader's Qt 6 part is tested in
+a VM too (`tests/t_pkg.py`: in a sandbox, restarted by the reader, on the
+accessibility bus, its Help menu read), not only on the host. Its package
+is Buildroot's `qt6tools` (also Qt's command-line tools `qdbus`, `qtdiag`,
+`qtplugininfo`; not its Pixeltool, `/usr/bin/pixeltool` is Qt 5's); Qt 6
+(`qt6base`: widgets on X11 through xcb, fontconfig, HarfBuzz, D-Bus with
+the AT-SPI bridge, XML, no OpenGL) is a package of its own, with libb2,
+double-conversion and xcb-util-cursor, and the xcb-util libraries of the Qt
+5 packages: about 11 MB to download and 42 MB installed (Qt 6 is 10 MB and
+41 MB of it). The image is unchanged. Qt 5 and Qt 6 can be installed
+together: their files are apart (`libQt5*`, `/usr/lib/qt/plugins` against
+`libQt6*`, `/usr/lib/qt6/plugins`). Buildroot builds only one Qt in a
+configuration, so `make packages` builds the Qt 6 programs in a second
+round (`desktop/packages-qt6.fragment`, below).
 
 ### How it works
 
@@ -1702,6 +1722,18 @@ is put back to the image's packages, so the next `make desktop` doesn't
 include them. The first run takes about an hour; `make packages PKG_JOBS=4`
 uses fewer compilers at once if the build machine runs out of memory.
 
+(1.14.0) In two rounds: Buildroot builds Qt 5 or Qt 6, never both in one
+configuration (its Qt 6 menu needs Qt 5 off). So the Qt 6 programs are in
+`desktop/packages-qt6.fragment`: after the first round (`packages.fragment`)
+is cut and taken out of the tree, the second is built the same way on the
+image's configuration and `make-packages.py cut ... add` adds its packages
+to the same list. A package both rounds bring (a library like xcb-util-wm)
+is packed once, from the first round; a file that a package of the other
+round has stops `make packages` (my-pkg could not install both).
+Afterwards `make-packages.py check-catalog` checks that every catalog
+program and every dependency is in the list. Qt 6 adds about 45 minutes to
+the first run (the build machine's and the target's Qt 6).
+
 Upload everything in `out/packages/` to the same GitHub release as the
 update package. To test without a release: `cd out/packages && python3 -m
 http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
@@ -1711,7 +1743,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 
 1. Find it in Buildroot (`make -C ~/my-distro-build/buildroot-*
    O=~/my-distro-build/desktop-out menuconfig`, `/` searches) and add its
-   `BR2_PACKAGE_...=y` line to `desktop/packages.fragment`.
+   `BR2_PACKAGE_...=y` line to `desktop/packages.fragment` (a Qt 6 program:
+   to `desktop/packages-qt6.fragment`).
 2. Give it an entry in `desktop/packages.catalog`: title, category,
    description, and for a Start menu entry the command (`run`), `terminal =
    yes` for terminal programs, an icon. Libraries it needs need no entry.
@@ -1746,7 +1779,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-update` | System updates (Python), settings in `desktop/overlay/etc/my-distro/update.conf`, public key `update-key.pem` |
 | `desktop/overlay/usr/bin/my-pkg`, `settings/my-software.c` | Package manager and the Software app; `settings/my-pick-file.c` asks for a file for Start menu entries like the PDF viewer |
 | `desktop/overlay/usr/lib/my-distro/mydistro.py` | What `my-update` and `my-pkg` share: downloads, versions, the signature check |
-| `desktop/packages.fragment`, `desktop/packages.catalog`, `desktop/make-packages.py` | The programs `make packages` builds, how the Software app shows them, and how they are cut out of the build |
+| `desktop/packages.fragment`, `desktop/packages-qt6.fragment`, `desktop/packages.catalog`, `desktop/make-packages.py` | The programs `make packages` builds (1.14.0: the Qt 6 ones in a second round), how the Software app shows them, and how they are cut out of the build |
 | `settings/my-sound.c`, `desktop/overlay/usr/lib/my-distro/sound` | The Sound window and what it asks PipeWire |
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
@@ -1875,7 +1908,7 @@ bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key 
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
-python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
+python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
 python3 tests/t_twodisk.py plain out/my-distro.iso # installed disk + ISO: each GRUB starts its own system
 python3 tests/t_update.py plain DIR096       # 0.9.6 installed, updated to this build (also crypt)
@@ -1974,9 +2007,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   `usr/lib/my-distro/guard-libs`, read in chunks, at most 64 MiB of a file).
   A name that is only built at run time, or one of GTK 2, doesn't count, and
   neither does a program that needs a terminal library. The Software app has
-  one Qt program (1.12.0: Pixeltool, Qt 5), and that is the only one the
-  Qt part is tested with in a VM (`tests/t_pkg.py`); Qt 6 and the rest of
-  the detection only on the host (`tests/t_reader_restart.sh`). In
+  one Qt program per Qt version (1.12.0: Pixeltool, Qt 5; 1.14.0: the D-Bus
+  Viewer, Qt 6), and those are the only ones the Qt part is tested with in a
+  VM (`tests/t_pkg.py`); the rest of the detection only on the host
+  (`tests/t_reader_restart.sh`). In
   full-screen
   terminal programs it says what a key changed, which
   fits editors, lists and menus better than busy screens; the login and

@@ -10,7 +10,9 @@ one that doesn't start, a killed install, removing it). 1.8.0: chromium.bin
 directly, Chromium still runs through /usr/bin/chromium, in my-sandbox and
 with restricted permissions. 1.12.0: the Qt program Pixeltool (with Qt 5 as
 a package of its own) starts in a sandbox, and the screen reader started
-after it starts it again and reads it (needs the desktop session).
+after it starts it again and reads it (needs the desktop session). 1.14.0:
+the same for Qt 6 with the D-Bus Viewer (qt6tools, Qt 6 as the package
+qt6base), installed next to Pixeltool and Qt 5.
 
     python3 tests/t_pkg.py PKGDIR [BUILD]
 
@@ -323,6 +325,28 @@ try:
           'echo XCB=$(ls /usr/lib/qt/plugins/platforms/ | grep -c libqxcb.so) '
           'MISSING=$(for f in /usr/bin/.my-guard/pixeltool $(find /usr/lib/qt/plugins -name "*.so"); do '
           '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1; done | grep -c "not found")', 'XCB=1 MISSING=0')
+    # 1.14.0: a Qt 6 program next to it, the D-Bus Viewer (qdbusviewer from
+    # qt6tools; Qt 6 is the package qt6base, made in a second round of make
+    # packages). Both Qt versions installed at once: no file of one package
+    # is another's (my-pkg would refuse), each finds its own plugins. Then the
+    # reader's Qt 6 part, as for Pixeltool (in the desktop session below).
+    check('install qt6tools (D-Bus Viewer) with Qt 6, Qt 5 and Pixeltool still there',
+          'my-pkg install qt6tools 2>&1 | tail -3; ls /var/lib/my-pkg/qt6base.list /var/lib/my-pkg/qt6tools.list '
+          '/var/lib/my-pkg/qt5tools.list /usr/bin/pixeltool && echo QT6''OK', 'QT6OK', timeout=1200)
+    check('... in the Start menu', 'grep -i qdbusviewer /var/lib/my-pkg/menu', 'qdbusviewer')
+    check('... guarded like the other Start menu programs (my-guard)',
+          'sed -n 2p /usr/bin/qdbusviewer; ls /usr/bin/.my-guard/qdbusviewer', '/usr/bin/.my-guard/qdbusviewer')
+    check('... my-guard lists it as a program that talks to the accessibility bus (Qt 6)',
+          'echo N=$(grep -c "^/usr/bin/qdbusviewer$" /var/lib/my-guard/accessible)', 'N=1')
+    check('the D-Bus Viewer and all of Qt 6\'s plugins find their libraries; Qt 5\'s plugins are apart',
+          'for f in /usr/bin/.my-guard/qdbusviewer $(find /usr/lib/qt6/plugins -name "*.so"); do '
+          '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1 | grep "not found" | sed "s|^|$f: |"; done; '
+          'echo XCB6=$(ls /usr/lib/qt6/plugins/platforms/ | grep -c libqxcb.so) '
+          'XCB5=$(ls /usr/lib/qt/plugins/platforms/ | grep -c libqxcb.so) '
+          'MISSING=$(for f in /usr/bin/.my-guard/qdbusviewer $(find /usr/lib/qt6/plugins -name "*.so"); do '
+          '/lib64/ld-linux-x86-64.so.2 --list $f 2>&1; done | grep -c "not found") '
+          'QT5IN6=$(/lib64/ld-linux-x86-64.so.2 --list /usr/bin/.my-guard/qdbusviewer | grep -c libQt5)',
+          'XCB6=1 XCB5=1 MISSING=0 QT5IN6=0')
     # The live system boots into the setup app and then the login screen:
     # log dominic in on the desktop (as t_live.py does), wait for openbox
     def openbox_runs():
@@ -509,7 +533,62 @@ for i in range(0, len(ws), C.sizeof(C.c_long)):
         vm.keys('esc'); time.sleep(2)
         vm.run(procs('/usr/bin/pixeltool') + '[ -n "$P" ] && kill $P; sleep 2; ' +
                x_user('my-reader --stop; { echo dominic; grep -v "^#" %s 2>/dev/null | grep -v "^pixeltool "; } | '
+                      'my-perms set; my-run --sync' % PERMS), 60)
+
+        # 1.14.0: the same for Qt 6, with the D-Bus Viewer (Qt 5 and
+        # Pixeltool are still installed): in a permissions sandbox before
+        # the reader, then started again by the reader and read
+        vm.run(x_user('my-reader --stop; { grep -v "^#" %s 2>/dev/null; '
+                      'echo "qdbusviewer camera=no microphone=yes home=read"; } | my-perms tighten; my-run --sync' % PERMS), 60)
+        vm.run(x_user('(my-run /usr/bin/qdbusviewer >/tmp/qdbusviewer.log 2>&1 &)'), 30)
+        time.sleep(30)
+        vm.shot('/tmp/pkg-qdbusviewer.png')
+        DBV_BOX = (procs('MY_RUN_SANDBOX permissions') +
+                   'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/qdbusviewer | head -1')
+        DBV = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+               '"/usr/bin/qdbusviewer"*) B=${d#/proc/};; esac; done; echo B=$B; ')
+        check('the D-Bus Viewer (Qt 6) runs in a permissions sandbox (through its guard)', DBV + OWN, 'OWN-MOUNTS')
+        check('... made without the reader', 'echo N=$(' + DBV_BOX + ' | grep -c MY_READER_RUNS)', 'N=0')
+        check('... its window is on the screen (Qt 6\'s xcb platform; WM_CLASS qdbusviewer)',
+              x_user('python3 /tmp/x-windows.py') + ' | grep -i qdbusviewer', 'WINDOW qdbusviewer')
+        check('... no complaints about the platform plugin, fonts or the display',
+              'cat /tmp/qdbusviewer.log; echo N=$(grep -c -i -e "qt.qpa.plugin" -e "platform plugin" -e "cannot find font" '
+              '-e "fontconfig error" -e "connect to display" /tmp/qdbusviewer.log)', 'N=0')
+        vm.run('rm -f /tmp/reader.log', 30)
+        vm.run(x_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+        time.sleep(40)
+        vm.shot('/tmp/pkg-qdbusviewer-reader.png')
+        check('the reader switched on later starts the D-Bus Viewer again, its sandbox with the accessibility bus',
+              DBV_BOX, 'MY_READER_RUNS 1')
+        check('... with Qt\'s accessibility switched on (QT_LINUX_ACCESSIBILITY_ALWAYS_ON)',
+              DBV_BOX, 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1')
+        check('... back in a sandbox of its own', DBV + OWN, 'OWN-MOUNTS')
+        check('... and says so', 'cat /tmp/reader.log', 'Restarting qdbusviewer for the screen reader')
+        check('the D-Bus Viewer (Qt 6\'s AT-SPI bridge) is on the accessibility bus, with its window',
+              # (the application's name is QDBusViewer; its QMainWindow is a "frame")
+              x_user('python3 /tmp/atspi-apps.py') + ' | grep "^APP QDBusViewer |" | sed "s/^/FOUND /"; '
+              'echo N=$(' + x_user('python3 /tmp/atspi-apps.py') + ' | grep "^APP QDBusViewer |" | grep -c "(frame)")',
+              'N=1')
+        # To the front, then its Help menu from the keyboard (Alt+H; its
+        # first item "About" is selected), Down to "About Qt": a QMenu focus
+        # event the reader says
+        check('the D-Bus Viewer comes to the front', 'echo $(' + x_user('python3 /tmp/x-activate.py qdbusviewer') + ')',
+              'ACTIVATED')
+        time.sleep(4)
+        m = mark()
+        vm.keys('alt-h'); time.sleep(4); vm.keys('down'); time.sleep(5)
+        vm.shot('/tmp/pkg-qdbusviewer-menu.png')
+        check('the reader reads the restarted Qt 6 program: Down in its Help menu reads the item',
+              'tail -n +%d /tmp/reader.log' % (int(m) + 1), 'About Qt')
+        vm.keys('esc'); time.sleep(1); vm.keys('esc'); time.sleep(2)
+        vm.run(procs('/usr/bin/qdbusviewer') + '[ -n "$P" ] && kill $P; sleep 2; ' +
+               x_user('my-reader --stop; { echo dominic; grep -v "^#" %s 2>/dev/null | grep -v "^qdbusviewer "; } | '
                       'my-perms set; my-run --sync' % PERMS) + '; rm -f /tmp/x-windows.py /tmp/atspi-apps.py /tmp/x-activate.py', 60)
+    check('remove qt6tools: the D-Bus Viewer and Qt 6 go; Pixeltool, Qt 5 and the xcb-util libraries stay',
+          'my-pkg remove qt6tools 2>&1 | tail -3; '
+          'echo GONE=$(ls /usr/bin/qdbusviewer /usr/lib/qt6 2>&1 | grep -c "No such") '
+          'STAY=$(ls /usr/bin/pixeltool /usr/lib/qt/plugins/platforms/libqxcb.so /var/lib/my-pkg/xcb-util-wm.list '
+          '2>/dev/null | wc -l)', 'GONE=2 STAY=3')
     check('remove qt5tools: Pixeltool and Qt (nothing needs it any more) go', 'my-pkg remove qt5tools 2>&1 | tail -3; '
           'ls /usr/bin/pixeltool /usr/lib/qt 2>&1 | grep -c "No such" | sed "s/^/GONE=/"', 'GONE=2')
 
