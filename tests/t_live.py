@@ -687,6 +687,50 @@ def guarded_crash(where, replaced=False):
     results.append(('... its backtrace (%d frames) shows no function arguments' % len(bt), not args,
                     '\n'.join(args[:5]) or ('backtrace: %d frames' % len(bt))))
     print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0] + ('' if bt else ' (gdb made none)'), flush=True)
+    # 1.14.0: root keeps the core dump (/var/crash/root/<crash>/core.*, 0600,
+    # the folder 0700) and report.txt with "bt full" (arguments, locals); the
+    # user's report points to it. A core dump is only kept with more than
+    # 1 GB free in /var/crash (the live VM may not have it: then the report
+    # says "not kept" and the core checks expect that). The binaries are
+    # stripped: frames may have no argument names, so the root report is
+    # checked for its header and its frames, not for particular values.
+    free = int((re.findall(r'FREE=(\d+)', VM.body(vm.run(
+        "echo FREE=$(df -m /var/crash | awk 'END { print $(NF - 2) + 0 }')", 30))) or ['0'])[0])
+    out = VM.body(vm.run(
+        "d=$(ls -1d /var/crash/root/[0-9]* 2>/dev/null | tail -1); echo RDIR=$d; "
+        "echo RMODE=$(ls -ldn /var/crash/root | awk '{ print $1, $3, $4 }'); "
+        "echo CMODE=$(ls -ln $d/core* 2>/dev/null | awk '{ print $1, $3, $4 }' | head -1); "
+        "echo PMODE=$(ls -ln $d/report.txt 2>/dev/null | awk '{ print $1, $3, $4 }'); "
+        "echo FULL=$(grep -c '^full backtrace (gdb, bt full' $d/report.txt 2>/dev/null); "
+        "echo FRAMES=$(grep -c '^#' $d/report.txt 2>/dev/null); "
+        "echo USERLS=$(su dominic -c 'ls /var/crash/root' 2>&1 | grep -c 'Permission denied')", 60))
+    def field(k):
+        m = re.search(r'^%s=(.*)$' % k, out, re.M)
+        return m.group(1).strip() if m else ''
+    kept = re.search(r'^core: .*kept for administrators only.*/var/crash/root/', body, re.M) is not None
+    says_no = re.search(r'^core: +not kept \(', body, re.M) is not None
+    results.append(('... root\'s folder /var/crash/root is 0700 root:root, and the user can\'t list it',
+                    field('RMODE') == 'drwx------ 0 0' and field('USERLS') == '1', out.strip()[-300:]))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
+    results.append(('... the user\'s report names where the core is kept, or why not (%d MB free)' % free,
+                    kept if free > 1024 else (kept or says_no), body.strip()[-400:]))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
+    results.append(('... the user\'s report says an administrator opens it (sudo gdb PROGRAM CORE)',
+                    'sudo gdb PROGRAM CORE' in body or not kept, body.strip()[-400:]))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
+    if kept:
+        results.append(('... the core file is mode 600, owned by root, and report.txt too',
+                        field('CMODE') == '-rw------- 0 0' and field('PMODE') == '-rw------- 0 0', out.strip()[-300:]))
+        print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
+        results.append(('... the root report is the full one (bt full) and has at least as many frames as the user\'s',
+                        field('FULL') == '1' and int(field('FRAMES') or 0) >= len(bt), out.strip()[-300:]))
+        print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
+    elif free > 1024:
+        results.append(('... a core was expected with %d MB free' % free, False, body.strip()[-400:]))
+        print('FAIL ' + results[-1][0], flush=True)
+    results.append(('... the user\'s report has none of the root report (no "bt full" text, no arguments)',
+                    'full backtrace' not in body and not args, body.strip()[-300:]))
+    print(('PASS ' if results[-1][1] else 'FAIL ') + results[-1][0], flush=True)
 
 guarded_crash('in its sandbox')
 vm.run(kill_f('/usr/bin/mpv --idle') + '; sleep 1', 30)

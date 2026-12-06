@@ -27,14 +27,14 @@
 #     core dump goes to gdb as root only and is deleted, as for any program
 #   - any other such process (set-user-ID and the like run with rights their
 #     user doesn't have): program, signal, user and command line only, no
-#     backtrace; its core dump isn't even written to the disk.
+#     backtrace (1.14.0: root-only report and core dump, see below).
 # 1.10.0: a program an update replaced while it ran (its file in /proc/PID/exe
 # is "... (deleted)") gets its backtrace too: gdb reads the old file through
 # /proc/PID/exe (the kernel keeps it while the process exists, which is until
 # this script has read the core dump), nothing is copied. The guard checks
 # are the same, on the old file and the folder it was in; the report says
 # "replaced".
-# Nobody but this script ever gets the core dump. Debugging them stays for
+# Nobody but this script ever gets the core dump (1.14.0: and root keeps it, see below). Debugging them stays for
 # root: sudo gdb -p PID, or start the program in gdb as root.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 pid=$1 uid=$2 sig=$3 when=$4 name=$5 mode=${6:-1}
@@ -99,22 +99,146 @@ fi
 # bigger ones are skipped, there is no room to keep them anyway)
 # (1.9.0: none for a closed process; a guarded program's shows function
 # arguments as "...". The core file is root's, 0600, as mktemp makes it.)
+#
+# 1.14.0: the crash of a guarded or closed process also gives root a full
+# report. Its core dump is kept in /var/crash/root (0700, root's), each
+# crash in a folder of its own with the core dump (compressed when gzip or
+# xz exist) and report.txt (0600): the backtrace of all threads WITH
+# function arguments and local variables (gdb "bt full"). Both stay
+# root-only: arguments and locals are the values its user may not read
+# (1.9.0 left them out of the log for that reason, and the log is for
+# everyone, so the log still has none). The log says where the folder is
+# and that an administrator can open it (sudo gdb PROGRAM CORE).
+#   - safe for root: the folder must be a real one of root's (a link or
+#     someone else's folder is refused, nothing is followed); a crash's
+#     folder is new (mktemp -d, 0700) so nothing existing is opened;
+#     files in it are made by this script only
+#   - limits: the newest KEEP crashes, CAP kilobytes in all (the oldest go
+#     first; a crash that alone is bigger than CAP keeps its report only),
+#     a core dump over 256 MB is cut off, and none is kept with less than
+#     1 GB free (the report says so); a write that fails (disk full) too
+#   - gdb as root only reads a file of root's for a closed process (a
+#     program of a user could be made to attack gdb); 30 seconds at most
+# A normal crash (mode 1) keeps no core dump, as before.
+R=$D/root
+KEEP=5
+CAP=204800
 bt=""
+full=""
 args=scalars                             # (gdb's default)
 [ "$kind" = guarded ] && args=none
-if [ "$kind" != closed ] && command -v gdb >/dev/null && [ -n "$exe" ] &&
-   [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -gt 1024 ]; then
-	prog=$exe
-	[ $replaced = 1 ] && prog=/proc/$pid/exe   # the old file, still open in the process
+cdir=""                                  # the folder of this crash, if one is kept
+nocore=""                                # why none is
+if [ "$kind" != normal ]; then
+	if [ -L "$R" ] || { [ -e "$R" ] && { [ ! -d "$R" ] || [ ! -O "$R" ]; }; }; then
+		nocore="$R is a link or not root's, refused"
+	else
+		( umask 077; mkdir -p "$R" ) 2>/dev/null
+		chmod 700 "$R" 2>/dev/null
+		if [ -L "$R" ] || [ ! -d "$R" ] || [ ! -O "$R" ]; then
+			nocore="$R could not be made"
+		elif [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -le 1024 ]; then
+			nocore="too little free disk space"
+		else
+			seq=$(cat "$R/.seq" 2>/dev/null)
+			seq=$(( ${seq:-0} + 1 )) 2>/dev/null || seq=1
+			( umask 077; echo "$seq" >"$R/.seq" ) 2>/dev/null
+			cdir=$( umask 077; mktemp -d "$R/$(printf %08d "$seq")-$(date +%Y%m%d-%H%M%S)-$pid.XXXXXX" 2>/dev/null )
+			if [ -z "$cdir" ] || [ -L "$cdir" ] || [ ! -d "$cdir" ]; then
+				cdir=""
+				nocore="no folder could be made in $R"
+			fi
+		fi
+	fi
+fi
+core=""
+if [ -n "$cdir" ]; then
+	core=$cdir/core
+elif [ "$kind" = normal ] && command -v gdb >/dev/null && [ -n "$exe" ] &&
+     [ "$(df -m "$D" | awk 'END { print $(NF - 2) + 0 }')" -gt 1024 ]; then
 	core=$(mktemp "$D/core.XXXXXX")
-	head -c 268435456 >"$core"
-	cat >/dev/null                         # the rest, if it was bigger
-	bt=$(timeout 30 gdb -batch -n -ex "set pagination off" -ex "set print frame-arguments $args" \
-		-ex "thread apply all bt 20" \
-		"$prog" "$core" 2>/dev/null | grep -E '^(#|Thread)' | head -n 80)
-	rm -f "$core"
+fi
+if [ -n "$core" ]; then
+	if ( umask 077; head -c 268435456 >"$core" ) 2>/dev/null; then
+		cat >/dev/null                         # the rest, if it was bigger
+	else
+		cat >/dev/null
+		rm -f "$core"
+		core=""
+		[ -n "$cdir" ] && nocore="the disk is full"
+	fi
 else
 	cat >/dev/null
+fi
+if [ -n "$core" ] && [ -n "$exe" ] && command -v gdb >/dev/null &&
+   { [ "$kind" != closed ] || [ -O "/proc/$pid/exe" ]; }; then
+	prog=$exe
+	[ $replaced = 1 ] && prog=/proc/$pid/exe   # the old file, still open in the process
+	if [ "$kind" != closed ]; then
+		bt=$(timeout 30 gdb -batch -n -iex "set auto-load off" -ex "set pagination off" \
+			-ex "set print frame-arguments $args" -ex "thread apply all bt 20" \
+			"$prog" "$core" 2>/dev/null | grep -E '^(#|Thread)' | head -n 80)
+	fi
+	if [ -n "$cdir" ]; then
+		full=$(timeout 30 gdb -batch -n -iex "set auto-load off" -ex "set pagination off" \
+			-ex "set print frame-arguments all" -ex "thread apply all bt full 30" \
+			"$prog" "$core" 2>&1 | head -n 2000 | cut -c 1-500)
+	fi
+fi
+if [ -z "$cdir" ]; then
+	rm -f "$core"
+else
+	# Compressed if possible, then the limits
+	if [ -n "$core" ]; then
+		for z in xz gzip; do
+			command -v $z >/dev/null || continue
+			ext=gz; [ $z = xz ] && ext=xz
+			if ( umask 077; $z -c "$core" >"$core.$ext" ) 2>/dev/null; then
+				rm -f "$core"
+				core=$core.$ext
+			else
+				rm -f "$core.$ext"       # (no room: the plain one stays)
+			fi
+			break
+		done
+		if [ "$(du -sk "$core" | awk '{ print $1 + 0 }')" -gt "$CAP" ]; then
+			rm -f "$core"
+			core=""
+			nocore="bigger than the limit of $((CAP / 1024)) MB"
+		fi
+	fi
+	# the oldest crashes go, never this one
+	n=$(ls -1 "$R" | grep -c '^[0-9]')
+	for old in $(ls -1 "$R" | grep '^[0-9]'); do
+		[ "$n" -gt "$KEEP" ] || [ "$(du -sk "$R" | awk '{ print $1 + 0 }')" -gt "$CAP" ] || break
+		[ "$R/$old" = "$cdir" ] && break
+		rm -rf "$R/${old:?}"                # (rm does not follow a link)
+		n=$((n - 1))
+	done
+	if [ -n "$core" ] && [ "$(du -sk "$R" | awk '{ print $1 + 0 }')" -gt "$CAP" ]; then
+		rm -f "$core"                      # still too much: not this core dump
+		core=""
+		nocore="the limit of $((CAP / 1024)) MB in $R"
+	fi
+	# the full report, root only
+	(
+		umask 077
+		{
+			echo "=== $(date '+%Y-%m-%d %H:%M:%S')  $name crashed  $when"
+			echo "program: ${exe:-$name}"
+			echo "command: $cmd"
+			echo "user:    ${user:-$uid}, process $pid"
+			echo "signal:  $signame"
+			[ $replaced = 1 ] && echo "replaced: an update replaced the program file while it ran; the old file is gone, open the core dump with the version that ran"
+			if [ -n "$core" ]; then
+				echo "core:    $core"
+			else
+				echo "core:    not kept ($nocore)"
+			fi
+			echo "full backtrace (gdb, bt full, with arguments and local variables):"
+			echo "${full:-none (gdb gave nothing)}"
+		} >"$cdir/report.txt"
+	) 2>/dev/null
 fi
 
 {
@@ -124,9 +248,16 @@ fi
 	echo "user:    ${user:-$uid}, process $pid"
 	echo "signal:  $signame"
 	case $kind in
-	guarded) echo "guarded: started through ${dir%/.my-guard}/$name (my-guard); backtrace without function arguments, no core dump; debugging it needs root (sudo gdb -p PID)" ;;
-	closed)  echo "closed:  its user may not read this process (set-user-ID or the like): no backtrace, no core dump" ;;
+	guarded) echo "guarded: started through ${dir%/.my-guard}/$name (my-guard); backtrace without function arguments; the user may not read this process, debugging it needs root (sudo gdb -p PID)" ;;
+	closed)  echo "closed:  its user may not read this process (set-user-ID or the like): no backtrace" ;;
 	esac
+	if [ "$kind" != normal ]; then
+		if [ -n "$core" ]; then
+			echo "core:    kept for administrators only, with a full report (arguments, local variables): $cdir ; an administrator opens it with: sudo gdb PROGRAM CORE"
+		else
+			echo "core:    not kept (${nocore:-no core dump})"
+		fi
+	fi
 	[ $replaced = 1 ] && echo "replaced: an update replaced the program file while it ran; the backtrace is from the old file"
 	if [ -n "$bt" ]; then
 		echo "backtrace (gdb):"

@@ -251,11 +251,13 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   asks for the passphrase at every start, in the desktop's keyboard layout.
 - **Crash reports**: when a program crashes, a notification says so; *System
   logs*, *Crashes* shows which program, the signal and a backtrace (gdb).
-  Core dumps are not kept, the log stays under ~512 KB. 1.9.0: guarded
+  Core dumps of normal programs are not kept, the log stays under ~512 KB. 1.9.0: guarded
   programs (see [Permissions](#permissions)) report their crashes
   too, under their own name, with a backtrace without the values of
   function arguments; set-user-ID programs report which program, signal
-  and user, without a backtrace. Neither gives anyone a core dump. A
+  and user, without a backtrace. Neither gives their user a core dump;
+  since 1.14.0 administrators get one with a full report (see
+  [Permissions](#permissions)). A
   program an update replaced while it ran still gets its backtrace (from
   the old file, which the kernel keeps for the running process); the
   report says "replaced".
@@ -1187,6 +1189,32 @@ data and some of its pages (its ELF header, changed pages), which is what
 the guard keeps from them. Debugging stays for root: `sudo gdb -p PID`, or
 the program started in gdb as root.
 
+Full crash reports for administrators (1.14.0): for a guarded or set-user-ID
+process root keeps what the user may not see. `/usr/lib/my-distro/crash`
+makes a folder per crash in `/var/crash/root/` (mode 0700, root's; the
+script refuses a link or a file in its place and never follows one), named
+`NUMBER-DATE-PID.XXXXXX`, with the core dump (`core.xz` or `core.gz`, plain
+`core` if there is no room to compress; mode 0600, root) and `report.txt`
+(0600): the backtrace of all threads with function arguments and local
+variables (gdb `bt full`). The report everyone reads (System logs,
+Crashes) stays without arguments, as in 1.9.0, since arguments and locals
+can hold what the guarded program does not show its user; it says where
+the folder is and that an administrator can open it. Limits: the newest 5
+crashes are kept and 200 MB in all (oldest go first; a core dump bigger
+than that is not kept, its report is), a core dump is cut at 256 MB, and
+none is made with less than 1 GB free disk space (the Crashes report says
+"not kept" and why, also when the disk is full). gdb gets 30 seconds, and
+for set-user-ID and similar programs only runs when the program file is
+root's. To read one as an administrator:
+`sudo ls /var/crash/root`, `sudo less /var/crash/root/*/report.txt`, and
+for the core dump `sudo xz -dc /var/crash/root/FOLDER/core.xz > /tmp/core`
+(`gzip -dc` for `core.gz`), then `sudo gdb PROGRAM /tmp/core` (PROGRAM is
+the `program:` line of the report; delete the copy afterwards:
+it holds memory the user may not read). If an update
+replaced the program while it ran, the old file is gone afterwards: open
+the core dump with the version that was running. Normal programs still keep
+no core dump.
+
 1.8.0: a guarded script also closes the real programs it starts by their
 path, when it names them in a line `# my-guard-also: PATH...` (a `*` stands
 for any folder). The web browser's starter `/usr/bin/chromium` names
@@ -1740,7 +1768,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS,
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
-bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs), no VM, no root
+bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
@@ -1877,9 +1905,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   `/proc/PID/exe`: Chromium's own sandbox needs its program to be readable,
   and that opens this too. The other guarded programs can't be debugged
   without root, as nobody may read them; their crash reports (1.9.0) have
-  a backtrace without function arguments and no core dump, also when an
+  a backtrace without function arguments for the user, also when an
   update replaced the program while it ran (the report then says so, and
-  gdb reads the old file through `/proc/PID/exe`).
+  gdb reads the old file through `/proc/PID/exe`). The core dump and a
+  full report with arguments and locals are kept for administrators in
+  `/var/crash/root/` (1.14.0, root only, newest 5 / 200 MB; none with
+  less than 1 GB free disk space).
 - Video decoding with the graphics chip on Intel chips since ~2020 needs
   the iHD driver from the Software app (big, so not in the image); it was
   only checked in a VM, without Intel graphics.
