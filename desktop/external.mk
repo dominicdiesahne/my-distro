@@ -40,3 +40,20 @@ INTEL_MEDIADRIVER_CONF_OPTS += -DLIBVA_DRIVERS_PATH=/usr/lib/va
 # $libdir/dri too, where libva never looked: AMD video decoding on the
 # graphics chip didn't work. Same folder as i965 and iHD.
 MESA3D_CONF_OPTS += -Dva-libs-path=/usr/lib/va
+
+# Qt 6 (1.14.0, desktop/packages-qt6.fragment, a Software app package):
+# Qt's AT-SPI bridge, so the screen reader can read Qt 6 programs. Qt
+# builds it only when it finds at-spi2-core (the image's, built before);
+# named, Qt's configure stops instead of leaving it out (as
+# -feature-accessibility-atspi-bridge does for Qt 5).
+QT6BASE_CONF_OPTS += -DFEATURE_accessibility=ON -DFEATURE_accessibility_atspi_bridge=ON
+
+# A Qt 6 Pixeltool from qt6tools would be /usr/bin/pixeltool, the file of
+# Qt 5's Pixeltool (qt5tools, also a Software app package): the two
+# packages could not be installed together. Qt 6.11 leaves it out of its
+# default build; should a later one build it, it goes (the Software app's
+# Qt 6 program is the D-Bus Viewer).
+define QT6TOOLS_REMOVE_PIXELTOOL
+	rm -f $(TARGET_DIR)/usr/bin/pixeltool
+endef
+QT6TOOLS_POST_INSTALL_TARGET_HOOKS += QT6TOOLS_REMOVE_PIXELTOOL

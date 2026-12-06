@@ -1,5 +1,6 @@
 # The programs of the Software app (my-pkg): what `make packages` writes into
-# the package list for each Buildroot package from packages.fragment.
+# the package list for each Buildroot package from packages.fragment (and,
+# 1.14.0, packages-qt6.fragment).
 #
 # [name]       the Buildroot package (as in BR2_PACKAGE_NAME, lower case, -)
 # title        the name people see (Software app, Start menu)
@@ -162,6 +163,18 @@ title = jq (JSON)
 category = Programming
 description = Reads, filters and changes JSON on the command line. Example:
   curl -s https://api.github.com/repos/dominicdiesahne/my-distro | jq .stargazers_count
+
+[qt6tools]
+title = D-Bus Viewer (QDBusViewer)
+category = Programming
+run = qdbusviewer
+icon = utilities-system-monitor
+description = Shows the programs on the session's message bus (D-Bus) and
+  what each one offers: its objects, methods, properties and signals. A
+  double click calls a method or reads a property and shows the answer;
+  the search field finds a program, F5 reads the list again. Also brings
+  Qt's command-line tools qdbus, qtdiag and qtplugininfo. A Qt 6 program:
+  brings Qt 6 along (it can be installed next to Pixeltool and Qt 5).
 
 # --- Tools --------------------------------------------------------------------------
 

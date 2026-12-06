@@ -388,33 +388,51 @@ desktop-secureboot:
 # .tar.xz and writes the package list. Afterwards the tree is the image's
 # again. Needs a finished `make desktop` (its update package tells which
 # files the image has). The first run builds for about an hour.
+#
+# 1.14.0: in two rounds, one per fragment: Buildroot builds Qt 5 or Qt 6,
+# never both in one configuration, so the Qt 6 programs have a fragment of
+# their own (desktop/packages-qt6.fragment). Each round is built on the
+# image's configuration, cut and taken out again; the second adds its
+# packages to the first one's list (a library both bring is packed once).
 packages: $(BR_DIR)/Makefile
 > [ -f $(UPDATE) ] && [ -f $(BR_OUT)/.config.last ] || { echo "Build the image first: make desktop"; exit 1; }
 > rm -rf $(PKG_WORK)
 > mkdir -p $(PKG_WORK)
-> # What the image has, then the image plus the packages
+> # What the image has
 > cp $(BR_OUT)/.config.last $(BR_OUT)/.config
 > $(BR_MAKE) -s --no-print-directory show-info > $(PKG_WORK)/base-info.json
-> cp desktop/packages.fragment $(PKG_WORK)/packages.fragment
-> cd $(BR_OUT) && $(BR_DIR)/support/kconfig/merge_config.sh -m .config $(PKG_WORK)/packages.fragment
-> $(BR_MAKE) olddefconfig
-> $(BR_MAKE) -s --no-print-directory show-info > $(PKG_WORK)/info.json
-> # The owners and modes Buildroot gives files only when it makes an image
-> # (setuid newuidmap & co.): the packages get them too
-> $(BR_MAKE) -s --no-print-directory printvars VARS=PACKAGES_PERMISSIONS_TABLE > $(PKG_WORK)/permissions.txt
-> # Stops if the packages would change the image's own packages; build tools
-> # whose options changed are built again.
-> r=$$($(PKG_TOOL) check-config $(BR_OUT) $(PKG_WORK) desktop/packages.fragment) || exit 1; \
->   for p in $$r; do $(BR_MAKE) $$p-dirclean || exit 1; done
-> # Build everything and finalize the target folder as for the image (strip
-> # programs, remove headers and manuals), but make no image
-> $(BR_MAKE) $(if $(PKG_JOBS),BR2_JLEVEL=$(PKG_JOBS)) target-finalize
-> $(PKG_TOOL) cut $(BR_OUT) $(PKG_WORK) $(BR_DIR) $(UPDATE) desktop/packages.catalog $(PKG_OUT)
-> cp $(BR_OUT)/.config $(BR_OUT)/.config.packages-last
-> # Back to the image's configuration and files
-> cp $(BR_OUT)/.config.last $(BR_OUT)/.config
-> $(PKG_CLEAN)
+> $(call PKG_ROUND,packages,)
+> $(call PKG_ROUND,packages-qt6,add)
+> $(PKG_TOOL) check-catalog desktop/packages.catalog $(PKG_OUT)
 > @echo "Packages: $(PKG_OUT) ($$(du -sh $(PKG_OUT) | cut -f1)); sign the list with: make release-packages"
+
+# One round of make packages: the image plus desktop/$(1).fragment, built,
+# cut into $(PKG_OUT) ($(2) = add: to the earlier rounds' packages), taken
+# out of the tree again
+define PKG_ROUND
+mkdir -p $(PKG_WORK)/$(1)
+cp $(PKG_WORK)/base-info.json $(PKG_WORK)/$(1)/base-info.json
+cp $(BR_OUT)/.config.last $(BR_OUT)/.config
+cp desktop/$(1).fragment $(PKG_WORK)/$(1)/packages.fragment
+cd $(BR_OUT) && $(BR_DIR)/support/kconfig/merge_config.sh -m .config $(PKG_WORK)/$(1)/packages.fragment
+$(BR_MAKE) olddefconfig
+$(BR_MAKE) -s --no-print-directory show-info > $(PKG_WORK)/$(1)/info.json
+# The owners and modes Buildroot gives files only when it makes an image
+# (setuid newuidmap & co.): the packages get them too
+$(BR_MAKE) -s --no-print-directory printvars VARS=PACKAGES_PERMISSIONS_TABLE > $(PKG_WORK)/$(1)/permissions.txt
+# Stops if the packages would change the image's own packages; build tools
+# whose options changed (since this round's last build) are built again.
+r=$$($(PKG_TOOL) check-config $(BR_OUT) $(PKG_WORK)/$(1) desktop/$(1).fragment $(1)) || exit 1; \
+  for p in $$r; do $(BR_MAKE) $$p-dirclean || exit 1; done
+# Build everything and finalize the target folder as for the image (strip
+# programs, remove headers and manuals), but make no image
+$(BR_MAKE) $(if $(PKG_JOBS),BR2_JLEVEL=$(PKG_JOBS)) target-finalize
+$(PKG_TOOL) cut $(BR_OUT) $(PKG_WORK)/$(1) $(BR_DIR) $(UPDATE) desktop/packages.catalog $(PKG_OUT) $(2)
+cp $(BR_OUT)/.config $(BR_OUT)/.config.$(1)-last
+# Back to the image's configuration and files
+cp $(BR_OUT)/.config.last $(BR_OUT)/.config
+$(PKG_CLEAN)
+endef
 
 # Signs the package list with the same key and in the same way as
 # release-files signs the update (Ed25519 over the whole file). The list has
