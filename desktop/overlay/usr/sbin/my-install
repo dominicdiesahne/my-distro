@@ -470,7 +470,13 @@ conv_what() {
 conv_scan() {
 	_up=$(printf '%s' "$4" | tr a-f A-F)
 	_pre=$(conv_devprefix "$1" "$2" "$3")
-	for _f in /etc/fstab /etc/crypttab /etc/default/grub $5; do
+	# (1.14.0) also where distros keep the resume (hibernation) device and the
+	# kernel command line: initramfs-tools, uswsusp, dracut, kernel-install,
+	# systemd-boot entries, openSUSE's bootloader file
+	_gl=$(cd "$1" 2>/dev/null && ls -d etc/dracut.conf.d/*.conf boot/loader/entries/*.conf \
+		loader/entries/*.conf 2>/dev/null | sed 's#^#/#')
+	for _f in /etc/fstab /etc/crypttab /etc/default/grub /etc/initramfs-tools/conf.d/resume \
+		/etc/uswsusp.conf /etc/dracut.conf /etc/kernel/cmdline /etc/sysconfig/bootloader $_gl $5; do
 		[ -f "$1$_f" ] || continue
 		_pu=-; _p=-; _h=-
 		grep -q -e "$4" -e "$_up" "$1$_f" && _pu=partuuid
@@ -482,6 +488,27 @@ conv_scan() {
 		[ "$_pu$_p$_h" != --- ] && echo "fix $2 $3 $_pu $_p $_h $6$_f $(conv_what "$_pu" "$_p" "$_h" "$1$_f")"
 		conv_rewrite "$_p" "$_h" <"$1$_f" | conv_hasname && echo "name $2 $3 $6$_f"
 	done
+}
+
+# (1.14.0) Is file $1 (path in the other system, maybe with a subvolume in
+# front) one whose settings an initramfs embeds (initramfs-tools' resume,
+# uswsusp, dracut)? Then the start-up image has to be made again there.
+conv_isimg() {
+	case "$1" in
+	*/etc/initramfs-tools/conf.d/*|*/etc/uswsusp.conf|*/etc/dracut.conf|*/etc/dracut.conf.d/*) return 0 ;;
+	esac
+	return 1
+}
+
+# (1.14.0) The note for the log and the end: file $1 lists the changed
+# files that an initramfs embeds ("DEVICE: FILE"); prints nothing if empty.
+conv_imgnote() {
+	[ -s "$1" ] || return 0
+	echo "The other system's start-up image (initramfs) may still name the old partition"
+	echo "(its swap partition for hibernation): it is not rebuilt here. Start that system"
+	echo "and run once, as root, 'update-initramfs -u' (Debian, Ubuntu) or 'dracut -f'"
+	echo "(Fedora and others). Changed there:"
+	sed 's/^/  /' "$1"
 }
 
 # (1.9.0) The change conv_scan found ("fix" line: PU $2, PRE $3, HD $4) in
@@ -840,6 +867,7 @@ conv_check_others() {
 conv_fix() {
 	mkdir -p /mnt/conv-check
 	: >/tmp/my-install-convert.changed
+	: >/tmp/my-install-convert.initramfs
 	printf '%s\n' "$CONV_FIX" | while read -r _k _n _fs _pu _pre _hd _f _what; do
 		[ -n "$_f" ] || continue
 		[ "$_n" = "$CONV_N" ] && _n=5
@@ -858,11 +886,13 @@ conv_fix() {
 			[ "$_pu" = - ] || echo "      $P$_n: $_f uses the new PARTUUID $(dos_partuuid 5)"
 			[ "$_pre$_hd" = -- ] || echo "      $P$_n: $_f uses the new number: ${_what#PARTUUID * -> *, }"
 			echo "$P$_n: $_f ($_what)" >>/tmp/my-install-convert.changed
+			[ "$_pre" != - ] && conv_isimg "$_f" && echo "$P$_n: $_f" >>/tmp/my-install-convert.initramfs
 		else
 			echo "      Could not change $_f on $P$_n: change it there yourself ($_what)"
 		fi
 		umount /mnt/conv-check
 	done
+	conv_imgnote /tmp/my-install-convert.initramfs >>"$LOG"
 }
 
 echo
@@ -1533,6 +1563,7 @@ if [ "$PLACE" = convert ] && [ -s /tmp/my-install-convert.changed ]; then
 	echo "$P$CONV_N is ${P}5 now. Changed for that (the old file is kept next to each as"
 	echo "FILE.before-my-install):"
 	sed 's/^/  /' /tmp/my-install-convert.changed
+	conv_imgnote /tmp/my-install-convert.initramfs
 fi
 [ "$PLACE" = convert ] && [ -n "$CONV_NAMES" ] &&
 	echo "Not changed (see the warning before): $(printf '%s\n' "$CONV_NAMES" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $4 }')"

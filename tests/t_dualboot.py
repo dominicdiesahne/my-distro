@@ -30,7 +30,8 @@ SCENARIO (default uefi-free):
              (active, bootmgr), Windows' NTFS, an NTFS data partition, then
              (after a 1 MiB gap) another Linux's ext4 over the rest, whose
              grub.cfg names it by PARTUUID (DISKID-04) and (1.9.0) whose
-             fstab and grub.cfg name it /dev/sda4 and (hd0,msdos4).
+             fstab and grub.cfg name it /dev/sda4 and (hd0,msdos4); (1.14.0)
+             so do its initramfs-tools resume file and a systemd-boot entry.
              my-install makes the ext4 one smaller; it becomes logical
              partition 5 (same start, its data where it was) in a new
              extended partition 4 that starts in the gap, my-distro gets
@@ -191,10 +192,14 @@ elif FOUR:
            'mkfs.ext4 -q -F -L otherlinux /dev/vda4' % (DISKID, table), 300)
     vm.run('mkdir -p /mnt/w; mount -t ntfs3 /dev/vda1 /mnt/w; echo bootmgr > /mnt/w/bootmgr; umount /mnt/w; '
            'mount -t ntfs3 /dev/vda2 /mnt/w; mkdir -p /mnt/w/Windows/System32; umount /mnt/w; '
-           'mount /dev/vda4 /mnt/w; mkdir -p /mnt/w/boot/grub /mnt/w/etc /mnt/w/home/anna; '
+           'mount /dev/vda4 /mnt/w; mkdir -p /mnt/w/boot/grub /mnt/w/etc /mnt/w/home/anna '
+           '/mnt/w/etc/initramfs-tools/conf.d /mnt/w/boot/loader/entries; '
            'printf "set timeout=3\\nmenuentry Other { linux /boot/vmlinuz root=PARTUUID=%s-04 ro }\\n'
            'menuentry Other-old { set root=(hd0,msdos4); linux /boot/vmlinuz root=/dev/sda4 ro }\\n" > /mnt/w/boot/grub/grub.cfg; '
            'printf "/dev/sda4 / ext4 defaults 0 1\\n/dev/sda1 /mnt/sysres ntfs ro,noauto 0 0\\n" > /mnt/w/etc/fstab; '
+           # (1.14.0) its resume settings name the swap partition vda4 / sda4 too
+           'echo RESUME=/dev/sda4 > /mnt/w/etc/initramfs-tools/conf.d/resume; '
+           'printf "title X\\noptions root=UUID=abc resume=/dev/sda4 rw\\n" > /mnt/w/boot/loader/entries/x.conf; '
            'echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
            'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; sync; umount /mnt/w' % DISKID, 300)
     if SCEN.endswith('-refuse'):
@@ -320,6 +325,11 @@ if FOUR:
                     and '/boot/grub/grub.cfg uses the new number: /dev/sda4 -> /dev/sda5, hd0,msdos4 -> hd0,msdos5' in out))
     results.append(('... and the end lists the changed files',
                     '/dev/vda4 is /dev/vda5 now. Changed for that' in out and '/dev/vda5: /etc/fstab (/dev/sda4 -> /dev/sda5)' in out))
+    # (1.14.0) the other Linux's resume settings, and the note about its initramfs
+    results.append(('... (1.14.0) its resume settings changed, and the end says to run update-initramfs there',
+                    '/dev/vda5: /etc/initramfs-tools/conf.d/resume (/dev/sda4 -> /dev/sda5)' in out
+                    and '/dev/vda5: /boot/loader/entries/x.conf (/dev/sda4 -> /dev/sda5)' in out
+                    and "update-initramfs -u" in out and "start-up image" in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 if 'Done. my-distro is installed' not in out:
@@ -410,6 +420,16 @@ elif FOUR:
           and '/dev/sda5 / ext4' in b and '/dev/sda1 /mnt/sysres' in b
           and 'set root=(hd0,msdos5); linux /boot/vmlinuz root=/dev/sda5 ro' in b
           and 'fstab.before-my-install:1' in b and 'grub.cfg.before-my-install:2' in b)
+    # (1.14.0) and its resume settings, the note about its initramfs in the log
+    check('... its initramfs-tools resume and systemd-boot entry use it, the old ones are kept',
+          'mount -o ro /dev/vda5 /mnt/w; cat /mnt/w/etc/initramfs-tools/conf.d/resume /mnt/w/boot/loader/entries/x.conf; '
+          'grep -c /dev/sda4 /mnt/w/etc/initramfs-tools/conf.d/resume.before-my-install; '
+          'grep -q /dev/sda4 /mnt/w/etc/initramfs-tools/conf.d/resume /mnt/w/boot/loader/entries/x.conf || echo NO-OLD""-NAMES; umount /mnt/w',
+          lambda b: 'RESUME=/dev/sda5' in b and 'options root=UUID=abc resume=/dev/sda5 rw' in b
+          and 'NO-OLD-NAMES' in b and 'resume.before-my-install:1' in b)
+    check('... the log says its start-up image still names the old partition (update-initramfs -u)',
+          'grep -c -e "start-up image" -e "update-initramfs -u" -e "/dev/vda5: /etc/initramfs-tools/conf.d/resume" /tmp/my-install.log',
+          lambda b: any(l.strip().isdigit() and int(l) >= 3 for l in b.splitlines()))
     check('the Windows partitions are still primary, vda1 still active',
           'sfdisk -d /dev/vda | grep "^/dev/vda[123] "', lambda b: b.count('type=7') == 3 and 'bootable' in b)
     if CRYPT:

@@ -22,7 +22,7 @@ expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"
 # my-install's functions, as they are
 for f in partfield dos_ext dos_place prim_list is_windows_part dos_convert dos_partuuid \
          dos_convert_write conv_hasname conv_devprefix conv_hdn conv_rewrite conv_what conv_scan \
-         conv_apply shrunk_start; do
+         conv_apply conv_isimg conv_imgnote shrunk_start; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
@@ -391,6 +391,67 @@ search --no-floppy --fs-uuid --set=root --hint-bios=hd0,msdos1 ABCD-1234
 EOF
 expect "two GRUB disks for this one: not shown" "$(scan 4 ext4)" "name 4 ext4 /boot/grub/grub.cfg;"
 CONV_UUIDS=""
+
+echo "== (1.14.0) resume settings elsewhere: initramfs-tools, uswsusp, dracut, kernel/cmdline, systemd-boot, openSUSE"
+R=$W/root2
+rm -rf "$R"
+mkdir -p "$R/etc/initramfs-tools/conf.d" "$R/etc/dracut.conf.d" "$R/etc/kernel" "$R/etc/sysconfig" "$R/boot/loader/entries"
+CONV_N=4; CONV_UUIDS=""; CONV_ONEDISK=0
+printf '/dev/sda4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf '# RESUME=/dev/sda4\nRESUME=/dev/sda4\n' >"$R/etc/initramfs-tools/conf.d/resume"
+printf 'resume device = /dev/sda4\nresume offset = 4\n' >"$R/etc/uswsusp.conf"
+printf 'add_dracutmodules+=" resume "\nkernel_cmdline="resume=/dev/sda4 quiet"\n' >"$R/etc/dracut.conf.d/50-resume.conf"
+printf 'root=/dev/sda2 resume=/dev/sda4 quiet\n' >"$R/etc/kernel/cmdline"
+printf 'title X\nlinux /vmlinuz\noptions root=UUID=abc resume=/dev/sda4 rw\n' >"$R/boot/loader/entries/x.conf"
+printf 'DEFAULT_APPEND="root=/dev/sda2 resume=/dev/sda4"\n' >"$R/etc/sysconfig/bootloader"
+expect "all seven files are found, device name changed (sda is this disk: / is /dev/sda4)" \
+	"$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | awk '{ print $7 }' | tr '\n' ' ')" \
+	"/etc/fstab /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/kernel/cmdline /etc/sysconfig/bootloader /boot/loader/entries/x.conf /etc/dracut.conf.d/50-resume.conf "
+for f in /etc/fstab /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/dracut.conf.d/50-resume.conf /etc/kernel/cmdline \
+         /etc/sysconfig/bootloader /boot/loader/entries/x.conf; do
+	conv_apply "$R$f" - /dev/sda - || bad "conv_apply $f"
+done
+expect "initramfs-tools: RESUME=/dev/sda5, the comment stays" "$(cat "$R/etc/initramfs-tools/conf.d/resume")" "# RESUME=/dev/sda4
+RESUME=/dev/sda5"
+expect "uswsusp: resume device = /dev/sda5" "$(head -n 1 "$R/etc/uswsusp.conf")" "resume device = /dev/sda5"
+expect "dracut: kernel_cmdline resume=/dev/sda5" "$(grep kernel_cmdline "$R/etc/dracut.conf.d/50-resume.conf")" 'kernel_cmdline="resume=/dev/sda5 quiet"'
+expect "/etc/kernel/cmdline: resume=/dev/sda5, root=/dev/sda2 stays" "$(cat "$R/etc/kernel/cmdline")" "root=/dev/sda2 resume=/dev/sda5 quiet"
+expect "systemd-boot entry: options resume=/dev/sda5" "$(grep ^options "$R/boot/loader/entries/x.conf")" "options root=UUID=abc resume=/dev/sda5 rw"
+expect "openSUSE bootloader file" "$(cat "$R/etc/sysconfig/bootloader")" 'DEFAULT_APPEND="root=/dev/sda2 resume=/dev/sda5"'
+expect "... afterwards nothing names partition 4 any more" "$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | tr '\n' ';')" ""
+# the same on a Linux whose / is by UUID (names not shown to be this disk's): nothing changed, warned
+printf 'UUID=abc / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf 'RESUME=/dev/sda4\n' >"$R/etc/initramfs-tools/conf.d/resume"
+printf 'resume device = /dev/sda4\n' >"$R/etc/uswsusp.conf"
+printf 'kernel_cmdline="resume=/dev/sda4"\n' >"$R/etc/dracut.conf.d/50-resume.conf"
+printf 'resume=/dev/sda4\n' >"$R/etc/kernel/cmdline"
+printf 'options resume=/dev/sda4\n' >"$R/boot/loader/entries/x.conf"
+printf 'DEFAULT_APPEND="resume=/dev/sda4"\n' >"$R/etc/sysconfig/bootloader"
+expect "/ by UUID: no resume file is changed, each is warned" \
+	"$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | awk '{ print $1 }' | sort | uniq -c | tr -s ' ' | tr '\n' ';')" " 6 name;"
+# UUID / PARTUUID forms need no change
+printf '/dev/sda4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf 'RESUME=UUID=1111-2222\n' >"$R/etc/initramfs-tools/conf.d/resume"
+printf 'resume device = /dev/disk/by-uuid/1111-2222\n' >"$R/etc/uswsusp.conf"
+printf 'kernel_cmdline="resume=UUID=1111-2222"\n' >"$R/etc/dracut.conf.d/50-resume.conf"
+printf 'resume=PARTUUID=5555-02\n' >"$R/etc/kernel/cmdline"
+printf 'options resume=UUID=1111-2222\n' >"$R/boot/loader/entries/x.conf"
+printf 'DEFAULT_APPEND="resume=/dev/sda44"\n' >"$R/etc/sysconfig/bootloader"
+expect "resume by UUID, PARTUUID, by-uuid path, /dev/sda44: left alone (only fstab is changed)" \
+	"$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | awk '{ print $7 }' | tr '\n' ' ')" "/etc/fstab "
+# the note: for initramfs-tools, dracut and uswsusp files only
+for f in /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/dracut.conf /etc/dracut.conf.d/x.conf /@/etc/initramfs-tools/conf.d/resume; do
+	conv_isimg "$f" && ok "conv_isimg $f" || bad "conv_isimg $f"
+done
+for f in /etc/fstab /etc/default/grub /etc/kernel/cmdline /boot/loader/entries/x.conf /etc/sysconfig/bootloader /boot/grub/grub.cfg; do
+	conv_isimg "$f" && bad "conv_isimg $f (not an initramfs setting)" || ok "conv_isimg $f is not"
+done
+: >"$W/img.list"
+expect "no note when no such file changed" "$(conv_imgnote "$W/img.list")" ""
+printf '/dev/vda5: /etc/initramfs-tools/conf.d/resume\n' >"$W/img.list"
+expect "the note says update-initramfs, dracut -f, and lists the file (2 lines)" \
+	"$(conv_imgnote "$W/img.list" | grep -c -e 'update-initramfs -u' -e 'dracut -f' -e '  /dev/vda5: /etc/initramfs-tools/conf.d/resume')" 2
+CONV_N=4
 
 echo "== (1.9.0) conv_rewrite's edges"
 expect "at the line's start and end, twice" "$(printf 'hd0,4,hd0,4 /dev/sda4\n/dev/sda4/dev/sda4\n' | conv_rewrite /dev/sda 0 | tr '\n' ' ')" \

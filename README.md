@@ -124,7 +124,7 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   smaller** for it (`ntfsresize`, `resize2fs`; only its end moves). 1.8.0:
   also on an MBR disk with four primary partitions (the last one becomes a
   logical partition; nothing moves; 1.9.0: the other Linux's device names
-  for it get the new number too).
+  for it get the new number too; 1.14.0: also in its `resume` settings).
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -537,7 +537,19 @@ has no other disk and the menu names only `hd0`. Other numbers stay
 (`/dev/sda1`, `/dev/sda44`, `hd0,41`), and so does a name that can't be
 shown to be this disk (`/` by UUID, another disk's `/dev/sdb4`): that one
 is shown as a warning, to change there. The install's end lists what was
-changed; the log has each change. The old partition table is kept
+changed; the log has each change. (1.14.0) The same rules apply to the
+other places that system keeps its hibernation (`resume`) device:
+`/etc/initramfs-tools/conf.d/resume` (`RESUME=/dev/sda4`), `/etc/uswsusp.conf`
+(`resume device =`), dracut's `/etc/dracut.conf` and `/etc/dracut.conf.d/*.conf`
+(`kernel_cmdline="resume=/dev/sda4"`), `/etc/kernel/cmdline`, systemd-boot's
+`/boot/loader/entries/*.conf` and openSUSE's `/etc/sysconfig/bootloader`
+(`/etc/default/grub`'s `GRUB_CMDLINE_LINUX*` was already covered): a
+`/dev/sdaN` that is provably this disk's gets the new number, anything else
+stays (`resume=UUID=...` and `PARTUUID=` forms never need a change). An
+initramfs may embed the old resume device, and my-install does not rebuild
+it (too risky): when it changed an initramfs-tools, uswsusp or dracut file,
+the log and the install's end say so; in that system run
+`update-initramfs -u` (Debian, Ubuntu) or `dracut -f` once. The old partition table is kept
 as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
 Linux through its own GRUB menu, on ext4 or btrfs).
@@ -1765,9 +1777,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   partition by a device name (`/dev/sda4`, `(hd0,4)`) that can't be shown
   to be this disk's (1.9.0: its fstab mounts `/` by UUID or PARTUUID, GRUB
   menus without this disk's UUIDs on a computer with more than one disk),
-  or in files other than fstab, crypttab, `/etc/default/grub` and the GRUB
-  menu (an initramfs, `resume` settings elsewhere, another system's
-  encrypted root), has to be changed by hand. btrfs over several disks, XFS (it can't
+  or in files other than fstab, crypttab, `/etc/default/grub`, the GRUB
+  menu and (1.14.0) the `resume` settings of initramfs-tools, uswsusp,
+  dracut, `/etc/kernel/cmdline`, systemd-boot and openSUSE (an initramfs
+  itself, which is not rebuilt: run `update-initramfs -u` or `dracut -f` in
+  that system once; any other `resume` setting; another system's encrypted
+  root), has to be changed by hand. btrfs over several disks, XFS (it can't
   shrink) and BitLocker partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
