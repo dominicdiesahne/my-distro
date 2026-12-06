@@ -824,6 +824,20 @@ in the session's language:
   read once, when it stops. Typed letters are said as before, once, as
   the echo.
 
+  (1.14.0) `my-term` always knows where the prompt ends: in xterm the
+  desktop's shell (`/etc/profile.d/prompt.sh`) marks its prompt with the
+  invisible semantic prompt sequences (OSC 133: `A` before the prompt, `B`
+  after it, `D;status` before the next one; wrapped in `\[ \]`, so BusyBox's
+  line editing doesn't count them as visible), and the command line starts
+  where `B` arrives (it follows scrolling). Before, `my-term` guessed it (the
+  cursor once quiet after Enter or Ctrl+C), and after Ctrl+L it forgot it:
+  Up / Down then read the whole row, prompt and all. Now they read only the
+  command, also after Ctrl+L and with a prompt of several lines. The markers
+  are never said and not in the review keys' screen; xterm ignores them. Only
+  in xterm (not on the Linux console, which isn't known to skip unknown
+  escape sequences). A shell without markers, or a `PS1` of the user's own,
+  is read as before.
+
 Windows that run as root (Users and system, Disks, the Software app's
 installer) are read too (1.3.0): while the reader runs, `my-admin` lets
 them talk to the accessibility bus (at-spi2 lets root in), which it
@@ -1655,7 +1669,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
 | `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; 1.13.0: or the program itself; tested on the host) |
-| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line) |
+| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line; 1.14.0: where it starts, from the shell's prompt markers) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
@@ -1774,7 +1788,7 @@ bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run readi
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads; no VM, seconds
-bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; no VM, about a minute
+bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader
@@ -1847,9 +1861,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   mode. In terminals (xterm isn't on the accessibility bus) (1.13.0)
   `my-term` reads the caret on a command line from its copy of the screen
   by the keys bash and BusyBox ash use; a program with other line-editing
-  keys, a click, or a command line it can't tell from the prompt (after
-  the screen was cleared: then the whole line, prompt and all) are read
-  less well. A
+  keys, a click, or (1.14.0: only without the shell's prompt markers,
+  OSC 133: a shell or `PS1` of the user's own) a command line it can't tell
+  from the prompt (after the screen was cleared: then the whole line,
+  prompt and all) are read less well. A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
