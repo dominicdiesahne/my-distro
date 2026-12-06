@@ -70,7 +70,9 @@ reset() {
 }
 alive() { kill -0 "$1" 2>/dev/null && [ "$(sed 's/.*) //; s/ .*//' /proc/$1/stat 2>/dev/null)" != Z ]; }
 OLD="/usr/bin/pcmanfm (deleted)"
-started() { if [ -s "$W/started" ]; then wc -l < "$W/started" | tr -d ' '; else echo 0; fi; }
+# the helper starts my-keepalive in the background (nohup ... &): give it a
+# moment to write its note before counting, else a loaded host counts 0
+started() { sleep 1; if [ -s "$W/started" ]; then wc -l < "$W/started" | tr -d ' '; else echo 0; fi; }
 
 # 1. nothing old runs
 reset
