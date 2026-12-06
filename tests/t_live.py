@@ -1778,8 +1778,10 @@ check('typing in it reads the paragraph of the first match', said_x(m, 'Zebra qu
 check('... once, not after every letter', 'echo N=$(' + said_since(m) + ' | grep -c "quokka")', 'N=1')
 key_says('ret', 'Enter (find next): the next match\'s paragraph', 'Second quokka here')
 # (Escape closes the bar; Chromium gives the page the focus, browse mode,
-# and the reader keeps the reading line at the match read last)
+# and the reader keeps the reading line at the match read last; focus mode
+# was chosen with the key above and stays so: the key again, browse mode)
 vm.keys('esc'); time.sleep(5)
+nav('ctrl-shift-spc', 'after Escape the key: "Browse mode"', 'Browse mode')
 m = mark(); vm.keys('ctrl-shift-end'); time.sleep(5)
 check('the reading line is at the match: Ctrl+Shift+End reads its paragraph',
       said_x(m, 'Second quokka here'), 'N=1')
@@ -1845,8 +1847,10 @@ def keys_start(seconds):
     vm.run('rm -f /tmp/keys.log', 30)
     vm.run(as_user('(python3 /tmp/keys.py %d >/tmp/keys.log 2>&1 &)' % seconds), 30)
     time.sleep(3)
+# (each Shift held 500 ms: QEMU's 100 ms can fall between two polls of the
+# key map when the VM is busy)
 keys_start(8)
-vm.keys('shift'); time.sleep(1); vm.keys('shift'); time.sleep(7)
+vm.keys('shift 500'); time.sleep(1); vm.keys('shift 500'); time.sleep(6)
 check('in the session a program on :0 sees the keys (raw events, the key map, RECORD)', 'cat /tmp/keys.log', 'SEES=yes')
 ask_start()
 vm.shot(SHOTS + '/12d-password-screen.png')
