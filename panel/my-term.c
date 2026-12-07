@@ -51,7 +51,29 @@
  *     the command. Without markers (another shell, a PS1 of the user's own)
  *     the cursor once quiet after Enter or Ctrl+C is taken as before. The
  *     sequences aren't said and aren't on the screen copy; xterm ignores
- *     them, so they pass on unchanged.
+ *     them, so they pass on unchanged. (1.15.0) Also with a prompt of the
+ *     user's own: bash, zsh and BusyBox ash put them back around it
+ *     (/usr/lib/my-distro/prompt-marks.bash, prompt-marks.sh, /etc/zshrc).
+ *   - (1.15.0) a click in the terminal (the left button): the line clicked;
+ *     a drag, a double click (a word) or a triple click (lines) what it
+ *     selected, as "WINDOWID:s<tab>TEXT" (my-reader says "TEXT selected";
+ *     "space": only blanks). Only reading: the shell's cursor doesn't move.
+ *     my-term has no X connection; my-reader, which sees every button
+ *     (XInput 2 raw events), writes where the pointer is to the fifo
+ *     $XDG_RUNTIME_DIR/my-term.WINDOWID that my-term makes:
+ *        "P|R X Y W H TIME STATE"  pressed / released at X, Y in the window
+ *                                  under the pointer (W x H), at the X
+ *                                  server's TIME (ms), with the modifiers
+ *                                  STATE
+ *     and my-term finds the cell from xterm's cell size (the window size in
+ *     pixels xterm gives with the rows and columns, else W, H) and its
+ *     border (internalBorder, 2). Like xterm: presses up to 250 ms
+ *     (multiClickTime) after the last release count as a double or triple
+ *     click, words are letters, digits and "_" (charClass). A single or
+ *     double click is read after that time (another click may follow); the
+ *     review line goes to the line clicked. Not while the program takes the mouse
+ *     itself (mouse tracking: mc, htop; it gets the clicks as keys) unless
+ *     Shift is held (then xterm selects).
  *   - review keys, kept from the program (my-term keeps a copy of the
  *     screen for them):
  *        Ctrl+Shift+Up / Down    the line above / below (the review line)
@@ -69,6 +91,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -105,6 +128,8 @@ static int prompt_pending = 1;            /* the command line starts at the next
 static char osc[16];                      /* (1.14.0) the start of an OSC string */
 static size_t osc_len;
 static int osc_is;                        /* ... of an OSC ("ESC ]"; not DCS and the like) */
+static int mouse_mode;                    /* (1.15.0) the program takes the clicks (mouse tracking) */
+static int px_w, px_h;                    /* (1.15.0) the text's size in pixels (xterm's winsize) */
 
 /* the output's text is said: not of full-screen programs, nor a caret key's echo */
 static int speaking(void)
@@ -271,9 +296,15 @@ static void do_csi(char final)
 
 	if (csi[0] == '?') {
 		if (final == 'h' || final == 'l')
-			for (int i = 0; i < n; i++)
+			for (int i = 0; i < n; i++) {
 				if (p[i] == 1049 || p[i] == 1047 || p[i] == 47)
 					alt_screen(final == 'h', p[i] == 1049);
+				else if (p[i] == 9 || (p[i] >= 1000 && p[i] <= 1003)) {
+					int bit = 1 << (p[i] == 9 ? 4 : p[i] - 1000);
+
+					mouse_mode = final == 'h' ? mouse_mode | bit : mouse_mode & ~bit;
+				}
+			}
 		return;
 	}
 	if (csi[0] == '>' || csi[0] == '=')
@@ -444,6 +475,7 @@ static void collect(const char *buf, ssize_t n)
 				top = 0;
 				bot = rows - 1;
 				reverse = bg = 0;
+				mouse_mode = 0;
 			}
 			break;
 		case ESC_SKIP:
@@ -889,6 +921,203 @@ static void on_winch(int s)
 	winch = 1;
 }
 
+static volatile sig_atomic_t quit;
+
+static void on_quit(int s)
+{
+	(void)s;
+	quit = 1;
+}
+
+/* --- (1.15.0) Clicks: the line clicked, what a drag selected ------------------------------- */
+
+#define BORDER 2                          /* xterm's internalBorder */
+#define MULTI_CLICK_MS 250                /* xterm's multiClickTime */
+
+static char click_path[300];              /* the fifo my-reader writes the clicks to */
+static int click_fd = -1;
+static char click_buf[256];
+static size_t click_len;
+static int press_pos = -1, clicks;        /* where the button went down (row * cols + column), */
+static unsigned long press_time, release_time;   /* how often in a row; when (X's ms) */
+static long long click_due;               /* a single click is read then (no double click) */
+static int click_row;
+
+/* the cell at X, Y of a window W x H (xterm's text window); 0: not in it */
+static int cell_at(int x, int y, int w, int h, int *pos)
+{
+	int fw = px_w > 0 ? px_w / cols : (w - 2 * BORDER) / cols;
+	int fh = px_h > 0 ? px_h / rows : (h - 2 * BORDER) / rows;
+	int r, c;
+
+	if (fw <= 0 || fh <= 0 || w < cols * fw || h < rows * fh)
+		return 0;                        /* (another window: a scroll bar, a menu) */
+	c = (x - BORDER) / fw;
+	r = (y - BORDER) / fh;
+	c = c < 0 ? 0 : c >= cols ? cols - 1 : c;
+	r = r < 0 ? 0 : r >= rows ? rows - 1 : r;
+	*pos = r * cols + c;
+	return 1;
+}
+
+/* the word class of a cell, as xterm's charClass has them by default:
+ * letters, digits and "_" (and characters past ASCII) are a word, blanks
+ * are one, any other character is a class of its own */
+static uint32_t cell_class(uint32_t ch)
+{
+	ch &= ~HL;
+	if (ch <= ' ')
+		return ' ';
+	if (ch >= 0x80 || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
+	    (ch >= 'A' && ch <= 'Z') || ch == '_')
+		return 'w';
+	return ch;
+}
+
+/* the cells from position A to B (both in) as text: the rows' parts
+ * without trailing blanks, joined by a space (none after a full row: a
+ * line that wraps); without the blanks around it */
+static size_t range_text(int a, int b, char *out, size_t size)
+{
+	size_t n = 0, s;
+
+	for (int r = a / cols; r <= b / cols && r < rows; r++) {
+		int c0 = r == a / cols ? a % cols : 0, c1 = r == b / cols ? b % cols + 1 : cols;
+		char t[MAXC * 4 + 1];
+		size_t k = row_text(r, c0, c1, t, sizeof t);
+
+		if (r > a / cols && is_blank(scr[r - 1][cols - 1]) && n + 1 < size)
+			out[n++] = ' ';
+		if (n + k >= size)
+			k = size - n - 1;
+		memcpy(out + n, t, k);
+		n += k;
+	}
+	while (n > 0 && out[n - 1] == ' ')
+		n--;
+	out[n] = '\0';
+	s = strspn(out, " ");
+	memmove(out, out + s, n - s + 1);
+	return n - s;
+}
+
+/* the button was let go at POS after a drag, a double or a triple click:
+ * what is selected now */
+static void say_selection(int pos)
+{
+	char t[MAXC * 4 * 8 + 1];
+	int a = press_pos < pos ? press_pos : pos, b = press_pos < pos ? pos : press_pos;
+	size_t n;
+
+	if (clicks >= 3) {                   /* lines */
+		a = a / cols * cols;
+		b = b / cols * cols + cols - 1;
+	} else if (clicks == 2) {            /* words: to where the class changes */
+		uint32_t ca = cell_class(scr[a / cols][a % cols]), cb = cell_class(scr[b / cols][b % cols]);
+
+		while (a % cols > 0 && cell_class(scr[a / cols][a % cols - 1]) == ca)
+			a--;
+		while (b % cols < cols - 1 && cell_class(scr[b / cols][b % cols + 1]) == cb)
+			b++;
+	}
+	n = range_text(a, b, t, sizeof t);
+	if (n)
+		send_line(":s", t, n);
+	else                                 /* (only blanks) */
+		send_line(":s", clicks >= 3 ? "" : "space", clicks >= 3 ? 0 : 5);
+	review = b / cols;
+}
+
+/* a line from my-reader: "P|R X Y W H TIME STATE" */
+static void click_line(const char *l)
+{
+	char what;
+	int x, y, w, h, pos;
+	unsigned long t;
+	unsigned int state;
+
+	if (sscanf(l, "%c %d %d %d %d %lu %u", &what, &x, &y, &w, &h, &t, &state) != 7)
+		return;
+	if (mouse_mode && !(state & 1))      /* (ShiftMask: xterm selects all the same) */
+		return;                          /* the program gets the click (as keys) */
+	if (!cell_at(x, y, w, h, &pos)) {
+		press_pos = -1;
+		return;
+	}
+	if (what == 'P') {
+		clicks = press_pos >= 0 && t - release_time <= MULTI_CLICK_MS ? clicks + 1 : 1;
+		press_pos = pos;
+		press_time = t;
+		click_due = 0;
+	} else if (what == 'R' && press_pos >= 0) {
+		release_time = t;
+		if (pos == press_pos) {          /* a click (or a double one): read once */
+			click_row = pos / cols;      /* no more clicks can come */
+			click_due = now_ms() + MULTI_CLICK_MS + 50;
+		} else {
+			say_selection(pos);          /* a drag */
+		}
+	}
+}
+
+static void click_read(void)
+{
+	ssize_t n = read(click_fd, click_buf + click_len, sizeof click_buf - 1 - click_len);
+	char *nl;
+
+	if (n <= 0)
+		return;
+	click_len += n;
+	click_buf[click_len] = '\0';
+	while ((nl = strchr(click_buf, '\n'))) {
+		*nl = '\0';
+		click_line(click_buf);
+		click_len -= nl + 1 - click_buf;
+		memmove(click_buf, nl + 1, click_len + 1);
+	}
+	if (click_len == sizeof click_buf - 1)
+		click_len = 0;                   /* (no line end: away with it) */
+}
+
+static void click_say_due(void)
+{
+	click_due = 0;
+	if (clicks > 1 && press_pos >= 0 && press_pos < rows * cols)
+		say_selection(press_pos);        /* the word, the line */
+	else if (click_row < rows) {
+		review = click_row;
+		say_row(click_row);
+	}
+}
+
+/* the fifo $XDG_RUNTIME_DIR/my-term.WINDOWID (only for a window id of digits) */
+static void click_open(const char *rt, const char *wid)
+{
+	if (!rt || !*rt || !wid || !*wid || strspn(wid, "0123456789") != strlen(wid) || !strcmp(wid, "0"))
+		return;
+	snprintf(click_path, sizeof click_path, "%s/my-term.%s", rt, wid);
+	unlink(click_path);                  /* (one left by a my-term that was killed) */
+	if (mkfifo(click_path, 0600) != 0 ||
+	    (click_fd = open(click_path, O_RDWR | O_NONBLOCK | O_CLOEXEC)) < 0) {
+		click_path[0] = '\0';            /* (O_RDWR: never an end of file) */
+		click_fd = -1;
+	}
+}
+
+/* away with the fifo, if it is still this one (not one a my-term in this
+ * my-term made for the same window) */
+static void click_close(void)
+{
+	struct stat a, b;
+
+	if (click_fd < 0)
+		return;
+	if (fstat(click_fd, &a) == 0 && stat(click_path, &b) == 0 && a.st_ino == b.st_ino && a.st_dev == b.st_dev)
+		unlink(click_path);
+	close(click_fd);
+	click_fd = -1;
+}
+
 int main(int argc, char **argv)
 {
 	struct termios saved, raw;
@@ -905,6 +1134,8 @@ int main(int argc, char **argv)
 		memset(&ws, 0, sizeof ws);
 	screen_clear();
 	resize(ws.ws_row, ws.ws_col);
+	px_w = ws.ws_xpixel;
+	px_h = ws.ws_ypixel;
 	child = forkpty(&master, NULL, have_tty ? &saved : NULL, ws.ws_row ? &ws : NULL);
 	if (child < 0) {
 		perror("my-term: forkpty");
@@ -932,13 +1163,16 @@ int main(int argc, char **argv)
 	}
 	signal(SIGWINCH, on_winch);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, on_quit);             /* (1.15.0: the click fifo goes away) */
+	signal(SIGTERM, on_quit);
+	click_open(rt, wid);
 	if (have_tty) {
 		raw = saved;
 		cfmakeraw(&raw);
 		tcsetattr(0, TCSANOW, &raw);
 	}
-	for (;;) {
-		struct pollfd p[2] = { { 0, POLLIN, 0 }, { master, POLLIN, 0 } };
+	while (!quit) {
+		struct pollfd p[3] = { { 0, POLLIN, 0 }, { master, POLLIN, 0 }, { click_fd, POLLIN, 0 } };
 		char buf[4096];
 		ssize_t n;
 		int timeout = (say_len || key_at || (prompt_pending && !alt)) ? 150 : -1;
@@ -948,14 +1182,27 @@ int main(int argc, char **argv)
 			if (ioctl(0, TIOCGWINSZ, &ws) == 0) {
 				ioctl(master, TIOCSWINSZ, &ws);
 				resize(ws.ws_row, ws.ws_col);
+				px_w = ws.ws_xpixel;
+				px_h = ws.ws_ypixel;
 			}
 		}
-		n = poll(p, 2, timeout);
+		if (click_due) {                 /* (1.15.0) a single click waits to be read */
+			long long wait = click_due - now_ms();
+
+			wait = wait < 0 ? 0 : wait;
+			if (timeout < 0 || wait < timeout)
+				timeout = (int)wait;
+		}
+		n = poll(p, click_fd >= 0 ? 3 : 2, timeout);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
 			break;
 		}
+		if (click_fd >= 0 && (p[2].revents & POLLIN))
+			click_read();
+		if (click_due && now_ms() >= click_due)
+			click_say_due();
 		if (n == 0 || (say_len && now_ms() - first > 1000)) {
 			long long t = now_ms();
 
@@ -1043,9 +1290,14 @@ int main(int argc, char **argv)
 		}
 	}
 	flush_say();
+	click_close();
 	if (have_tty)
 		tcsetattr(0, TCSANOW, &saved);
 	close(master);
+	if (quit) {                          /* (the terminal went: the program goes too) */
+		kill(child, SIGHUP);
+		return waitpid(child, &status, WNOHANG) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 129;
+	}
 	if (waitpid(child, &status, 0) == child)
 		return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 	return 0;

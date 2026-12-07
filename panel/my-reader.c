@@ -17,7 +17,8 @@
  *   - (1.4.0) what programs write in a terminal (xterm), while it is the
  *     active window: the xterm wrapper runs them through my-term. 1.5.0:
  *     review keys there (Ctrl+Shift+Up/Down/End/Home/Page Up), and what a
- *     key changes in full-screen programs (panel/my-term.c)
+ *     key changes in full-screen programs (panel/my-term.c). 1.15.0: the
+ *     line a click hits, what a drag selects (term_click tells my-term)
  *   - (1.6.0) in Chromium, the links and fields Tab goes to. 1.7.0: the
  *     page's text too, with the same keys as in a terminal, while Chromium
  *     is the active window (see "Web pages" below), and the title of a
@@ -2340,7 +2341,8 @@ static void on_changed(AtspiEvent *e, void *d)
  * boxes (their value or entry is said; nor the line a click put the caret
  * on there), and not in terminals: xterm isn't on AT-SPI, my-term says
  * what a key changed and (1.13.0) reads the caret on a command line the
- * same way from its copy of the screen. */
+ * same way from its copy of the screen ((1.15.0) and a click's line or
+ * selection: term_click). */
 #define CARET_QUIET_MS 100            /* caret moves closer together are one burst */
 #define KEY_RECENT_US  (700 * 1000)   /* a move this long after the key is the key's */
 
@@ -3531,6 +3533,8 @@ static void active_window_changed(void)
 	g_free(extra);
 }
 
+static void term_click(int button, int down, Time t);
+
 static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 {
 	(void)ch; (void)c; (void)d;
@@ -3552,10 +3556,16 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 			} else if (e.xcookie.evtype == XI_RawKeyRelease) {
 				key_released(((XIRawEvent *)e.xcookie.data)->detail);
 			} else if (e.xcookie.evtype == XI_RawButtonPress) {
-				button_event(((XIRawEvent *)e.xcookie.data)->detail, 1);   /* (1.12.0) */
+				XIRawEvent *r = e.xcookie.data;
+
+				button_event(r->detail, 1);   /* (1.12.0) */
+				term_click(r->detail, 1, r->time);   /* (1.15.0) */
 			} else if (e.xcookie.evtype == XI_RawButtonRelease) {
-				button_event(((XIRawEvent *)e.xcookie.data)->detail, 0);
+				XIRawEvent *r = e.xcookie.data;
+
+				button_event(r->detail, 0);
 				caret_released();
+				term_click(r->detail, 0, r->time);
 			}
 			XFreeEventData(dpy, &e.xcookie);
 			continue;
@@ -3617,16 +3627,80 @@ static gboolean on_term(GIOChannel *ch, GIOCondition c, gpointer d)
 			/* (1.13.0) "WINDOWID:c": a character alone (the caret in a
 			 * terminal), a space as "space" */
 			kind = strchr(line, ':');
-			if (kind && !strcmp(kind, ":c") && !strcmp(text, "space"))
+			if (kind && (!strcmp(kind, ":c") || !strcmp(kind, ":s")) && !strcmp(text, "space"))
 				text = _("space");
 			/* (1.5.0: an empty line comes from the review keys) */
-			if (in_active((Window)strtoul(line, NULL, 10)) && g_utf8_validate(text, -1, NULL))
-				say(text[strspn(text, " ")] ? text : _("blank"));
+			if (in_active((Window)strtoul(line, NULL, 10)) && g_utf8_validate(text, -1, NULL)) {
+				if (kind && !strcmp(kind, ":s")) {
+					/* (1.15.0) "WINDOWID:s": what a click selected */
+					char *msg = g_strdup_printf(_("%s selected"),
+					                            text[strspn(text, " ")] ? text : _("blank"));
+
+					say(msg);
+					g_free(msg);
+				} else {
+					say(text[strspn(text, " ")] ? text : _("blank"));
+				}
+			}
 		}
 		g_free(line);
 		line = NULL;
 	}
 	return G_SOURCE_CONTINUE;
+}
+
+/* (1.15.0) A click in a terminal: the left button's press and release go
+ * to the my-term of the window under the pointer (or one it is in), which
+ * reads the line clicked or what got selected from its copy of the screen
+ * (panel/my-term.c, "Clicks"). my-term listens on the fifo
+ * $XDG_RUNTIME_DIR/my-term.WINDOWID; it is told
+ *     "P|R X Y W H TIME STATE"
+ * the pointer at X, Y in the deepest window under it (W x H: xterm's text
+ * window), the button event's time and the modifiers held. */
+static void term_click(int button, int down, Time t)
+{
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	Window w = root, r, child, parent, *kids;
+	int rx, ry, x = 0, y = 0, gx, gy;
+	unsigned int mask = 0, ww, wh, bw, depth, n;
+
+	if (button != 1 || !say_fifo[0] || !rt || !*rt || !dpy)
+		return;
+	for (int i = 0; i < 16; i++) {       /* the deepest window under the pointer */
+		if (!XQueryPointer(dpy, w, &r, &child, &rx, &ry, &x, &y, &mask))
+			return;
+		if (child == None)
+			break;
+		w = child;
+	}
+	if (w == root || !XGetGeometry(dpy, w, &r, &gx, &gy, &ww, &wh, &bw, &depth))
+		return;
+	for (Window v = w; v && v != root; v = parent) {   /* it, or a window it is in, has a my-term */
+		char path[300];
+		struct stat st;
+		int fd;
+
+		snprintf(path, sizeof path, "%s/my-term.%lu", rt, (unsigned long)v);
+		fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+		if (fd >= 0) {
+			if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
+				char line[128];
+				int len = snprintf(line, sizeof line, "%c %d %d %u %u %lu %u\n", down ? 'P' : 'R',
+				                   x, y, ww, wh, (unsigned long)t, mask);
+
+				if (write(fd, line, len) < 0) {
+					/* my-term is busy or gone: never mind */
+				}
+			}
+			close(fd);
+			return;
+		}
+		kids = NULL;
+		if (!XQueryTree(dpy, v, &r, &parent, &kids, &n))
+			return;
+		if (kids)
+			XFree(kids);
+	}
 }
 
 static void listen_terminals(void)
