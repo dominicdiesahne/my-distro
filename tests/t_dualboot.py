@@ -423,13 +423,15 @@ elif FOUR:
     # (1.14.0) and its resume settings, the note about its initramfs in the log
     check('... its initramfs-tools resume and systemd-boot entry use it, the old ones are kept',
           'mount -o ro /dev/vda5 /mnt/w; cat /mnt/w/etc/initramfs-tools/conf.d/resume /mnt/w/boot/loader/entries/x.conf; '
-          'grep -c /dev/sda4 /mnt/w/etc/initramfs-tools/conf.d/resume.before-my-install; '
+          'echo; echo OLDKEPT=$(grep -c /dev/sda4 /mnt/w/etc/initramfs-tools/conf.d/resume.before-my-install); '
           'grep -q /dev/sda4 /mnt/w/etc/initramfs-tools/conf.d/resume /mnt/w/boot/loader/entries/x.conf || echo NO-OLD""-NAMES; umount /mnt/w',
           lambda b: 'RESUME=/dev/sda5' in b and 'options root=UUID=abc resume=/dev/sda5 rw' in b
-          and 'NO-OLD-NAMES' in b and 'resume.before-my-install:1' in b)
+          and 'NO-OLD-NAMES' in b and 'OLDKEPT=1' in b)
+    # (grep -c of one file prints the bare count: labelled, as the prompt
+    # can stand before the first line)
     check('... the log says its start-up image still names the old partition (update-initramfs -u)',
-          'grep -c -e "start-up image" -e "update-initramfs -u" -e "/dev/vda5: /etc/initramfs-tools/conf.d/resume" /tmp/my-install.log',
-          lambda b: any(l.strip().isdigit() and int(l) >= 3 for l in b.splitlines()))
+          'echo LOGN=$(grep -c -e "start-up image" -e "update-initramfs -u" -e "/dev/vda5: /etc/initramfs-tools/conf.d/resume" /tmp/my-install.log)',
+          lambda b: any(int(n) >= 3 for n in re.findall(r'LOGN=(\d+)', b)))
     check('the Windows partitions are still primary, vda1 still active',
           'sfdisk -d /dev/vda | grep "^/dev/vda[123] "', lambda b: b.count('type=7') == 3 and 'bootable' in b)
     if CRYPT:
