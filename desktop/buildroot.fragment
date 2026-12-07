@@ -413,6 +413,14 @@ BR2_PACKAGE_MY_LOCALE=y
 BR2_PACKAGE_PIPEWIRE=y
 BR2_PACKAGE_MY_WIREPLUMBER=y
 
+# Sound of newer Intel laptops (1.15.0, kernel part in linux-gui.fragment):
+# the audio DSP's firmware and topologies (Sound Open Firmware, ~16 MB) and
+# ALSA's UCM profiles (~4 MB), which PipeWire reads (alsa-lib's UCM is on,
+# PipeWire selects it) to name the microphone, speakers and headset of
+# such a card. Not tested on a real SOF laptop (QEMU has none).
+BR2_PACKAGE_MY_SOF_FIRMWARE=y
+BR2_PACKAGE_MY_ALSA_UCM_CONF=y
+
 # 3D on Intel graphics: Mesa's iris (Intel since 2015, Broadwell), crocus
 # (2006-2014) and i915 (older still), and the Vulkan driver anv. Mesa
 # compiles some of their shaders while it is built, with its OpenCL

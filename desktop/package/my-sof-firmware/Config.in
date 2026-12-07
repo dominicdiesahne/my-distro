@@ -1,0 +1,5 @@
+config BR2_PACKAGE_MY_SOF_FIRMWARE
+	bool "my-sof-firmware"
+	help
+	  Sound Open Firmware (SOF) for the audio DSP of Intel laptops,
+	  with its topology files (thesofproject/sof-bin).

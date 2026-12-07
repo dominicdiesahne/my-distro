@@ -242,6 +242,47 @@ CONFIG_SND_HDA_CODEC_VIA=y
 CONFIG_SND_HDA_CODEC_ANALOG=y
 CONFIG_SND_USB_AUDIO=m
 
+# Sound on newer Intel laptops (1.15.0): from Tiger Lake on (and some
+# older), the laptop's digital microphones (DMIC) and often the speakers
+# and headset sit on the chipset's audio DSP, not on plain HD Audio. That
+# DSP runs Sound Open Firmware (SOF; files in buildroot.fragment:
+# my-sof-firmware), and the kernel's SOF driver takes over from snd_hda_intel
+# by itself (snd_intel_dspcfg: DMIC found in the ACPI NHLT table or a
+# SoundWire codec). All other PCs keep the legacy HD Audio driver above.
+# Modules: they need the firmware, which is on the root filesystem.
+# SoundWire: the bus of newer laptops' codecs (Realtek RT711/RT712/RT722,
+# Cirrus CS42L43 ...); the machine drivers pull in the codec drivers.
+# SND_SOC_INTEL_USER_FRIENDLY_LONG_NAMES: the SoundWire machine driver needs
+# it, and ALSA's UCM profiles look cards up by these names.
+CONFIG_SPI=y
+CONFIG_SOUNDWIRE=m
+CONFIG_SND_SOC=m
+CONFIG_SND_SOC_INTEL_USER_FRIENDLY_LONG_NAMES=y
+CONFIG_SND_SOC_SOF_TOPLEVEL=y
+CONFIG_SND_SOC_SOF_PCI=m
+CONFIG_SND_SOC_SOF_INTEL_TOPLEVEL=y
+CONFIG_SND_SOC_SOF_HDA_LINK=y
+CONFIG_SND_SOC_SOF_HDA_AUDIO_CODEC=y
+CONFIG_SND_SOC_SOF_INTEL_SOUNDWIRE=m
+# (Skylake and Kaby Lake: SOF is only for developers there.)
+CONFIG_SND_SOC_SOF_SKYLAKE=n
+CONFIG_SND_SOC_SOF_KABYLAKE=n
+CONFIG_SND_SOC_SOF_ICELAKE=m
+CONFIG_SND_SOC_SOF_JASPERLAKE=m
+CONFIG_SND_SOC_SOF_COMETLAKE=m
+CONFIG_SND_SOC_SOF_TIGERLAKE=m
+CONFIG_SND_SOC_SOF_ELKHARTLAKE=m
+CONFIG_SND_SOC_SOF_ALDERLAKE=m
+CONFIG_SND_SOC_SOF_METEORLAKE=m
+CONFIG_SND_SOC_SOF_LUNARLAKE=m
+CONFIG_SND_SOC_SOF_PANTHERLAKE=m
+CONFIG_SND_SOC_INTEL_SKL_HDA_DSP_GENERIC_MACH=m
+CONFIG_SND_SOC_INTEL_SOUNDWIRE_SOF_MACH=m
+CONFIG_SND_SOC_INTEL_SOF_RT5682_MACH=m
+CONFIG_SND_SOC_INTEL_SOF_CS42L42_MACH=m
+CONFIG_SND_SOC_INTEL_SOF_ES8336_MACH=m
+CONFIG_SND_SOC_INTEL_SOF_NAU8825_MACH=m
+CONFIG_SND_SOC_INTEL_SOF_SSP_AMP_MACH=m
 # The hardware clock: S48time writes the time from the internet into it, so
 # it is right at the next start even without a network.
 CONFIG_RTC_CLASS=y

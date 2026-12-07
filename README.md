@@ -456,8 +456,9 @@ What works: Intel and AMD graphics (the screen's resolution, several
 monitors, 3D with the graphics chip), wired
 network with Intel or Realtek cards,
 Wi-Fi (below), Bluetooth, laptop touchpads (I2C) and USB keyboards and
-mice, NVMe, SATA and USB disks, Intel HD Audio, printers (network and
-USB). NVIDIA graphics only get the basic firmware screen.
+mice, NVMe, SATA and USB disks, Intel HD Audio, (1.15.0) the audio DSP of
+newer Intel laptops (Sound Open Firmware, see [Sound](#sound)), printers
+(network and USB). NVIDIA graphics only get the basic firmware screen.
 
 **Wi-Fi:** click the Wi-Fi bars in the taskbar (or Start menu, *Wi-Fi*),
 pick a network, type its password. my-distro remembers it
@@ -749,6 +750,46 @@ links a target given by serial without looking at `stream.capture.sink`, so
 the two streams in one process get different sources; `amix` mixes them.
 Without a running PipeWire the video is recorded without sound, and without
 a microphone `both` records only the PC sound.
+
+**Intel laptops with a sound DSP (SOF, 1.15.0).** In most laptops from
+about 2020 (Tiger Lake, Alder Lake, Meteor Lake, Lunar Lake, Panther Lake
+and some older Ice Lake, Jasper Lake and Comet Lake) the digital
+microphones, often the speakers and the headset too, are not on plain HD
+Audio but behind the chipset's audio DSP, which needs firmware: Sound Open
+Firmware (SOF). The image has what it takes (the drivers are modules, so a
+PC without such a DSP loads none of them):
+
+- Kernel (`desktop/linux-gui.fragment`): SOF for PCI (`snd-sof-pci`, one
+  `snd-sof-pci-intel-*` per chipset generation, with SoundWire and HD Audio
+  codec support), the SoundWire bus (`soundwire-intel`, the Realtek RT711,
+  RT712, RT722 ... and Cirrus CS42L43 codec drivers) and the machine
+  drivers that tie the DSP, the microphone (`snd-soc-dmic`) and the codec
+  together: `snd-soc-skl_hda_dsp` (HD Audio codec and DMIC, the most
+  common), `snd-soc-sof-sdw` (SoundWire), and the I2S ones for RT5682,
+  CS42L42, ES8336, NAU8825 and RT1308/CS35L41 amplifiers. SOF for Skylake
+  and Kaby Lake is off (the kernel marks it developers-only).
+- Firmware (`desktop/package/my-sof-firmware`): release v2026.09.2 of
+  thesofproject/sof-bin: `/lib/firmware/intel/sof`, `sof-ipc4`,
+  `sof-ipc4-lib`, `sof-tplg`, `sof-ipc4-tplg` (xz-compressed like all
+  firmware, without the debug-log dictionaries, `.ldc`). Buildroot's
+  linux-firmware has no Intel SOF.
+- ALSA's UCM profiles (`desktop/package/my-alsa-ucm-conf`, alsa-ucm-conf
+  1.2.16.1, `/usr/share/alsa/ucm2`). alsa-lib's UCM support was already on
+  (PipeWire selects it); PipeWire's ALSA monitor, and so WirePlumber, reads
+  the profiles to name the microphone, speaker and headset of a card and to
+  switch between them. Without them a SOF card has no usable microphone.
+
+Together they add about 20 MB to the image (firmware ~16 MB, UCM ~4 MB,
+the modules a few MB more; the ISO's compression makes it less).
+
+The kernel's `snd_intel_dspcfg` decides which driver takes a laptop: the
+DSP driver (SOF) when the ACPI tables list digital microphones (DMIC) or
+SoundWire codecs, otherwise `snd_hda_intel` as before, so PCs without those
+(and QEMU's sound card) stay as they were. You can force one with
+`snd_intel_dspcfg.dsp_driver=1` (HD Audio) or `=3` (SOF) on the kernel
+command line. If a laptop shows no sound card or only "Dummy Output",
+`dmesg | grep -i sof` tells which firmware or topology file it could not
+find (a very new laptop may need a newer sof-bin than this image has).
 
 ### Printing
 
@@ -1805,6 +1846,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
 | `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2) |
 | `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter, `chromium-launcher` (image or update, 1.7.0), `install-tree` |
+| `desktop/package/my-sof-firmware/`, `my-alsa-ucm-conf/` | Intel SOF audio firmware and topologies (sof-bin), ALSA's UCM profiles (1.15.0) |
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
 | `login/my-guard-exe.c` | `libmy-guard-exe.so` (1.8.0): a program my-guard closed (`chromium.bin`) finds its files next to its old place and starts itself again |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
@@ -1972,7 +2014,14 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
 - OpenVPN: scripts and plugins are not supported, on purpose (they would
   run as root).
-- The digital microphones of some new laptops (Intel SOF) don't work yet.
+- (1.15.0) The digital microphones, and often the speakers, of newer Intel
+  laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
+  SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM
+  profiles. Added but untested on a real SOF laptop: QEMU has no such DSP,
+  and the tests only check that the files are in the image. A laptop whose
+  codec or microphone setup the kernel (6.18) or the firmware release doesn't
+  know still has no microphone. AMD laptops (their ACP audio) are not
+  covered.
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
 - The screen reader is small (see [Screen reader](#screen-reader)): in
