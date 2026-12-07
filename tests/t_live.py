@@ -343,6 +343,38 @@ check('wpctl status', as_user('wpctl status 2>&1 | head -30'), 'Audio')
 check('sound helper lists outputs', as_user('/usr/lib/my-distro/sound list'), 'out\t')
 check('my-volume through PipeWire', as_user('my-volume up; my-volume get'), '%')
 check('ALSA default is PipeWire', as_user('aplay -L 2>/dev/null | head -5'), 'pipewire')
+# 1.15.0: Intel SOF laptops (digital microphones). QEMU has no SOF DSP, so
+# only what such a laptop needs is checked to be in the image: the modules
+# (SOF, SoundWire, DMIC, machine drivers), the firmware and topology files
+# and ALSA's UCM profiles. Real SOF hardware: not tested.
+def mods(names):
+    return ('for m in %s; do echo "$m=$(find /lib/modules -name "$m.ko*" | wc -l)"; done' % names)
+check('SOF modules (PCI, Tiger Lake, Meteor Lake, Lunar Lake, HDA)',
+      mods('snd-sof snd-sof-pci snd-sof-pci-intel-tgl snd-sof-pci-intel-mtl snd-sof-pci-intel-lnl '
+           'snd-sof-intel-hda-generic'),
+      'snd-sof=1\nsnd-sof-pci=1\nsnd-sof-pci-intel-tgl=1\nsnd-sof-pci-intel-mtl=1\nsnd-sof-pci-intel-lnl=1\n'
+      'snd-sof-intel-hda-generic=1')
+check('SoundWire, DMIC and the SOF machine drivers',
+      mods('soundwire-bus soundwire-intel snd-soc-dmic snd-soc-skl_hda_dsp snd-soc-sof-sdw'),
+      'soundwire-bus=1\nsoundwire-intel=1\nsnd-soc-dmic=1\nsnd-soc-skl_hda_dsp=1\nsnd-soc-sof-sdw=1')
+check('SOF firmware and topology files (xz-compressed like all firmware)',
+      'cd /lib/firmware/intel; for f in sof/sof-tgl.ri sof/sof-adl.ri sof-ipc4/mtl/sof-mtl.ri '
+      'sof-ipc4/lnl/sof-lnl.ri sof-tplg/sof-hda-generic-2ch.tplg sof-ipc4-tplg/sof-hda-generic-2ch.tplg; do '
+      '[ -s $f.xz ] && echo "ok $f"; done; ls -d sof-ace-tplg',
+      'ok sof/sof-tgl.ri\nok sof/sof-adl.ri\nok sof-ipc4/mtl/sof-mtl.ri\nok sof-ipc4/lnl/sof-lnl.ri\n'
+      'ok sof-tplg/sof-hda-generic-2ch.tplg\nok sof-ipc4-tplg/sof-hda-generic-2ch.tplg\nsof-ace-tplg')
+check('SOF firmware: the xz data is intact, no .ldc debug files',
+      'python3 -c "import lzma; d=lzma.open(\'/lib/firmware/intel/sof/sof-tgl.ri.xz\').read(); print(\'ri bytes\', len(d) > 100000)"; '
+      'echo "ldc=$(find /lib/firmware/intel -name \'*.ldc*\' | wc -l)"', 'ri bytes True\nldc=0')
+check('ALSA UCM profiles (alsa-ucm-conf) for HDA and SOF cards',
+      'for f in ucm.conf HDA/HDA.conf sof-soundwire/sof-soundwire.conf Intel/sof-hda-dsp/sof-hda-dsp.conf; do '
+      '[ -e /usr/share/alsa/ucm2/$f ] && echo "ok $f"; done',
+      'ok ucm.conf\nok HDA/HDA.conf\nok sof-soundwire/sof-soundwire.conf\nok Intel/sof-hda-dsp/sof-hda-dsp.conf')
+check('alsa-lib has UCM and PipeWire\'s ALSA plugin uses it',
+      'echo "alsa=$(grep -c snd_use_case_mgr_open /usr/lib/libasound.so.2) '
+      'spa=$(grep -c snd_use_case_mgr_open /usr/lib/spa-0.2/alsa/libspa-alsa.so)"', 'alsa=1 spa=1')
+check('legacy HD Audio stays the driver of QEMU\'s sound card (snd_intel_dspcfg)',
+      'basename $(readlink /sys/class/sound/card0/device/driver)', 'snd_hda_intel')
 vm.run(as_user('(speaker-test -t sine >/dev/null 2>&1 &) ; sleep 3; my-sound >/dev/null 2>&1 &'), 60)
 time.sleep(30)
 vm.shot(SHOTS + '/04-sound-window.png')
