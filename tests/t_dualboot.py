@@ -31,7 +31,11 @@ SCENARIO (default uefi-free):
              (after a 1 MiB gap) another Linux's ext4 over the rest, whose
              grub.cfg names it by PARTUUID (DISKID-04) and (1.9.0) whose
              fstab and grub.cfg name it /dev/sda4 and (hd0,msdos4); (1.14.0)
-             so do its initramfs-tools resume file and a systemd-boot entry.
+             so do its initramfs-tools resume file and a systemd-boot entry;
+             (1.15.0) it can run programs here (the live system's BusyBox)
+             and has a fake update-initramfs, which my-install runs in a
+             chroot of it at the end: its initramfs is made new, the old one
+             kept as .my-distro-bak, its update-grub is not run.
              my-install makes the ext4 one smaller; it becomes logical
              partition 5 (same start, its data where it was) in a new
              extended partition 4 that starts in the gap, my-distro gets
@@ -39,7 +43,9 @@ SCENARIO (default uefi-free):
              DISKID-05, the device names /dev/sda5 and (hd0,msdos5).
              Its menu starts Windows and the other Linux.
   bios-four-primary-crypt  (1.8.0) the same, encrypted: logical 6 (boot)
-             and 7 (LUKS).
+             and 7 (LUKS); (1.15.0) the other Linux's fake update-initramfs
+             fails (exit 3): its old initramfs is put back, the end says why
+             and to run update-initramfs there.
   bios-four-primary-refuse  (1.8.0) four primary partitions without a gap
              before the last one (12 GB free after it): my-install says it
              can't (no room for the extended partition's boot record), the
@@ -202,6 +208,25 @@ elif FOUR:
            'printf "title X\\noptions root=UUID=abc resume=/dev/sda4 rw\\n" > /mnt/w/boot/loader/entries/x.conf; '
            'echo PRETTY_NAME=\\"Other Linux 12\\" > /mnt/w/etc/os-release; '
            'head -c 5000000 /dev/urandom > /mnt/w/home/anna/photo.jpg; sync; umount /mnt/w' % DISKID, 300)
+    # (1.15.0) its programs run here: the live system's BusyBox as its /bin/sh
+    # (with the libraries ld.so lists), an initramfs in /boot, a fake
+    # update-initramfs that writes it new from its resume setting and calls
+    # update-grub (which must not run: it would leave a mark), and ends with
+    # 0, or (-crypt) with 3 after writing it: the old one has to come back
+    fake = ('#!/bin/sh\\necho "args: $*" >/var/log/fake-update-initramfs\\n'
+            'read -r r </etc/initramfs-tools/conf.d/resume\\n'
+            'for f in /boot/initrd.img-*; do case $f in *.my-distro-bak) continue ;; esac; echo "rebuilt $r" >"$f"; done\\n'
+            '/usr/sbin/update-grub\\nexit %d\\n' % (3 if CRYPT else 0))
+    vm.run("mount /dev/vda4 /mnt/w; mkdir -p /mnt/w/usr/bin /mnt/w/usr/sbin /mnt/w/proc /mnt/w/sys /mnt/w/dev /mnt/w/run "
+           "/mnt/w/tmp /mnt/w/var/log; ln -s usr/bin /mnt/w/bin; ln -s usr/sbin /mnt/w/sbin; "
+           "cp /bin/busybox /mnt/w/usr/bin/; ln -s busybox /mnt/w/usr/bin/sh; "
+           "for l in $(LD_TRACE_LOADED_OBJECTS=1 /bin/busybox | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\\//) print $i }'); do "
+           "mkdir -p /mnt/w$(dirname $l); cp -L $l /mnt/w$l; done; "
+           "printf '%s' > /mnt/w/usr/sbin/update-initramfs; "
+           "printf '#!/bin/sh\\necho ran >/UPDATE-GRUB-RAN\\n' > /mnt/w/usr/sbin/update-grub; "
+           "chmod 755 /mnt/w/usr/sbin/update-initramfs /mnt/w/usr/sbin/update-grub; "
+           "echo 'old RESUME=/dev/sda4' > /mnt/w/boot/initrd.img-6.1.0-pretend; "
+           "ls -l /mnt/w/usr/bin /mnt/w/lib* /mnt/w/usr/sbin; sync; umount /mnt/w" % fake, 300)
     if SCEN.endswith('-refuse'):
         FILES = 'home/anna/photo.jpg'
     else:
@@ -330,6 +355,18 @@ if FOUR:
                     '/dev/vda5: /etc/initramfs-tools/conf.d/resume (/dev/sda4 -> /dev/sda5)' in out
                     and '/dev/vda5: /boot/loader/entries/x.conf (/dev/sda4 -> /dev/sda5)' in out
                     and "update-initramfs -u" in out and "start-up image" in out))
+    # (1.15.0) its initramfs made again in a chroot of it, or (-crypt: its tool
+    # fails) the note why and what to run there
+    if CRYPT:
+        results.append(('... (1.15.0) its tool failed: the end says why, and to run update-initramfs there',
+                        'could not be made again here' in out and 'did not work (exit code 3)' in out
+                        and "'update-initramfs -u'" in out and '  /dev/vda5: /etc/initramfs-tools/conf.d/resume' in out))
+    else:
+        results.append(('... (1.15.0) the end says its initramfs was made again in it (update-initramfs -u -k all)',
+                        'start-up image (initramfs) of the other system on /dev/vda5 was made again' in out
+                        and '(update-initramfs -u -k all)' in out
+                        and 'FILE.my-distro-bak: /boot/initrd.img-6.1.0-pretend' in out
+                        and 'could not be made again' not in out))
 vm.send('\n'); time.sleep(3)
 print(vm.run('tail -30 /tmp/my-install.log', 60), flush=True)
 if 'Done. my-distro is installed' not in out:
@@ -428,10 +465,25 @@ elif FOUR:
           lambda b: 'RESUME=/dev/sda5' in b and 'options root=UUID=abc resume=/dev/sda5 rw' in b
           and 'NO-OLD-NAMES' in b and 'OLDKEPT=1' in b)
     # (grep -c of one file prints the bare count: labelled, as the prompt
-    # can stand before the first line)
-    check('... the log says its start-up image still names the old partition (update-initramfs -u)',
-          'echo LOGN=$(grep -c -e "start-up image" -e "update-initramfs -u" -e "/dev/vda5: /etc/initramfs-tools/conf.d/resume" /tmp/my-install.log)',
+    # can stand before the first line; 1.15.0: the file its initramfs
+    # embeds, the run in the chroot, the update-grub stub's message)
+    check('... the log has what its initramfs embeds, the chroot run, update-grub switched off',
+          'echo LOGN=$(grep -c -e "its initramfs embeds (made again at the end): /dev/vda5: /etc/initramfs-tools/conf.d/resume" '
+          '-e "+ chroot /mnt/other-root update-initramfs -u -k all" -e "my-install: update-grub is not run here" /tmp/my-install.log)',
           lambda b: any(int(n) >= 3 for n in re.findall(r'LOGN=(\d+)', b)))
+    # (1.15.0) in it: the new initramfs and the old one's copy (mode 600), or
+    # (-crypt) the old one put back and no copy; its update-grub never ran
+    check('... (1.15.0) its initramfs: %s; its update-grub did not run' %
+          ('the old one put back, no copy left' if CRYPT else 'made again, the old one kept as .my-distro-bak'),
+          'mount -o ro /dev/vda5 /mnt/w; echo INITRD=$(cat /mnt/w/boot/initrd.img-6.1.0-pretend); '
+          'echo BAK=$(cat /mnt/w/boot/initrd.img-6.1.0-pretend.my-distro-bak 2>/dev/null); '
+          'echo BAKMODE=$(ls -l /mnt/w/boot/initrd.img-6.1.0-pretend.my-distro-bak 2>/dev/null | cut -c1-10); '
+          'echo ARGS=$(cat /mnt/w/var/log/fake-update-initramfs); '
+          '[ -e /mnt/w/UPDATE-GRUB-RAN ] && echo GRUB-""RAN; umount /mnt/w',
+          lambda b: 'ARGS=args: -u -k all' in b and 'GRUB-RAN' not in b and
+          (('INITRD=old RESUME=/dev/sda4' in b and re.search(r'^BAK=\s*$', b, re.M) is not None) if CRYPT else
+           ('INITRD=rebuilt RESUME=/dev/sda5' in b and 'BAK=old RESUME=/dev/sda4' in b and 'BAKMODE=-rw-------' in b)))
+    check('... nothing of it is left mounted', 'echo MOUNTS=$(grep -c other-root /proc/mounts)', 'MOUNTS=0')
     check('the Windows partitions are still primary, vda1 still active',
           'sfdisk -d /dev/vda | grep "^/dev/vda[123] "', lambda b: b.count('type=7') == 3 and 'bootable' in b)
     if CRYPT:
