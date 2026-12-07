@@ -347,32 +347,32 @@ check('ALSA default is PipeWire', as_user('aplay -L 2>/dev/null | head -5'), 'pi
 # only what such a laptop needs is checked to be in the image: the modules
 # (SOF, SoundWire, DMIC, machine drivers), the firmware and topology files
 # and ALSA's UCM profiles. Real SOF hardware: not tested.
+# Each check prints one line (check() compares within one line of output).
 def mods(names):
-    return ('for m in %s; do echo "$m=$(find /lib/modules -name "$m.ko*" | wc -l)"; done' % names)
+    return ('echo $(for m in %s; do echo "$m=$(find /lib/modules -name "$m.ko*" | wc -l)"; done)' % names)
 check('SOF modules (PCI, Tiger Lake, Meteor Lake, Lunar Lake, HDA)',
       mods('snd-sof snd-sof-pci snd-sof-pci-intel-tgl snd-sof-pci-intel-mtl snd-sof-pci-intel-lnl '
            'snd-sof-intel-hda-generic'),
-      'snd-sof=1\nsnd-sof-pci=1\nsnd-sof-pci-intel-tgl=1\nsnd-sof-pci-intel-mtl=1\nsnd-sof-pci-intel-lnl=1\n'
+      'snd-sof=1 snd-sof-pci=1 snd-sof-pci-intel-tgl=1 snd-sof-pci-intel-mtl=1 snd-sof-pci-intel-lnl=1 '
       'snd-sof-intel-hda-generic=1')
 check('SoundWire, DMIC and the SOF machine drivers',
       mods('soundwire-bus soundwire-intel snd-soc-dmic snd-soc-skl_hda_dsp snd-soc-sof-sdw'),
-      'soundwire-bus=1\nsoundwire-intel=1\nsnd-soc-dmic=1\nsnd-soc-skl_hda_dsp=1\nsnd-soc-sof-sdw=1')
+      'soundwire-bus=1 soundwire-intel=1 snd-soc-dmic=1 snd-soc-skl_hda_dsp=1 snd-soc-sof-sdw=1')
 check('SOF firmware and topology files (xz-compressed like all firmware)',
-      'cd /lib/firmware/intel; for f in sof/sof-tgl.ri sof/sof-adl.ri sof-ipc4/mtl/sof-mtl.ri '
+      'cd /lib/firmware/intel; echo FW $(for f in sof/sof-tgl.ri sof/sof-adl.ri sof-ipc4/mtl/sof-mtl.ri '
       'sof-ipc4/lnl/sof-lnl.ri sof-tplg/sof-hda-generic-2ch.tplg sof-ipc4-tplg/sof-hda-generic-2ch.tplg; do '
-      '[ -s $f.xz ] && echo "ok $f"; done; ls -d sof-ace-tplg',
-      'ok sof/sof-tgl.ri\nok sof/sof-adl.ri\nok sof-ipc4/mtl/sof-mtl.ri\nok sof-ipc4/lnl/sof-lnl.ri\n'
-      'ok sof-tplg/sof-hda-generic-2ch.tplg\nok sof-ipc4-tplg/sof-hda-generic-2ch.tplg\nsof-ace-tplg')
+      '[ -s $f.xz ] && echo ok; done) $([ -e sof-ace-tplg ] && echo ace)',
+      'FW ok ok ok ok ok ok ace')
 check('SOF firmware: the xz data is intact, no .ldc debug files',
-      'python3 -c "import lzma; d=lzma.open(\'/lib/firmware/intel/sof/sof-tgl.ri.xz\').read(); print(\'ri bytes\', len(d) > 100000)"; '
-      'echo "ldc=$(find /lib/firmware/intel -name \'*.ldc*\' | wc -l)"', 'ri bytes True\nldc=0')
+      'echo $(python3 -c "import lzma; d=lzma.open(\'/lib/firmware/intel/sof/sof-tgl.ri.xz\').read(); print(\'ri bytes\', len(d) > 100000)") '
+      'ldc=$(find /lib/firmware/intel -name "*.ldc*" | wc -l)', 'ri bytes True ldc=0')
 check('ALSA UCM profiles (alsa-ucm-conf) for HDA and SOF cards',
-      'for f in ucm.conf HDA/HDA.conf sof-soundwire/sof-soundwire.conf Intel/sof-hda-dsp/sof-hda-dsp.conf; do '
-      '[ -e /usr/share/alsa/ucm2/$f ] && echo "ok $f"; done',
-      'ok ucm.conf\nok HDA/HDA.conf\nok sof-soundwire/sof-soundwire.conf\nok Intel/sof-hda-dsp/sof-hda-dsp.conf')
+      'echo UCM $(for f in ucm.conf HDA/HDA.conf sof-soundwire/sof-soundwire.conf Intel/sof-hda-dsp/sof-hda-dsp.conf; do '
+      '[ -e /usr/share/alsa/ucm2/$f ] && echo ok; done)',
+      'UCM ok ok ok ok')
 check('alsa-lib has UCM and PipeWire\'s ALSA plugin uses it',
-      'echo "alsa=$(grep -c snd_use_case_mgr_open /usr/lib/libasound.so.2) '
-      'spa=$(grep -c snd_use_case_mgr_open /usr/lib/spa-0.2/alsa/libspa-alsa.so)"', 'alsa=1 spa=1')
+      'echo "alsa=$(grep -q snd_use_case_mgr_open /usr/lib/libasound.so.2 && echo y) '
+      'spa=$(grep -q snd_use_case_mgr_open /usr/lib/spa-0.2/alsa/libspa-alsa.so && echo y)"', 'alsa=y spa=y')
 check('legacy HD Audio stays the driver of QEMU\'s sound card (snd_intel_dspcfg)',
       'basename $(readlink /sys/class/sound/card0/device/driver)', 'snd_hda_intel')
 vm.run(as_user('(speaker-test -t sine >/dev/null 2>&1 &) ; sleep 3; my-sound >/dev/null 2>&1 &'), 60)
@@ -544,7 +544,7 @@ check('after Ctrl+L Up says only the command, not the prompt',
 vm.keys('ctrl-a'); time.sleep(3)
 m = mark(); vm.keys('right'); time.sleep(4)
 check('... and Right says the character at the cursor (the prompt width is right)', said_line(m), 'S=c/')
-vm.keys('ctrl-u'); time.sleep(2)
+vm.keys('end'); time.sleep(1); vm.keys('ctrl-u'); time.sleep(2)   # (End first: Ctrl+U clears only what is before the cursor)
 # 1.15.0: the marks also around a prompt of the user's own: BusyBox ash reads
 # ENV (prompt.sh sets it) after ~/.profile, bash /etc/bash.bashrc, zsh /etc/zshrc
 check('the prompt-marks files are there (ash ENV, bash, zsh)',
@@ -2061,6 +2061,9 @@ check('... its X server ended with it', procs('Xorg :20 vt12') + 'echo N=$(echo 
 # with such characters meanwhile (openssl's hash of its UTF-8 bytes; the
 # serial line stays ASCII: printf), then his own again. The Settings app's
 # dialog ("my-perms set") takes it too.
+# (the screen's X server writes its log into the screen's own /tmp (/var/log
+# is /tmp in the image): read it through that X server's /proc/PID/root)
+XLOG = procs('Xorg :20 vt12') + 'P=${P# }; XL=/proc/${P%% *}/root/tmp/Xorg.perms-prompt.log; '
 PW8 = 'd\\303\\266\\342\\202\\254\\303\\251'          # (for printf: d, o umlaut, euro sign, e acute)
 vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "%s" | openssl passwd -6 -stdin); '
        'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow' % PW8, 30)
@@ -2069,9 +2072,9 @@ check('(1.15.0) a UTF-8 password: the dialog\'s way (my-perms set) takes it',
 ask_start()
 check('... on the screen: (it is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 check('... its X server has the session\'s layout (its keyboard section)',
-      'grep -q "Applying InputClass \\"my-perms-prompt keyboard\\"" /var/log/Xorg.perms-prompt.log && '
-      'grep -q -i "xkb_*layout\\" \\"de\\"" /var/log/Xorg.perms-prompt.log && echo LAYOUT=session', 'LAYOUT=session')
-for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+      XLOG + 'grep -q "Applying InputClass \\"my-perms-prompt keyboard\\"" $XL && '
+      'grep -q -i "xkb_*layout\\" \\"de\\"" $XL && echo LAYOUT=session', 'LAYOUT=session')
+for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(15)
 check('... d, o umlaut, AltGr+E (euro), the dead key and e (e acute), a umlaut and Backspace: '
@@ -2088,11 +2091,11 @@ check('a keyboard plugged in while the screen is shown: (it is up)', 'echo VT=$(
 vm.monitor('device_add usb-kbd,id=hotkbd')
 vm.monitor('device_add usb-mouse,id=hotmouse')
 time.sleep(8)
-check('... its X server adds the keyboard', 'grep -q "config/udev: Adding input device.*USB Keyboard" '
-      '/var/log/Xorg.perms-prompt.log && echo ADDED', 'ADDED')
-check('... and the mouse', 'grep -q "config/udev: Adding input device.*USB Mouse" '
-      '/var/log/Xorg.perms-prompt.log && echo ADDED', 'ADDED')
-for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'ret'):
+check('... its X server adds the keyboard', XLOG + 'grep -q "config/udev: Adding input device.*USB Keyboard" '
+      '$XL && echo ADDED', 'ADDED')
+check('... and the mouse', XLOG + 'grep -q "config/udev: Adding input device.*USB Mouse" '
+      '$XL && echo ADDED', 'ADDED')
+for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(15)
 check('... the password typed on it: saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
@@ -2110,7 +2113,7 @@ for k in ('d', 'semicolon', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(8)
 check('(1.15.0) the screen lock: a wrong UTF-8 password keeps it locked', LOCKED, 'LOCKS=1')
-for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(10)
 check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace unlock it', LOCKED, 'LOCKS=0')
@@ -2415,7 +2418,7 @@ for k in ('d', 'semicolon', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(8)
 check('... a wrong UTF-8 password: still the login screen', 'cat /run/my-login/0', 'waiting')
-for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(90)
 vm.shot(SHOTS + '/11-utf8-login.png')
