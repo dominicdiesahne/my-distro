@@ -21,7 +21,10 @@
 # and says for what my-perms sends; (1.15.0) its password field with UTF-8
 # (a dot per character, Backspace a whole character, control characters
 # left out, 254 bytes at most, what it sends, nothing of it said) and the
-# keyboard section it makes from the session's "setxkbmap -query".
+# keyboard section it makes from the session's "setxkbmap -query";
+# (1.15.0) that the login screen and the screen lock use the same code
+# (login/utf8-keys.h) and limit, and my-checkpass (the lock's check, built
+# with a hash of its own) takes a UTF-8 password of up to 254 bytes.
 # The X server on its own console, the keys not reaching the session, the
 # speech and the console coming back, (1.15.0) the German layout's keys
 # (umlauts, AltGr, a dead key) and a keyboard plugged in are checked in
@@ -251,6 +254,31 @@ printf 'G mpv camera\nA /bin/sh\n\nTYPE %s\nTYPE \342\202\254\nTYPE a\nTYPE b\nT
 same "254 bytes at most, whole characters only (126 umlauts: 252; the euro sign doesn't fit, a and b do, c not)" \
 	"$(fields "$W/dry6")" "126 126 127 128 128 0 "
 same "... sent: 254 bytes" "$(grep '^SEND' "$W/dry6" | cut -c 8- | tr -d '\n' | wc -c)" 254
+
+# --- (1.15.0) the login screen and the screen lock: the same UTF-8 field -------
+# my-login and my-lock read the keys and keep the password with the same
+# code (login/utf8-keys.h, checked above through my-perms-prompt) and the
+# same 254 bytes; my-lock hands it to my-checkpass ("PASSWORD\n" on its
+# standard input), built here with a hash of its own instead of /etc/shadow's
+for f in my-login my-lock my-perms-prompt; do
+	has  "$f uses login/utf8-keys.h" "$SRC/login/$f.c" '#include "utf8-keys.h"'
+	has  "... reads the keys through it (keys_lookup)" "$SRC/login/$f.c" 'keys_lookup(e, typed'
+	has  "... passes events to its input method first (dead keys)" "$SRC/login/$f.c" 'XFilterEvent(&e, None)'
+	has  "... adds and takes away whole UTF-8 characters" "$SRC/login/$f.c" 'utf8_back('
+	has  "... 254 bytes at most" "$SRC/login/$f.c" '#define PASS_MAX *254'
+	hasnt "... no plain-ASCII filter left (XLookupString)" "$SRC/login/$f.c" 'XLookupString('
+done
+gcc -Wall -Wextra -Werror -o "$W/my-checkpass" "$SRC/login/my-checkpass.c" -lcrypt -DTEST_HASH="\"$HASH_UTF8\"" ||
+	{ echo "FAIL my-checkpass.c doesn't build"; exit 1; }
+printf '%s\n' "$UTF8_PASS" | "$W/my-checkpass"
+same "my-checkpass (the lock's check): the UTF-8 password is right (0)" "$?" 0
+printf 'p\303\244ssw\303\266rt \303\237 \342\202\n' | "$W/my-checkpass"
+same "... a byte less (the euro sign cut): wrong (2)" "$?" 2
+A127=$(for i in $(seq 1 127); do printf '\303\244'; done)
+gcc -Wall -Wextra -Werror -o "$W/my-checkpass-long" "$SRC/login/my-checkpass.c" -lcrypt \
+	-DTEST_HASH="\"$("$W/hash" "$A127")\"" || { echo "FAIL my-checkpass.c doesn't build"; exit 1; }
+printf '%s\n' "$A127" | "$W/my-checkpass-long"
+same "... a password of 254 bytes (127 umlauts, the field's most) is taken whole (0)" "$?" 0
 
 # --- (1.15.0) the session's keyboard layout (--dry-run: setxkbmap -query lines) --
 printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nQ model:      pc105\nQ layout:     de,us\nQ variant:    nodeadkeys,\nQ options:    grp:alt_shift_toggle,srvrkeys:none,compose:ralt\nCONF\n' |

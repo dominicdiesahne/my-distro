@@ -7,6 +7,10 @@
  * Installed setuid root (like my-power) only to read /etc/shadow. It checks
  * the password of the user who started it (getuid), never anyone else's, and
  * waits two seconds after a wrong one, so guessing takes forever.
+ *
+ * (1.15.0) The password is taken as the bytes it is (254 at most, then a
+ * newline): my-lock sends UTF-8 (ä ö ü ß €), and crypt() hashes exactly
+ * those bytes, as the setup did when it set the password.
  */
 #define _GNU_SOURCE
 #include <crypt.h>
@@ -30,9 +34,16 @@ int main(void)
 	pass[strcspn(pass, "\n")] = '\0';
 
 	if (pw) {
+#ifdef TEST_HASH
+		/* (1.15.0) tests/t_secure_prompt.sh builds it without root:
+		 * -DTEST_HASH='"$6$..."' instead of /etc/shadow's (no setuid) */
+		(void)sp;
+		hash = TEST_HASH;
+#else
 		hash = pw->pw_passwd;
 		if ((sp = getspnam(pw->pw_name)))
 			hash = sp->sp_pwdp;
+#endif
 		if (hash && hash[0] != '!' && hash[0] != '*') {
 			if (hash[0] == '\0')
 				ok = 1;                  /* no password set */
