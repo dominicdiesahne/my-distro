@@ -14,11 +14,18 @@
 # before it showed (5: Settings' fallback) or after (6); a password before
 # the screen showed is ignored; a saved list that changed meanwhile isn't
 # overwritten; one screen at a time and a pause after it; the screen
-# starts with a clean environment and only the socket; PROMPT_OFF.
+# starts with a clean environment and only the socket; PROMPT_OFF; (1.15.0)
+# a password beyond ASCII (UTF-8) from the screen and from the Settings
+# app's dialog ("set").
 # Then my-perms-prompt's text (--dry-run: no X server): the lines it shows
-# and says for what my-perms sends.
+# and says for what my-perms sends; (1.15.0) its password field with UTF-8
+# (a dot per character, Backspace a whole character, control characters
+# left out, 254 bytes at most, what it sends, nothing of it said) and the
+# keyboard section it makes from the session's "setxkbmap -query".
 # The X server on its own console, the keys not reaching the session, the
-# speech and the console coming back are checked in tests/t_live.py.
+# speech and the console coming back, (1.15.0) the German layout's keys
+# (umlauts, AltGr, a dead key) and a keyboard plugged in are checked in
+# tests/t_live.py.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$HERE/..
@@ -38,14 +45,23 @@ C=$W/var/lib/my-distro/perms-fail/$ME
 cat >"$W/hash.c" <<'EOF'
 #include <crypt.h>
 #include <stdio.h>
-int main(void) { puts(crypt("right one", "$6$t_secure_prompt$")); return 0; }
+int main(int argc, char **argv) { puts(crypt(argc > 1 ? argv[1] : "right one", "$6$t_secure_prompt$")); return 0; }
 EOF
 gcc -o "$W/hash" "$W/hash.c" -lcrypt || { echo "FAIL can't build (gcc and libcrypt needed)"; exit 1; }
 HASH=$("$W/hash")
+# (1.15.0) a password beyond ASCII (UTF-8: umlauts, sharp s, the euro sign)
+UTF8_PASS=$(printf 'p\303\244ssw\303\266rt \303\237 \342\202\254')
+HASH_UTF8=$("$W/hash" "$UTF8_PASS")
 mkdir -p "$W/var/lib"
 gcc -Wall -Wextra -Werror -o "$W/my-perms" "$SRC/login/my-perms.c" -lcrypt \
 	-DPERMS_DIR="\"$P\"" -DFAIL_DIR="\"${C%/*}\"" -DUNIT_MS=100 \
 	-DOWNER="$(id -u)" -DTEST_HASH="\"$HASH\"" -DPROMPT="\"$W/fake-prompt\"" \
+	-DPROMPT_OFF="\"$W/prompt-off\"" -DPROMPT_RUN="\"$W/run\"" ||
+	{ echo "FAIL my-perms.c doesn't build"; exit 1; }
+# (1.15.0) the same with the UTF-8 password's hash
+gcc -Wall -Wextra -Werror -o "$W/my-perms-utf8" "$SRC/login/my-perms.c" -lcrypt \
+	-DPERMS_DIR="\"$P\"" -DFAIL_DIR="\"${C%/*}\"" -DUNIT_MS=100 \
+	-DOWNER="$(id -u)" -DTEST_HASH="\"$HASH_UTF8\"" -DPROMPT="\"$W/fake-prompt\"" \
 	-DPROMPT_OFF="\"$W/prompt-off\"" -DPROMPT_RUN="\"$W/run\"" ||
 	{ echo "FAIL my-perms.c doesn't build"; exit 1; }
 
@@ -160,6 +176,23 @@ same "a pause in the lock's file far ahead (the clock went back) doesn't hold it
 	"$(printf 'mpv camera=yes\n' | perms ask)" 6
 pause
 
+# --- (1.15.0) a password beyond ASCII: UTF-8, from the screen and the dialog ---
+steps "send S" "send P $UTF8_PASS" "reply" "exit 0"
+same "a UTF-8 password from the screen: saved (0)" \
+	"$(printf 'mpv camera=yes microphone=no home=none\n' | "$W/my-perms-utf8" ask 2>"$W/err"; echo $?)" 0
+same "... answered 0" "$(replies)" "R 0 0;"
+same "... saved" "$(lines)" "mpv camera=yes microphone=no home=none;"
+pause
+steps "send S" "send P $(printf 'pa\303\244ssw\303\266rt \303\237 \342\202\254')" "reply" "send C" "sleep 0.5"
+same "... a byte more: wrong (2), then cancelled (6)" \
+	"$(printf 'mpv camera=yes microphone=yes home=none\n' | "$W/my-perms-utf8" ask 2>"$W/err"; echo $?)" 6
+same "... answered 2" "$(replies)" "R 2 0;"
+sleep 0.5
+same "the Settings app's dialog (my-perms set) takes the UTF-8 password too (0)" \
+	"$(printf '%s\nmpv camera=no microphone=no home=none\n' "$UTF8_PASS" | "$W/my-perms-utf8" set 2>"$W/err"; echo $?)" 0
+same "... saved" "$(lines)" "mpv camera=no microphone=no home=none;"
+pause
+
 # --- switched off; root; usage --------------------------------------------------
 touch "$W/prompt-off"
 steps "send S" "send C"
@@ -199,6 +232,46 @@ printf 'A /bin/sh\n\n' | "$W/my-perms-prompt" --dry-run >/dev/null
 same "nothing given back: it doesn't show (1)" "$?" 1
 printf 'G mpv camera\nA /bin/sh\n\n' | "$W/my-perms-prompt" --dry-run --lang "../../tmp/x" >"$W/dry4"
 has  "a language that isn't one of my-distro's: the system's (English here)" "$W/dry4" "^SHOW • mpv: the camera$"
+
+# --- (1.15.0) the password field: UTF-8 (--dry-run steps) ------------------------
+fields() { grep '^FIELD' "$1" | sed 's/^FIELD *//' | LC_ALL=C awk '{ printf "%d ", length($0) / 3 }'; }  # (a dot: 3 bytes)
+{ printf 'G mpv camera\nA /bin/sh\n\n'
+  printf 'TYPE d\303\266\nTYPE \342\202\254\nTYPE \303\237\nBACK\nTYPE \001x\302\205y\033\177\nTYPE \377\303\nENTER\n'; } |
+	"$W/my-perms-prompt" --dry-run --lang en_US.UTF-8 >"$W/dry5"
+same "the field: a dot per character (d, o umlaut, euro sign, sharp s; Backspace; control characters and broken UTF-8 left out)" \
+	"$(fields "$W/dry5")" "2 3 4 3 5 5 0 "
+same "... it sends the UTF-8 bytes (Backspace took the whole sharp s)" "$(grep '^SEND' "$W/dry5")" \
+	"SEND P $(printf 'd\303\266\342\202\254xy')"
+hasnt "... and never says them" "$W/dry5" "^SAY.*$(printf '\303\266')"
+hasnt "... (nor the euro sign)" "$W/dry5" "^SAY.*$(printf '\342\202\254')"
+has  "... it says Checking" "$W/dry5" "^SAY Checking"
+A126=$(for i in $(seq 1 126); do printf '\303\244'; done)
+printf 'G mpv camera\nA /bin/sh\n\nTYPE %s\nTYPE \342\202\254\nTYPE a\nTYPE b\nTYPE c\nENTER\n' "$A126" |
+	"$W/my-perms-prompt" --dry-run >"$W/dry6"
+same "254 bytes at most, whole characters only (126 umlauts: 252; the euro sign doesn't fit, a and b do, c not)" \
+	"$(fields "$W/dry6")" "126 126 127 128 128 0 "
+same "... sent: 254 bytes" "$(grep '^SEND' "$W/dry6" | cut -c 8- | tr -d '\n' | wc -c)" 254
+
+# --- (1.15.0) the session's keyboard layout (--dry-run: setxkbmap -query lines) --
+printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nQ model:      pc105\nQ layout:     de,us\nQ variant:    nodeadkeys,\nQ options:    grp:alt_shift_toggle,srvrkeys:none,compose:ralt\nCONF\n' |
+	"$W/my-perms-prompt" --dry-run >"$W/dry7"
+has  "the session's layout: an InputClass section for keyboards" "$W/dry7" '^CONF     MatchIsKeyboard "on"$'
+has  "... its rules" "$W/dry7" '^CONF     Option "XkbRules" "evdev"$'
+has  "... its model" "$W/dry7" '^CONF     Option "XkbModel" "pc105"$'
+has  "... its layouts" "$W/dry7" '^CONF     Option "XkbLayout" "de,us"$'
+has  "... its variants" "$W/dry7" '^CONF     Option "XkbVariant" "nodeadkeys,"$'
+has  "... its options, without srvrkeys (Ctrl+Alt+F1..F12 must still leave it)" "$W/dry7" \
+	'^CONF     Option "XkbOptions" "grp:alt_shift_toggle,compose:ralt"$'
+printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nQ layout:     at\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry8"
+has  "... no variant nor options: empty ones (not the system's)" "$W/dry8" '^CONF     Option "XkbVariant" ""$'
+hasnt "... no model: none" "$W/dry8" 'XkbModel'
+printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nQ layout:     de"\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry9"
+same "... a name with a quote: not used (the system's layout)" "$(grep '^CONF' "$W/dry9")" "CONF none"
+printf 'G mpv camera\nA /bin/sh\n\nQ layout:     de us\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry9"
+same "... two words: not used" "$(grep '^CONF' "$W/dry9")" "CONF none"
+printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry9"
+same "... no layout: not used" "$(grep '^CONF' "$W/dry9")" "CONF none"
+
 if [ "$(id -u)" != 0 ]; then
 	"$W/my-perms-prompt" --user "$ME" 3</dev/null >/dev/null 2>"$W/perr"
 	same "my-perms-prompt as a user: refused (5)" "$?" 5

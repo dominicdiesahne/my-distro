@@ -1202,9 +1202,27 @@ programs can't stop it, read it or change its limits any more) and leaves
 the user's control group (they could freeze it). The screen uses its own
 colors (dark, or the high-contrast ones with a high-contrast theme), not
 your theme's (a program could change your settings to hide the text), the
-size of text from Settings (Display) and the screen's pixel density, the
-system's keyboard layout (as on the login screen: the password takes plain
-ASCII) and your language. With the screen reader on (Settings, a running
+size of text from Settings (Display) and the screen's pixel density and
+your language. (1.15.0) The keyboard layout is your session's: the screen
+asks your session's X server (`setxkbmap -query`, as you, 3 seconds at
+most) and gives its rules, model, layout, variant and options to its own X
+server (an InputClass section read after `/etc/X11/xorg.conf.d`, so every
+keyboard gets it); without one (no session found, too slow, odd names) it
+is the system's, as on the login screen, and options that would take away
+Ctrl+Alt+F1..F12 (`srvrkeys:`) are left out. The password takes any
+character the layout types, as UTF-8, with AltGr, dead keys and Compose
+(Xlib's own input method, no input method server): ä ö ü ß € on the
+German layout, so the same password as in the session and in the dialog
+below. Control characters are left out, Backspace takes away a whole
+character, the field shows a dot per character, 254 bytes at most. Until
+1.14.0 it had the system's layout and took plain ASCII only. (1.15.0)
+Keyboards and mice plugged in while the screen is shown work too: its X
+server finds new devices through udevd's events, which only reach the
+network namespace udevd runs in, so until 1.14.0 only the devices there
+were when the screen came up worked; now the screen hears them in the
+system's network namespace and passes them on unchanged into its own (only
+udevd's: from root, with libudev's header). With the screen reader on
+(Settings, a running
 screen reader, or the login screen's switch) it says what it shows,
 "Password" and its messages, never the password's letters (`login/
 speech.h`, like the login screen; through your sound server; Super+Alt+S
@@ -1802,7 +1820,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
-| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard |
+| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
@@ -1905,7 +1923,7 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
-bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); no VM, no root
+bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
@@ -2060,9 +2078,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   cancel a password screen you didn't ask for. A program can make the
   screen fail and so get the old dialog in the session only by making the
   Settings app itself do so (then it could fake anything in it anyway);
-  that dialog warns in red. The password screen finds the keyboards and
-  mice there are when it starts: one plugged in while it is shown works
-  only after it. The screen reader speaks there through your session's
+  that dialog warns in red. (1.15.0) The password screen takes the
+  session's keyboard layout as it is when the screen comes up, in its
+  first group: with two layouts (e.g. `de,us` with a key to switch) it
+  starts with the first one, whichever the session had switched to, and
+  a program of the session can change the layout it gets (it can't see
+  what is typed with it). The screen reader speaks there through your
+  session's
   sound server (PipeWire); a program running as you could stop that
   (kill its speech), not hear the password (it is never spoken). A program that is a script guards itself and the
   real programs it names (`# my-guard-also:`; 1.8.0: the web browser's
