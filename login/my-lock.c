@@ -24,6 +24,14 @@
  * With the screen reader on (Settings, Accessibility), it says "Screen
  * locked" and its messages itself (1.3.0, speech.h): my-reader can't follow
  * a window that takes the keyboard. MY_READER_LOG=FILE writes it down too.
+ *
+ * (1.15.0) The password takes any character the session's keyboard layout
+ * types (this runs on the session's X server, so its layout, also one
+ * changed with setxkbmap), as UTF-8, with AltGr, dead keys and Compose
+ * (utf8-keys.h). my-checkpass gets the bytes as typed (254 at most, then a
+ * newline) and hashes them unchanged. Backspace takes away a whole
+ * character, the field shows a dot per character, nothing of it is said.
+ * Until 1.14.0 it took plain ASCII only.
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -48,9 +56,10 @@
 
 #include "settings.h"
 #include "speech.h"
+#include "utf8-keys.h"
 #include "i18n.h"
 
-#define PASS_MAX   128
+#define PASS_MAX   254    /* bytes (UTF-8, 1.15.0): my-checkpass reads as many */
 #define CARD_W     380
 #define FIELD_H    40
 #define LOCK_ATOM  "MY_LOCK_SCREEN"
@@ -189,8 +198,7 @@ static void redraw(void)
 
 	XftDrawRect(draw, &c_field, fx, y + 92, CARD_W - 60, FIELD_H);
 	XftDrawRect(draw, &c_accent, fx, y + 92 + FIELD_H - 2, CARD_W - 60, 2);
-	for (size_t i = 0; i < strlen(pass); i++)
-		strcat(dots, "\xe2\x80\xa2");                        /* "•" */
+	utf8_dots(pass, dots);                       /* (1.15.0) a dot per character */
 	while (dots[0] && text_width(font, dots) > CARD_W - 84)
 		memmove(dots, dots + 3, strlen(dots + 3) + 1);
 	if (dots[0])
@@ -262,10 +270,9 @@ static int grab(void)
 
 static int key(XKeyEvent *e)
 {
-	char typed[32];
+	char typed[64];
 	KeySym ks;
-	int n = XLookupString(e, typed, sizeof typed - 1, &ks, NULL);
-	size_t len = strlen(pass);
+	int n = keys_lookup(e, typed, sizeof typed, &ks);   /* (1.15.0) UTF-8: utf8-keys.h */
 
 	message[0] = '\0';
 	switch (ks) {
@@ -283,18 +290,16 @@ static int key(XKeyEvent *e)
 			speech_say(message);
 		break;
 	case XK_BackSpace:
-		if (len)
-			pass[len - 1] = '\0';
+		utf8_back(pass);                     /* (1.15.0) a whole character */
 		break;
 	case XK_Escape:
-		pass[0] = '\0';
+		memset(pass, 0, sizeof pass);
 		break;
 	default:
-		/* plain ASCII only, like the login screen */
-		for (int i = 0; i < n && len < PASS_MAX; i++)
-			if ((unsigned char)typed[i] >= 0x20 && (unsigned char)typed[i] < 0x7f)
-				pass[len++] = typed[i];
-		pass[len] = '\0';
+		/* (1.15.0) any character the layout types, as UTF-8 (control
+		 * characters left out); until 1.14.0 plain ASCII only */
+		utf8_type(pass, PASS_MAX, typed, n);
+		memset(typed, 0, sizeof typed);
 	}
 	redraw();
 	return 0;
@@ -344,6 +349,7 @@ static int lock(int ready_fd)
 	                    CopyFromParent, CWOverrideRedirect | CWEventMask, &a);
 	XStoreName(dpy, win, "my-lock");
 	XDefineCursor(dpy, win, XCreateFontCursor(dpy, XC_left_ptr));
+	keys_setup(dpy, win, a.event_mask);      /* (1.15.0) UTF-8 passwords: utf8-keys.h */
 	XMapRaised(dpy, win);
 	XSync(dpy, False);
 	if (!grab()) {
@@ -376,7 +382,11 @@ static int lock(int ready_fd)
 			XEvent e;
 
 			XNextEvent(dpy, &e);
-			if (e.type == Expose && e.xexpose.count == 0)
+			if (XFilterEvent(&e, None))
+				continue;                    /* (1.15.0) the input method's: a dead key */
+			if (e.type == MappingNotify)
+				XRefreshKeyboardMapping(&e.xmapping);
+			else if (e.type == Expose && e.xexpose.count == 0)
 				redraw();
 			else if (e.type == KeyPress && key(&e.xkey)) {
 				speech_hush();

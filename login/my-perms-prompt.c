@@ -78,9 +78,10 @@
  * keyboard gets it, also one plugged in later. Without a session layout
  * (none found, too slow, odd characters in a name) it is the system's
  * (/etc/X11/xorg.conf.d, as on the login screen). The keys are read through
- * Xlib's own input method (Xutf8LookupString; no input method server), so
- * AltGr, dead keys and Compose work, and the password takes any character
- * the layout types, as UTF-8: the same bytes as the session's programs (the
+ * Xlib's own input method (utf8-keys.h, shared with the login screen and
+ * the screen lock: Xutf8LookupString, no input method server), so AltGr,
+ * dead keys and Compose work, and the password takes any character the
+ * layout types, as UTF-8: the same bytes as the session's programs (the
  * Settings app's dialog) send, so the same password. Control characters
  * are left out. Backspace takes away a whole character, the field shows a
  * dot per character, and nothing of it is ever said.
@@ -113,10 +114,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
-#include <langinfo.h>
 #include <linux/netlink.h>
 #include <linux/vt.h>
-#include <locale.h>
 #include <poll.h>
 #include <pwd.h>
 #include <sched.h>
@@ -139,6 +138,7 @@
 #include "settings.h"
 #include "i18n.h"
 #include "speech.h"
+#include "utf8-keys.h"
 
 #define XORG         "/usr/bin/Xorg"
 #define XVKBD        "/usr/bin/xvkbd"
@@ -197,8 +197,6 @@ static const char *xkb_keys[] = { "rules", "model", "layout", "variant", "option
 static const char *xkb_opts[] = { "XkbRules", "XkbModel", "XkbLayout", "XkbVariant", "XkbOptions" };
 static char xkb[5][XKB_MAX];
 static int xkb_bad, conf_ok, uev_in = -1, uev_out = -1;
-static XIM im;
-static XIC ic;
 
 static int px(double v)
 {
@@ -936,78 +934,6 @@ static void toggle_keyboard(void)
 		kbd_pid = pid;
 }
 
-/* --- (1.15.0) The password: UTF-8 ------------------------------------------- */
-
-/* The length of the UTF-8 character at S (at most N bytes), 0 if it isn't
- * one or is a control character (C0, DEL, C1) */
-static int utf8_char(const unsigned char *s, int n)
-{
-	int len = s[0] < 0x80 ? 1 : (s[0] & 0xe0) == 0xc0 ? 2 : (s[0] & 0xf0) == 0xe0 ? 3 :
-	          (s[0] & 0xf8) == 0xf0 ? 4 : 0;
-	unsigned long u;
-
-	if (!len || len > n)
-		return 0;
-	u = len == 1 ? s[0] : s[0] & (0x7f >> len);
-	for (int i = 1; i < len; i++) {
-		if ((s[i] & 0xc0) != 0x80)
-			return 0;
-		u = u << 6 | (s[i] & 0x3f);
-	}
-	if (u < 0x20 || (u >= 0x7f && u < 0xa0) || (u >= 0xd800 && u < 0xe000) || u > 0x10ffff ||
-	    (len == 2 && u < 0x80) || (len == 3 && u < 0x800) || (len == 4 && u < 0x10000))
-		return 0;                                /* (control, surrogate, overlong) */
-	return len;
-}
-
-/* Typed: the characters of S (N bytes of UTF-8) onto the password, whole
- * characters only, as many as fit; control characters left out */
-static void pass_type(const char *s, int n)
-{
-	size_t len = strlen(pass);
-
-	for (int i = 0; i < n;) {
-		int c = utf8_char((const unsigned char *)s + i, n - i);
-
-		if (!c) {
-			i++;
-			continue;
-		}
-		if (len + c <= PASS_MAX) {
-			memcpy(pass + len, s + i, c);
-			len += c;
-		}
-		i += c;
-	}
-	pass[len] = '\0';
-}
-
-/* Backspace: the last character away (all of its bytes) */
-static void pass_back(void)
-{
-	size_t len = strlen(pass), old = len;
-
-	if (!len)
-		return;
-	do
-		len--;
-	while (len > 0 && ((unsigned char)pass[len] & 0xc0) == 0x80);
-	memset(pass + len, 0, old - len);
-}
-
-/* A dot per character of the password into DOTS (PASS_MAX * 3 + 1) */
-static void field_dots(char *dots)
-{
-	char *d = dots;
-
-	for (const char *p = pass; *p; p++)
-		if (((unsigned char)*p & 0xc0) != 0x80) {
-			memcpy(d, "\xe2\x80\xa2", 3);           /* "•" */
-			d += 3;
-		}
-	*d = '\0';
-}
-
 /* --- Drawing ----------------------------------------------------------------- */
 
 static int text_width(XftFont *f, const char *s, int len)
@@ -1109,7 +1035,7 @@ static int render(int top, int doit)
 
 		XftDrawRect(draw, &c_field, x, y, w, r_field.h);
 		XftDrawRect(draw, &c_accent, x, y + r_field.h - px(2), w, px(2));
-		field_dots(dots);
+		utf8_dots(pass, dots);
 		while (dots[0] && text_width(f_text, dots, strlen(dots)) > maxw)
 			memmove(dots, dots + 3, strlen(dots + 3) + 1);
 		if (dots[0])
@@ -1173,29 +1099,6 @@ static XftFont *font(const char *style, double size)
 	return XftFontOpenName(dpy, scr, name);
 }
 
-/* (1.15.0) Xlib's own input method (no input method server: "@im=none"),
- * in a UTF-8 locale: Xutf8LookupString then gives what the keys type in the
- * layout, with dead keys and Compose. Without it the keys are read as
- * before (key_utf8). */
-static void setup_input(void)
-{
-	long filter = 0;
-
-	if (strcmp(nl_langinfo(CODESET), "UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
-		setlocale(LC_CTYPE, "C.UTF-8");
-	if (!XSupportsLocale() || !XSetLocaleModifiers("@im=none"))
-		return;
-	im = XOpenIM(dpy, NULL, NULL, NULL);
-	if (im)
-		ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-		               XNClientWindow, win, XNFocusWindow, win, (char *)NULL);
-	if (!ic)
-		return;
-	if (!XGetICValues(ic, XNFilterEvents, &filter, (char *)NULL) && filter)
-		XSelectInput(dpy, win, ExposureMask | KeyPressMask | ButtonPressMask | filter);
-	XSetICFocus(ic);
-}
-
 /* The screen: colors of its own, the size from the setting and the
  * screen's density */
 static void setup_screen(void)
@@ -1248,7 +1151,7 @@ static void setup_screen(void)
 		usleep(20000);
 	}
 	XSetInputFocus(dpy, win, RevertToParent, CurrentTime);
-	setup_input();
+	keys_setup(dpy, win, a.event_mask);   /* (1.15.0) UTF-8: utf8-keys.h */
 }
 
 /* --- Input ------------------------------------------------------------------- */
@@ -1298,56 +1201,11 @@ static void reply(const char *line)
 	say(message);
 }
 
-/* (1.15.0) Without the input method: the key's character as UTF-8 into
- * OUT (Latin-1 and Unicode keysyms and the euro sign; no dead keys) */
-static int key_utf8(XKeyEvent *e, char *out, int len, KeySym *ks)
-{
-	char latin[8];
-	unsigned long u;
-	int n = 0;
-
-	XLookupString(e, latin, sizeof latin, ks, NULL);
-	memset(latin, 0, sizeof latin);
-	u = (*ks >= 0x20 && *ks <= 0x7e) || (*ks >= 0xa0 && *ks <= 0xff) ? *ks :
-	    (*ks & 0xff000000) == 0x01000000 ? (*ks & 0xffffff) : *ks == XK_EuroSign ? 0x20ac : 0;
-	if (!u || (e->state & ControlMask) || len < 5)
-		return 0;
-	if (u < 0x80)
-		out[n++] = (char)u;
-	else if (u < 0x800) {
-		out[n++] = (char)(0xc0 | u >> 6);
-		out[n++] = (char)(0x80 | (u & 0x3f));
-	} else if (u < 0x10000) {
-		out[n++] = (char)(0xe0 | u >> 12);
-		out[n++] = (char)(0x80 | ((u >> 6) & 0x3f));
-		out[n++] = (char)(0x80 | (u & 0x3f));
-	} else {
-		out[n++] = (char)(0xf0 | u >> 18);
-		out[n++] = (char)(0x80 | ((u >> 12) & 0x3f));
-		out[n++] = (char)(0x80 | ((u >> 6) & 0x3f));
-		out[n++] = (char)(0x80 | (u & 0x3f));
-	}
-	return n;
-}
-
 static void key(XKeyEvent *e)
 {
 	char typed[64];
-	KeySym ks = NoSymbol;
-	Status got = XLookupNone;
-	int n;
-
-	if (ic) {
-		/* (1.15.0) what the layout types, as UTF-8 */
-		n = Xutf8LookupString(ic, e, typed, sizeof typed - 1, &ks, &got);
-		if (got != XLookupKeySym && got != XLookupBoth)
-			ks = NoSymbol;
-		if (got != XLookupChars && got != XLookupBoth)
-			n = 0;
-	} else
-		n = key_utf8(e, typed, sizeof typed - 1, &ks);
-	if (n < 0 || n >= (int)sizeof typed)
-		n = 0;
+	KeySym ks;
+	int n = keys_lookup(e, typed, sizeof typed, &ks);   /* (1.15.0) UTF-8 */
 
 	last_input = time(NULL);
 	if ((ks == XK_s || ks == XK_S) && (e->state & Mod4Mask) && (e->state & Mod1Mask)) {
@@ -1373,12 +1231,12 @@ static void key(XKeyEvent *e)
 		submit();
 		return;
 	case XK_BackSpace:
-		pass_back();                         /* (1.15.0) a whole character */
+		utf8_back(pass);                         /* (1.15.0) a whole character */
 		break;
 	default:
 		/* (1.15.0) any character the layout types, as UTF-8 (control
 		 * characters left out); until 1.14.0 plain ASCII only */
-		pass_type(typed, n);
+		utf8_type(pass, PASS_MAX, typed, n);
 		memset(typed, 0, sizeof typed);
 	}
 	message[0] = '\0';
@@ -1419,9 +1277,9 @@ static int dry(const char *lang)
 	 * session's layout */
 	while (fd_line(0, line, sizeof line, 10000)) {
 		if (!strncmp(line, "TYPE ", 5))
-			pass_type(line + 5, (int)strlen(line + 5));
+			utf8_type(pass, PASS_MAX, line + 5, (int)strlen(line + 5));
 		else if (!strcmp(line, "BACK"))
-			pass_back();
+			utf8_back(pass);
 		else if (!strcmp(line, "ENTER")) {
 			submit();
 			checking = 0;
@@ -1437,7 +1295,7 @@ static int dry(const char *lang)
 		} else
 			continue;
 		if (strncmp(line, "Q ", 2)) {
-			field_dots(dots);
+			utf8_dots(pass, dots);
 			printf("FIELD %s\n", dots);
 		}
 		memset(line, 0, sizeof line);

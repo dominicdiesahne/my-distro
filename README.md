@@ -158,7 +158,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   the brightness keys work.
 - **Screen lock** (`login/my-lock.c`): Super+L, Start menu *Lock screen*,
   before sleeping, and after 10 minutes without use (Settings, *Screen
-  lock*). Notifications wait until you unlock.
+  lock*). Notifications wait until you unlock. (1.15.0) Passwords with
+  ä ö ü ß € work on it and on the login screen (see
+  [Passwords with any character](#keyboard-shortcuts)).
 - **Display settings** (Settings, *Display*): resolution, a second screen
   (extend to any side, mirror, only one), size of text and icons. A
   countdown brings the old settings back if the screen goes black.
@@ -604,6 +606,25 @@ again. If you forget the passphrase, the files are gone.
 | Ctrl+Alt+F1 / Ctrl+Alt+F7 | Text console / back to the desktop |
 
 The keyboard layout is German (`desktop/overlay/etc/X11/xorg.conf.d/00-keyboard.conf`).
+
+(1.15.0) **Passwords with any character.** The login screen, the screen
+lock and the permissions' password screen take any character the keyboard
+layout types, as UTF-8, with AltGr, dead keys and Compose: ä ö ü ß € on
+the German layout (`login/utf8-keys.h`: Xlib's own input method,
+`Xutf8LookupString`, no input method server). These are the same bytes the
+setup and *Users and system* hash when they set a password, so a password
+like `Bär€n` works everywhere on the desktop. The login screen uses the
+system's layout (chosen in the setup or in *Users and system*,
+`00-keyboard.conf`), the screen lock runs in your session and so has its
+layout (also one changed with `setxkbmap`), the permissions' password
+screen takes the session's (see [Permissions](#permissions)). Control
+characters are left out, Backspace takes away a whole character, the field
+shows a dot per character, 254 bytes at most (what `my-checkpass`, the
+lock's check, reads); the screen reader never says any of it (only the
+user name's letters on the login screen, which stays plain ASCII). Until
+1.14.0 these screens took plain ASCII only. The text console (Ctrl+Alt+F1,
+recovery mode) has the kernel's US layout, so characters beyond ASCII
+can't be typed there: see [Limitations](#limitations).
 
 ## How it works
 
@@ -1212,8 +1233,9 @@ is the system's, as on the login screen, and options that would take away
 Ctrl+Alt+F1..F12 (`srvrkeys:`) are left out. The password takes any
 character the layout types, as UTF-8, with AltGr, dead keys and Compose
 (Xlib's own input method, no input method server): ä ö ü ß € on the
-German layout, so the same password as in the session and in the dialog
-below. Control characters are left out, Backspace takes away a whole
+German layout, so the same password as on the login screen and the lock
+and in the dialog below (`login/utf8-keys.h`, shared with them).
+Control characters are left out, Backspace takes away a whole
 character, the field shows a dot per character, 254 bytes at most. Until
 1.14.0 it had the system's layout and took plain ASCII only. (1.15.0)
 Keyboards and mice plugged in while the screen is shown work too: its X
@@ -1824,6 +1846,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
+| `login/utf8-keys.h` | (1.15.0) Passwords typed as UTF-8 on the login screen, the screen lock and the permissions' password screen: Xlib's input method, whole characters, a dot each |
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
 | `desktop/package/my-wireplumber`, `my-lua54`, `tinycc`, `osslsigncode` | WirePlumber with its own Lua, the C compiler package, the signing tool |
@@ -1923,7 +1946,7 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
-bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
+bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section, the login screen and lock using the same field, my-checkpass with UTF-8; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
@@ -1979,6 +2002,14 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
 - OpenVPN: scripts and plugins are not supported, on purpose (they would
   run as root).
+- (1.15.0) Passwords beyond ASCII (ä ö ü ß €) work on the login screen,
+  the screen lock, the permissions' password screen and in the desktop's
+  windows, but not on the text console (Ctrl+Alt+F1, BusyBox `login`, and
+  recovery mode): it has the kernel's US layout and no keymap is loaded,
+  so those characters can't be typed there (BusyBox `login` would hash the
+  bytes unchanged if they came). Keep an administrator with a plain-ASCII
+  password if you rely on the console. The login screen has the system's
+  layout, not the one a user switched to in a session with `setxkbmap`.
 - The digital microphones of some new laptops (Intel SOF) don't work yet.
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.

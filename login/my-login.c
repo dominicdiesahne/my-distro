@@ -35,6 +35,15 @@
  * a user with the screen reader on logs out. No sound server runs before
  * login, so it plays straight on the sound card (ALSA's sysdefault).
  * What it says goes to /run/my-login/speech.log too (for the tests).
+ *
+ * (1.15.0) The password takes any character the keyboard layout types (the
+ * system's, /etc/X11/xorg.conf.d/00-keyboard.conf, chosen in the setup or
+ * in "Users and system"), as UTF-8, with AltGr, dead keys and Compose
+ * (utf8-keys.h): ä ö ü ß € on the German layout, the same bytes as the
+ * setup and "Users and system" (GTK) hash when they set a password, and
+ * passwd in a terminal. Backspace takes away a whole character, the field
+ * shows a dot per character. Until 1.14.0 it took plain ASCII only. The
+ * user name stays plain ASCII.
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -66,6 +75,7 @@
 #include "settings.h"
 #include "i18n.h"
 #include "speech.h"
+#include "utf8-keys.h"
 
 #define LOGIN_READER "/var/lib/my-distro/login-reader"
 
@@ -73,7 +83,7 @@
 #define CARD_H    400
 #define FIELD_H   38
 #define USER_MAX  32
-#define PASS_MAX  128
+#define PASS_MAX  254      /* bytes (UTF-8, 1.15.0) */
 
 enum { F_USER, F_PASS };
 
@@ -217,8 +227,7 @@ static void field(struct rect *r, const char *label, const char *value,
 	XftDrawRect(draw, focused ? &c_accent : &c_dim, r->x, r->y + r->h - 2,
 	            r->w, 2);
 	if (secret) {
-		for (size_t i = 0; i < strlen(value); i++)
-			strcat(shown, "\xe2\x80\xa2");          /* "•" */
+		utf8_dots(value, shown);                    /* (1.15.0) a dot per character */
 		/* too many dots? show only the last ones */
 		while (shown[0] && text_width(font, shown) > maxw)
 			memmove(shown, shown + 3, strlen(shown + 3) + 1);
@@ -920,16 +929,16 @@ static void type_into(char *dst, size_t max, const char *s)
 
 static void key(XKeyEvent *e)
 {
-	char typed[32];
+	char typed[64];
 	KeySym ks;
-	int n = XLookupString(e, typed, sizeof typed - 1, &ks, NULL);
+	int n = keys_lookup(e, typed, sizeof typed, &ks);   /* (1.15.0) UTF-8: utf8-keys.h */
 	char *dst = focus == F_USER ? user : pass;
 	size_t max = focus == F_USER ? USER_MAX : PASS_MAX;
 	int was = focus, said_letter = 0;
 
-	typed[n > 0 ? n : 0] = '\0';
 	if ((ks == XK_s || ks == XK_S) && (e->state & Mod4Mask) && (e->state & Mod1Mask)) {
 		reader_toggle();                     /* Super+Alt+S, as in the session */
+		memset(typed, 0, sizeof typed);
 		return;
 	}
 	error[0] = '\0';
@@ -944,20 +953,26 @@ static void key(XKeyEvent *e)
 			submit();
 		break;
 	case XK_BackSpace:
-		if (dst[0])
-			dst[strlen(dst) - 1] = '\0';
+		utf8_back(dst);                      /* (1.15.0) a whole character */
 		break;
 	case XK_Escape:
 		dst[0] = '\0';
 		break;
 	default:
-		/* Latin-1 from XLookupString: keep plain ASCII only */
+		if (focus == F_PASS) {
+			/* (1.15.0) any character the layout types, as UTF-8 (control
+			 * characters left out); until 1.14.0 plain ASCII only */
+			utf8_type(pass, PASS_MAX, typed, n);
+			memset(typed, 0, sizeof typed);
+			break;
+		}
+		/* the user name: plain ASCII (as user names are) */
 		for (int i = 0; i < n; i++)
 			if ((unsigned char)typed[i] >= 0x80)
 				typed[i] = '\0';
 		type_into(dst, max, typed);
 		/* the letter, in the user name only */
-		said_letter = focus == F_USER && typed[0] >= 0x20 && typed[0] != 0x7f;
+		said_letter = typed[0] >= 0x20 && typed[0] != 0x7f;
 	}
 	redraw();
 	if (error[0] && reader_on())
@@ -1050,6 +1065,7 @@ int main(int argc, char **argv)
 	                    CWOverrideRedirect | CWEventMask, &a);
 	XDefineCursor(dpy, win, XCreateFontCursor(dpy, XC_left_ptr));
 	XDefineCursor(dpy, root, XCreateFontCursor(dpy, XC_left_ptr));
+	keys_setup(dpy, win, a.event_mask);      /* (1.15.0) UTF-8 passwords: utf8-keys.h */
 
 	reader_setup();
 	if (!once)
@@ -1066,7 +1082,11 @@ int main(int argc, char **argv)
 			XEvent e;
 
 			XNextEvent(dpy, &e);
-			if (e.type == Expose && e.xexpose.count == 0)
+			if (XFilterEvent(&e, None))
+				continue;                    /* (1.15.0) the input method's: a dead key */
+			if (e.type == MappingNotify)
+				XRefreshKeyboardMapping(&e.xmapping);
+			else if (e.type == Expose && e.xexpose.count == 0)
 				redraw();
 			else if (e.type == KeyPress)
 				key(&e.xkey);

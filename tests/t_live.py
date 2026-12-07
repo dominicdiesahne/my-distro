@@ -1931,6 +1931,23 @@ time.sleep(15)
 check('... the password typed on it: saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
 vm.monitor('device_del hotkbd')
 vm.monitor('device_del hotmouse')
+time.sleep(3)
+# 1.15.0: the screen lock takes the UTF-8 password too (the session's
+# layout; my-checkpass gets the bytes as typed): a wrong one first (d,
+# o umlaut), then the right one with Backspace. (Killed afterwards in any
+# case, so the checks after it have the keyboard.)
+LOCKED = 'echo LOCKS=$(ps | grep -v grep | grep -c "my-lock --background")'
+vm.run(as_user('my-lock --background'), 60)
+time.sleep(10)
+for k in ('d', 'semicolon', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(8)
+check('(1.15.0) the screen lock: a wrong UTF-8 password keeps it locked', LOCKED, 'LOCKS=1')
+for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(10)
+check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace unlock it', LOCKED, 'LOCKS=0')
+vm.run(kill_f('my-lock --background'), 30)
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 time.sleep(3)
 vm.run('rm -f /var/lib/my-distro/login-reader /tmp/keys.log /tmp/ask.rc; ' + perms_put(''), 30)
@@ -2217,6 +2234,27 @@ vm.run('DISPLAY=:0 my-setup --manage >/dev/null 2>&1 &', 30)
 time.sleep(40)
 vm.shot(SHOTS + '/10-users-and-system.png')
 vm.run('killall my-setup; true', 30)
+# 1.15.0: the login screen takes a UTF-8 password (the system's layout,
+# German here). Last, as it ends the session: dominic logs out (openbox
+# --exit), his password is "d, o umlaut, euro sign, e acute" meanwhile (as
+# for the password screen above), a wrong one first, then the right one
+# typed with AltGr, the dead key and a Backspace; then his own again.
+vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "%s" | openssl passwd -6 -stdin); '
+       'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow' % PW8, 30)
+vm.run(as_user('openbox --exit'), 30)
+time.sleep(25)
+check('(1.15.0) logged out: the login screen is back', 'cat /run/my-login/0', 'waiting')
+for k in ('d', 'semicolon', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(8)
+check('... a wrong UTF-8 password: still the login screen', 'cat /run/my-login/0', 'waiting')
+for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(90)
+vm.shot(SHOTS + '/11-utf8-login.png')
+check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace: logged in',
+      'echo STATE=$(cat /run/my-login/0) WM=$(pidof openbox | wc -w)', 'STATE=dominic WM=1')
+vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 
 print('\n== SUMMARY')
 for n, ok, _ in results:
