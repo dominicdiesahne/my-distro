@@ -22,7 +22,7 @@ expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"
 # my-install's functions, as they are
 for f in partfield dos_ext dos_place prim_list is_windows_part dos_convert dos_partuuid \
          dos_convert_write conv_hasname conv_devprefix conv_hdn conv_rewrite conv_what conv_scan \
-         conv_apply conv_isimg conv_imgnote shrunk_start; do
+         conv_apply conv_isimg conv_imgnote shrunk_start img_inroot img_elfok img_tool img_fstab img_dev img_note; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
@@ -35,6 +35,8 @@ die() { echo "DIE: $*"; exit 1; }
 eval "$(declare -f dos_convert_write | sed "s#/tmp/my-install-convert.sfdisk#$W/convert.sfdisk#g")"
 # (and conv_apply its new file in /tmp/my-install-convert.new)
 eval "$(declare -f conv_apply | sed "s#/tmp/my-install-convert.new#$W/convert.new#g")"
+# (1.15.0: and img_note its lists in /tmp/my-install-convert.*)
+eval "$(declare -f img_note | sed "s#/tmp/my-install-convert\.#$W/convert.#g")"
 
 SECTOR=512
 ALIGN=2048
@@ -440,7 +442,8 @@ printf 'DEFAULT_APPEND="resume=/dev/sda44"\n' >"$R/etc/sysconfig/bootloader"
 expect "resume by UUID, PARTUUID, by-uuid path, /dev/sda44: left alone (only fstab is changed)" \
 	"$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | awk '{ print $7 }' | tr '\n' ' ')" "/etc/fstab "
 # the note: for initramfs-tools, dracut and uswsusp files only
-for f in /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/dracut.conf /etc/dracut.conf.d/x.conf /@/etc/initramfs-tools/conf.d/resume; do
+for f in /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/dracut.conf /etc/dracut.conf.d/x.conf /@/etc/initramfs-tools/conf.d/resume \
+         /etc/crypttab /@/etc/crypttab; do
 	conv_isimg "$f" && ok "conv_isimg $f" || bad "conv_isimg $f"
 done
 for f in /etc/fstab /etc/default/grub /etc/kernel/cmdline /boot/loader/entries/x.conf /etc/sysconfig/bootloader /boot/grub/grub.cfg; do
@@ -449,9 +452,91 @@ done
 : >"$W/img.list"
 expect "no note when no such file changed" "$(conv_imgnote "$W/img.list")" ""
 printf '/dev/vda5: /etc/initramfs-tools/conf.d/resume\n' >"$W/img.list"
-expect "the note says update-initramfs, dracut -f, and lists the file (2 lines)" \
-	"$(conv_imgnote "$W/img.list" | grep -c -e 'update-initramfs -u' -e 'dracut -f' -e '  /dev/vda5: /etc/initramfs-tools/conf.d/resume')" 2
+expect "the note says update-initramfs, dracut -f, and lists the file (3 lines)" \
+	"$(conv_imgnote "$W/img.list" | grep -c -e 'update-initramfs -u' -e 'dracut -f' -e '  /dev/vda5: /etc/initramfs-tools/conf.d/resume')" 3
+expect "(1.15.0) ... and why it could not be made again here" \
+	"$(conv_imgnote "$W/img.list" '/dev/vda5: it has no /bin/sh' | grep -c -e 'could not be made again here' -e '^  /dev/vda5: it has no /bin/sh$')" 2
 CONV_N=4
+
+echo "== (1.15.0) the other Linux's initramfs: paths in its root, its programs, its tool, its fstab"
+R=$W/root3
+rm -rf "$R"
+mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc" "$R/boot"
+ln -s usr/bin "$R/bin"
+ln -s /usr/sbin "$R/sbin"                  # absolute: must stay in $R
+printf 'x\n' >"$R/usr/bin/dash"
+ln -s dash "$R/usr/bin/sh"
+printf 'x\n' >"$R/usr/sbin/update-grub2"
+ln -s /usr/sbin/update-grub2 "$R/usr/sbin/update-grub"
+ln -s /etc/passwd "$R/etc/pw"
+ln -s loop2 "$R/etc/loop1"; ln -s loop1 "$R/etc/loop2"
+expect "img_inroot /bin/sh: bin -> usr/bin, sh -> dash" "$(img_inroot "$R" /bin/sh)" /usr/bin/dash
+expect "img_inroot /sbin/update-grub: absolute links stay in the root" "$(img_inroot "$R" /sbin/update-grub)" /usr/sbin/update-grub2
+expect "img_inroot /etc/pw -> /etc/passwd: in the root, not this system's" "$(img_inroot "$R" /etc/pw)" /etc/passwd
+expect "img_inroot /bin/../etc: .. after the link, as the kernel does" "$(img_inroot "$R" /bin/../etc)" /usr/etc
+expect "img_inroot of a missing file: its path" "$(img_inroot "$R" /usr/sbin/nothing)" /usr/sbin/nothing
+img_inroot "$R" /etc/loop1 >/dev/null && bad "img_inroot: a loop of links fails" || ok "img_inroot: a loop of links fails"
+expect "img_inroot with no root (this system's /)" "$(img_inroot "" /)" /
+# ELF headers: this computer's own /bin/sh; a script; an ARM64 program (machine 0xb7); 32-bit x86
+img_elfok "$(img_inroot "" /bin/sh)" && ok "img_elfok: this system's /bin/sh" || bad "img_elfok: this system's /bin/sh"
+img_elfok "$R/usr/bin/dash" && bad "img_elfok: a text file is not a program" || ok "img_elfok: a text file is not a program"
+printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000\267\000' >"$W/arm64"
+img_elfok "$W/arm64" && bad "img_elfok: ARM64 is not for this processor" || ok "img_elfok: ARM64 is not for this processor"
+printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\003\000' >"$W/i386"
+img_elfok "$W/i386" && bad "img_elfok: 32-bit x86 is not" || ok "img_elfok: 32-bit x86 is not"
+printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\076\000' >"$W/x8664"
+img_elfok "$W/x8664" && ok "img_elfok: an x86-64 header" || bad "img_elfok: an x86-64 header"
+img_tool "$R" >/dev/null && bad "img_tool: none" || ok "img_tool: none"
+printf '#!/bin/sh\n' >"$R/usr/bin/dracut"
+img_tool "$R" >/dev/null && bad "img_tool: dracut not executable: none" || ok "img_tool: dracut not executable: none"
+chmod 755 "$R/usr/bin/dracut"
+expect "img_tool: dracut (Fedora, openSUSE)" "$(img_tool "$R")" "dracut -f --regenerate-all"
+printf '#!/bin/sh\n' >"$R/usr/bin/mkinitcpio"; chmod 755 "$R/usr/bin/mkinitcpio"
+expect "img_tool: mkinitcpio before dracut (Arch)" "$(img_tool "$R")" "mkinitcpio -P"
+printf '#!/bin/sh\n' >"$R/usr/sbin/update-initramfs"; chmod 755 "$R/usr/sbin/update-initramfs"
+expect "img_tool: update-initramfs first (Debian, Ubuntu), also through /sbin -> /usr/sbin" "$(img_tool "$R")" "update-initramfs -u -k all"
+cat >"$R/etc/fstab" <<'EOF'
+# / was on /dev/sda4
+/dev/sda5 / ext4 errors=remount-ro 0 1
+UUID=1111-2222 /boot/efi vfat umask=0077 0 1
+LABEL=boot /boot ext4
+/dev/sda6 /home ext4 defaults 0 2
+/dev/sda7 /home ext4 defaults 0 2
+EOF
+expect "img_fstab /" "$(img_fstab "$R/etc/fstab" /)" "/dev/sda5 ext4 errors=remount-ro"
+expect "img_fstab /boot/efi" "$(img_fstab "$R/etc/fstab" /boot/efi)" "UUID=1111-2222 vfat umask=0077"
+expect "img_fstab /boot: no options, defaults" "$(img_fstab "$R/etc/fstab" /boot)" "LABEL=boot ext4 defaults"
+expect "img_fstab /home twice: many" "$(img_fstab "$R/etc/fstab" /home)" many
+expect "img_fstab /usr: none" "$(img_fstab "$R/etc/fstab" /usr)" ""
+# img_dev: the other system's device name with the number, on this disk ($P)
+P_SAVED=$P
+if [ -b /dev/loop0 ]; then
+	P=/dev/loop
+	expect "img_dev /dev/sda0 (that system's name for this disk is /dev/sda): /dev/loop0" "$(img_dev /dev/sda0 /dev/sda)" /dev/loop0
+else
+	echo "(skipped: img_dev's device name case needs a /dev/loop0)"
+fi
+P=/dev/nothere
+for s in "/dev/sda5 -" "/dev/sdb5 /dev/sda" "/dev/sda5x /dev/sda" "/dev/mapper/root /dev/sda" "/dev/sda /dev/sda" \
+         "UUID=a\\x20b -" "LABEL= -" "tmpfs -" "LABEL=no-such-label-at-all-$$ -"; do
+	img_dev ${s% *} ${s##* } >/dev/null && bad "img_dev ${s% *} (prefix ${s##* }) is not found" || ok "img_dev ${s% *} (prefix ${s##* }) is not found"
+done
+# the end's note: made again, and what to do for the others
+printf '/dev/vda5: /etc/initramfs-tools/conf.d/resume\n/dev/vda7: /@/etc/dracut.conf\n' >"$W/convert.initramfs"
+printf '/dev/vda5 ok update-initramfs -u -k all: /boot/initrd.img-6.1.0-9-amd64 /boot/initrd.img-6.1.0-10-amd64\n/dev/vda7 fail: it has no /bin/sh\n' \
+	>"$W/convert.rebuilt"
+NOTE=$(img_note)
+printf '%s\n' "$NOTE" | grep -q -F 'The start-up image (initramfs) of the other system on /dev/vda5 was made again' &&
+	printf '%s\n' "$NOTE" | grep -q -F '(update-initramfs -u -k all)' &&
+	printf '%s\n' "$NOTE" | grep -q -F 'FILE.my-distro-bak: /boot/initrd.img-6.1.0-9-amd64 /boot/initrd.img-6.1.0-10-amd64' &&
+	ok "img_note: vda5's was made again, with the tool and the files" || bad "img_note: vda5's was made again ($NOTE)"
+printf '%s\n' "$NOTE" | grep -q -x -F '  /dev/vda7: it has no /bin/sh' && printf '%s\n' "$NOTE" | grep -q -x -F '  /dev/vda7: /@/etc/dracut.conf' &&
+	! printf '%s\n' "$NOTE" | grep -q -x -F '  /dev/vda5: /etc/initramfs-tools/conf.d/resume' &&
+	ok "img_note: vda7's not, why, and only its file in the note" || bad "img_note: vda7's not ($NOTE)"
+: >"$W/convert.rebuilt"
+expect "img_note: nothing tried (rebuilt list empty): the note for both (2 files)" \
+	"$(img_note | grep -c -x -e '  /dev/vda5: /etc/initramfs-tools/conf.d/resume' -e '  /dev/vda7: /@/etc/dracut.conf')" 2
+P=$P_SAVED
 
 echo "== (1.9.0) conv_rewrite's edges"
 expect "at the line's start and end, twice" "$(printf 'hd0,4,hd0,4 /dev/sda4\n/dev/sda4/dev/sda4\n' | conv_rewrite /dev/sda 0 | tr '\n' ' ')" \

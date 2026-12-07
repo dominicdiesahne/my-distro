@@ -124,7 +124,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   smaller** for it (`ntfsresize`, `resize2fs`; only its end moves). 1.8.0:
   also on an MBR disk with four primary partitions (the last one becomes a
   logical partition; nothing moves; 1.9.0: the other Linux's device names
-  for it get the new number too; 1.14.0: also in its `resume` settings).
+  for it get the new number too; 1.14.0: also in its `resume` settings;
+  1.15.0: and its initramfs is made again, in a chroot of that system).
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -564,10 +565,36 @@ other places that system keeps its hibernation (`resume`) device:
 (`/etc/default/grub`'s `GRUB_CMDLINE_LINUX*` was already covered): a
 `/dev/sdaN` that is provably this disk's gets the new number, anything else
 stays (`resume=UUID=...` and `PARTUUID=` forms never need a change). An
-initramfs may embed the old resume device, and my-install does not rebuild
-it (too risky): when it changed an initramfs-tools, uswsusp or dracut file,
-the log and the install's end say so; in that system run
-`update-initramfs -u` (Debian, Ubuntu) or `dracut -f` once. The old partition table is kept
+initramfs may embed the old resume device. (1.15.0) When my-install changed
+a file that system's initramfs embeds (initramfs-tools, uswsusp or dracut
+settings, or its crypttab; its device name or its PARTUUID), it makes the
+initramfs again itself at the end of the installation, with that system's
+own tool in a chroot of it: its root mounted, `/usr`, `/var` and `/boot`
+too where its fstab has them on partitions of their own, its EFI partition
+(`/boot/efi`, `/efi`) read-only, `/proc`, `/sys` (read-only), `/dev`, a
+fresh `/run` (with udev's database, read-only) and `/tmp`; then
+`update-initramfs -u -k all` (Debian, Ubuntu), `mkinitcpio -P` (Arch) or
+`dracut -f --regenerate-all` (Fedora, openSUSE; not openSUSE's `mkinitrd`,
+which also rewrites the boot loader), at most 20 minutes, its output in the
+log, no network where `unshare -n` can do that. Each initramfs in its
+`/boot` (not rescue or kdump images) is copied first to
+`FILE.my-distro-bak` (mode 600: an initramfs can hold keys; kept where the
+new one differs, put back if anything fails). Only when its fstab's `/` is
+that very partition (and btrfs subvolume): an encrypted or LVM root is never
+touched; only when its `/bin/sh` is a program for this processor (x86-64)
+and runs here, and its `/boot` has room for the copies. Its hooks run as
+root in it, so its boot loader tools (`update-grub`, `grub-mkconfig`,
+`grub-install`, `os-prober`, openSUSE's `update-bootloader`, `efibootmgr`;
+also their `grub2-` names) are replaced for the run by a script that does
+nothing (a read-only bind mount over each): no hook rewrites a boot
+sector, the EFI partition or a boot menu, or mounts this disk's other
+partitions; `efivarfs` isn't there, so no firmware boot entry changes.
+Whatever is still running in it at the end is killed and everything is
+unmounted, also when it fails. If anything does not work (no tool, its tool
+fails or takes too long, no room, another processor, `/boot` not found),
+the old initramfs stays and the install's end says why, and to run
+`update-initramfs -u`, `dracut -f` or `mkinitcpio -P` in that system once.
+The old partition table is kept
 as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
 Linux through its own GRUB menu, on ext4 or btrfs).
@@ -1913,7 +1940,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-keepalive` | Starts a crashed program again (taskbar, daemons, login screen) |
 | `desktop/overlay/etc/init.d/S20zram`, `S46power` | Compressed swap, lid switch |
 | `desktop/overlay/etc/init.d/S35firewall`, `S45sound`, `S48time` | Firewall, sound start values, time sync |
-| `desktop/busybox.fragment` | BusyBox options on top of Buildroot's (ntpd) |
+| `desktop/busybox.fragment` | BusyBox options on top of Buildroot's (ntpd; 1.15.0: `unshare`, for the installer's chroot without network) |
 | `desktop/lazyvim/`, `desktop/package/my-ide/` | The IDE: LazyVim config, and how Neovim and the plugins get into the image |
 | `settings/` | Settings app, Clock app, setup / Users and system (`my-setup`), Wi-Fi (`my-wifi`), VPN (`my-vpn`) and log viewer (`my-logs`) windows, and `settings.c` / `dial.c` that the taskbar and login screen share with them |
 | `history/` | `my-historyd`, `my-undo`, the File history window |
@@ -1996,6 +2023,7 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS,
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
+sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; no VM, root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
@@ -2036,10 +2064,20 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   menus without this disk's UUIDs on a computer with more than one disk),
   or in files other than fstab, crypttab, `/etc/default/grub`, the GRUB
   menu and (1.14.0) the `resume` settings of initramfs-tools, uswsusp,
-  dracut, `/etc/kernel/cmdline`, systemd-boot and openSUSE (an initramfs
-  itself, which is not rebuilt: run `update-initramfs -u` or `dracut -f` in
-  that system once; any other `resume` setting; another system's encrypted
-  root), has to be changed by hand. btrfs over several disks, XFS (it can't
+  dracut, `/etc/kernel/cmdline`, systemd-boot and openSUSE (any other
+  `resume` setting; another system's encrypted root), has to be changed by
+  hand. (1.15.0) Its initramfs is made again in a chroot of it only with
+  `update-initramfs`, `mkinitcpio` or `dracut`, an x86-64 system whose `/`
+  is that partition, and initramfs files in its `/boot`: one kept only on
+  the EFI partition (systemd-boot, a unified kernel image) is not, as the
+  EFI partition is read-only for it (its tool then fails and the old files
+  are put back); a separate `/usr` or `/var` that can't be found, an
+  encrypted or LVM `/boot`, a hook that needs the network or the firmware's
+  boot entries: the install's end says to run `update-initramfs -u` or
+  `dracut -f` there. Its hooks run as root with this computer's `/dev`; only
+  its boot loader tools are switched off, so a hook that writes to disks
+  itself could still do that. A second installation overwrites the
+  `.my-distro-bak` copies. btrfs over several disks, XFS (it can't
   shrink) and BitLocker partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's

@@ -8,7 +8,9 @@
 #      on BIOS computers too, and it can make a partition smaller for it;
 #      1.6.0: logical partitions, encrypted on BIOS computers, btrfs;
 #      1.8.0: an MBR with four primary partitions; 1.9.0: the other
-#      Linux's device names for the partition that becomes logical)
+#      Linux's device names for the partition that becomes logical;
+#      1.15.0: its initramfs made again in a chroot when a setting it
+#      embeds changed)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -492,22 +494,26 @@ conv_scan() {
 
 # (1.14.0) Is file $1 (path in the other system, maybe with a subvolume in
 # front) one whose settings an initramfs embeds (initramfs-tools' resume,
-# uswsusp, dracut)? Then the start-up image has to be made again there.
+# uswsusp, dracut; 1.15.0: crypttab, which initramfs-tools and dracut copy
+# in)? Then the start-up image has to be made again there (img_rebuild).
 conv_isimg() {
 	case "$1" in
-	*/etc/initramfs-tools/conf.d/*|*/etc/uswsusp.conf|*/etc/dracut.conf|*/etc/dracut.conf.d/*) return 0 ;;
+	*/etc/initramfs-tools/conf.d/*|*/etc/uswsusp.conf|*/etc/dracut.conf|*/etc/dracut.conf.d/*|*/etc/crypttab) return 0 ;;
 	esac
 	return 1
 }
 
-# (1.14.0) The note for the log and the end: file $1 lists the changed
-# files that an initramfs embeds ("DEVICE: FILE"); prints nothing if empty.
+# (1.14.0) The note for the end: file $1 lists the changed files that an
+# initramfs embeds ("DEVICE: FILE") of the systems whose initramfs (1.15.0)
+# could not be made again here, $2 why ("DEVICE: WHY" lines, or empty);
+# prints nothing if $1 is empty.
 conv_imgnote() {
 	[ -s "$1" ] || return 0
 	echo "The other system's start-up image (initramfs) may still name the old partition"
-	echo "(its swap partition for hibernation): it is not rebuilt here. Start that system"
-	echo "and run once, as root, 'update-initramfs -u' (Debian, Ubuntu) or 'dracut -f'"
-	echo "(Fedora and others). Changed there:"
+	echo "(its swap partition for hibernation), and it could not be made again here:"
+	[ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/  /'
+	echo "Start that system and run once, as root, 'update-initramfs -u' (Debian, Ubuntu),"
+	echo "'dracut -f' (Fedora, openSUSE) or 'mkinitcpio -P' (Arch). Changed there:"
 	sed 's/^/  /' "$1"
 }
 
@@ -525,6 +531,337 @@ conv_apply() {
 	fi
 	cat /tmp/my-install-convert.new >"$1" || { cat "$1.before-my-install" >"$1"; return 1; }
 	rm -f /tmp/my-install-convert.new
+}
+
+# --- (1.15.0) The other Linux's initramfs, made again in a chroot of it ---------
+# When conv_fix changed a file that the other system's initramfs embeds
+# (conv_isimg), its own tool makes the initramfs again, at the end of the
+# installation: its root mounted (with /usr, /var, /boot as its fstab says;
+# /boot/efi and /efi read-only), /proc, /sys (read-only), /dev, a fresh /run
+# and /tmp, then "chroot ROOT update-initramfs -u -k all" (or mkinitcpio -P,
+# dracut -f --regenerate-all; openSUSE's mkinitrd is not used: it calls
+# update-bootloader). Only when its / is that very partition (an encrypted
+# or LVM root is never touched), its /bin/sh is a program for this kind of
+# processor and runs here, and its /boot has room for a copy of each
+# initramfs (FILE.my-distro-bak, mode 600; put back if anything fails).
+# Its boot loader tools (update-grub, grub-install, os-prober, ...) are
+# replaced for the run by a script that does nothing (bind mounts of
+# /tmp/my-install-img-stub, read-only): no hook can rewrite a boot sector,
+# an EFI partition or a boot menu, or look through this disk's other
+# partitions; /sys/firmware/efi/efivars is not there (no boot entries);
+# no network if unshare can give it none. Anything else: the note at the end.
+
+# Path $2 (absolute) in the system whose root directory is $1, its symbolic
+# links followed as that system sees them (an absolute link stays inside
+# $1). Prints it relative to $1 ("/usr/bin/dash"), whether it exists or not;
+# fails after 40 links.
+img_inroot() {
+	_ir=$1; _todo=$2; _done=""; _nl=0
+	while [ -n "$_todo" ]; do
+		_todo=${_todo#/}
+		_c=${_todo%%/*}
+		if [ "$_c" = "$_todo" ]; then _todo=""; else _todo=${_todo#*/}; fi
+		case "$_c" in
+		''|.) continue ;;
+		..) _done=${_done%/*}; continue ;;
+		esac
+		if [ -L "$_ir$_done/$_c" ]; then
+			_nl=$((_nl + 1))
+			[ "$_nl" -le 40 ] || return 1
+			_l=$(readlink "$_ir$_done/$_c") || return 1
+			case "$_l" in /*) _done="" ;; esac
+			_todo="$_l${_todo:+/$_todo}"
+		else
+			_done="$_done/$_c"
+		fi
+	done
+	printf '%s\n' "${_done:-/}"
+}
+
+# Is the file $1 an ELF program of the same kind as this system's /bin/sh
+# (64 or 32 bits, byte order, processor: x86-64)?
+img_elfok() {
+	_e1=$(od -A n -t x1 -N 20 "$1" 2>/dev/null | tr -d ' \n')
+	_e2=$(od -A n -t x1 -N 20 "$(img_inroot "" /bin/sh)" 2>/dev/null | tr -d ' \n')
+	case "$_e1" in 7f454c46*) ;; *) return 1 ;; esac
+	[ "${#_e1}" = 40 ] && [ "${#_e2}" = 40 ] &&
+		[ "$(printf %s "$_e1" | cut -c9-12,37-40)" = "$(printf %s "$_e2" | cut -c9-12,37-40)" ]
+}
+
+# The tool that makes the initramfs in the system at $1, as its command.
+img_tool() {
+	for _t in "update-initramfs -u -k all" "mkinitcpio -P" "dracut -f --regenerate-all"; do
+		for _d in /usr/sbin /usr/bin /sbin /bin; do
+			_x=$(img_inroot "$1" "$_d/${_t%% *}") || continue
+			[ -f "$1$_x" ] && [ -x "$1$_x" ] && { printf '%s\n' "$_t"; return 0; }
+		done
+	done
+	return 1
+}
+
+# The one entry of fstab $1 for mount point $2: "DEVICE TYPE OPTIONS";
+# nothing if none, "many" if more than one.
+img_fstab() {
+	awk -v mp="$2" '$1 !~ /^#/ && NF >= 3 && $2 == mp { c++; l = $1 " " $3 " " (NF >= 4 ? $4 : "defaults") }
+		END { if (c == 1) print l; else if (c > 1) print "many" }' "$1"
+}
+
+# The device here for fstab's DEVICE $1 (UUID=, PARTUUID=, LABEL=,
+# PARTLABEL=, /dev/disk/by-*/, or /dev/NAMEN when that system's name for
+# this disk is $2, see conv_devprefix; "-": unknown). Exactly one device or
+# it fails.
+img_dev() {
+	_s=$(printf '%s' "$1" | tr -d '"')
+	case "$_s" in
+	UUID=*|PARTUUID=*|LABEL=*|PARTLABEL=*) ;;
+	/dev/disk/by-uuid/*) _s=UUID=${_s##*/} ;;
+	/dev/disk/by-partuuid/*) _s=PARTUUID=${_s##*/} ;;
+	/dev/disk/by-label/*) _s=LABEL=${_s##*/} ;;
+	/dev/disk/by-partlabel/*) _s=PARTLABEL=${_s##*/} ;;
+	/dev/*)
+		[ "$2" != - ] || return 1
+		_num=${_s#"$2"}
+		[ "$_num" != "$_s" ] || return 1
+		case "$_num" in ''|*[!0-9]*) return 1 ;; esac
+		[ -b "$P$_num" ] || return 1
+		printf '%s\n' "$P$_num"
+		return 0 ;;
+	*) return 1 ;;
+	esac
+	case "$_s" in *\\*|*=) return 1 ;; esac
+	_dd=$(blkid -c /dev/null -o device -t "$_s" 2>/dev/null)
+	[ -n "$_dd" ] && [ "$(printf '%s\n' "$_dd" | wc -l)" = 1 ] && [ -b "$_dd" ] || return 1
+	printf '%s\n' "$_dd"
+}
+
+# Makes the initramfs of the Linux whose root is on $1 (in btrfs subvolume
+# $2, or "") again, as described above. In a subshell of its own: its trap
+# unmounts everything (and puts the old initramfs back if anything failed)
+# however it ends. Adds "DEVICE ok TOOL: FILES" or "DEVICE fail: WHY" to
+# /tmp/my-install-convert.rebuilt; details in the log.
+IMG_M=/mnt/other-root
+IMG_TIMEOUT=1200               # seconds for its tool (several kernels, xz, a slow disk)
+img_rebuild() (
+	_dev=$1; _sv=$2; R=$IMG_M$2; _mnts=""; _baks=""; _ok=0
+	img_fail() {
+		echo "+ initramfs of $_dev: not made again: $*" >>"$LOG"
+		echo "$_dev fail: $*" >>/tmp/my-install-convert.rebuilt
+		exit 1
+	}
+	# mount ARGUMENTS... MOUNTPOINT: remembered, for the clean-up
+	img_mount() {
+		for _last; do :; done
+		echo "+ mount $*" >>"$LOG"
+		mount "$@" >>"$LOG" 2>&1 || return 1
+		_mnts="$_last
+$_mnts"
+	}
+	img_cleanup() {
+		trap - EXIT INT TERM HUP
+		# programs that still run in it (a hook that hung, started something)
+		_k=0
+		for _p in /proc/[0-9]*; do
+			case "$(readlink "$_p/root" 2>/dev/null)" in
+			"$IMG_M"|"$IMG_M"/*) kill -9 "${_p#/proc/}" 2>/dev/null && _k=1 ;;
+			esac
+		done
+		[ "$_k" = 1 ] && sleep 2
+		if [ "$_ok" != 1 ]; then
+			printf '%s\n' "$_baks" | while read -r _f; do
+				[ -n "$_f" ] && [ -f "$_f.my-distro-bak" ] || continue
+				mv -f "$_f.my-distro-bak" "$_f" && echo "+ initramfs: put back the old ${_f#"$R"}" >>"$LOG"
+			done
+		fi
+		# (umount writes each filesystem out; no global sync, which can hang
+		# on another filesystem, a FUSE one that doesn't answer)
+		printf '%s\n' "$_mnts" | while read -r _m; do
+			[ -n "$_m" ] || continue
+			umount "$_m" 2>>"$LOG" || umount -l "$_m" 2>>"$LOG"
+		done
+		rm -f /tmp/my-install-img-stub
+	}
+	trap img_cleanup EXIT
+	trap 'exit 1' INT TERM HUP
+
+	echo "+ initramfs of $_dev (subvolume '$_sv'): making it again" >>"$LOG"
+	mkdir -p "$IMG_M" || img_fail "no mount point $IMG_M"
+	_fs=$(blkid -p -s TYPE -o value "$_dev" 2>/dev/null)
+	case "$_fs" in
+	btrfs) img_mount -t btrfs -o subvolid=5 "$_dev" "$IMG_M" ;;
+	ext2|ext3|ext4) img_mount -t "$_fs" "$_dev" "$IMG_M" ;;
+	*) false ;;
+	esac || img_fail "its partition could not be mounted"
+	_ft=$(img_inroot "$R" /etc/fstab) && [ -f "$R$_ft" ] || img_fail "it has no /etc/fstab"
+	_pre=$(conv_devprefix "$R" "${_dev#"$P"}" "$_fs")
+
+	# its / must be this partition (and subvolume): not an encrypted or LVM
+	# root, not a copy of a system's files
+	_e=$(img_fstab "$R$_ft" /)
+	case "$_e" in ''|many) img_fail "its fstab does not say once where / is" ;; esac
+	_spec=${_e%% *}; _e=${_e#* }; _opts=${_e#* }
+	[ "$(img_dev "$_spec" "$_pre")" = "$_dev" ] ||
+		img_fail "its / ($_spec) is not $_dev (encrypted, LVM or elsewhere: not touched)"
+	if [ "$_fs" = btrfs ]; then
+		case ",$_opts," in
+		*,subvolid=*) img_fail "its / is a btrfs subvolume given by number" ;;
+		*,subvol=*) _x=${_opts#*subvol=}; _x=${_x%%,*}; _x=${_x#/} ;;
+		*) _x="" ;;
+		esac
+		[ "$_x" = "${_sv#/}" ] || img_fail "its / is the btrfs subvolume '$_x', not '${_sv#/}'"
+	fi
+
+	# /usr (read-only), /var, /boot and the EFI partition (read-only), if
+	# they are partitions of their own; an EFI partition that isn't found or
+	# is noauto: an empty read-only directory instead
+	for _mp in /usr /var /boot /boot/efi /efi; do
+		_e=$(img_fstab "$R$_ft" "$_mp")
+		[ -n "$_e" ] || continue
+		[ "$_e" != many ] || img_fail "its fstab names $_mp twice"
+		_spec=${_e%% *}; _e=${_e#* }; _type=${_e%% *}; _opts=${_e#* }
+		_d=$(img_inroot "$R" "$_mp") && [ -d "$R$_d" ] || img_fail "its $_mp is not a directory"
+		case "$_mp" in /usr|/boot/efi|/efi) _ro=ro ;; *) _ro=rw ;; esac
+		_x=""
+		case ",$_opts," in *,noauto,*) ;; *) _x=$(img_dev "$_spec" "$_pre") ;; esac
+		if [ -z "$_x" ]; then
+			case "$_mp" in
+			/boot/efi|/efi)
+				img_mount -t tmpfs -o ro,size=64k tmpfs "$R$_d" || img_fail "nothing could be mounted on its $_mp"
+				continue ;;
+			esac
+			img_fail "its $_mp ($_spec) was not found or is noauto"
+		fi
+		[ "$_type" = auto ] && _type=$(blkid -p -s TYPE -o value "$_x" 2>/dev/null)
+		_mo=""
+		[ "$_type" = btrfs ] && _mo=$(printf '%s\n' "$_opts" | tr , '\n' | grep -E '^subvol(id)?=' | tr '\n' , | sed 's/,$//')
+		img_mount -t "$_type" -o "$_ro${_mo:+,$_mo}" "$_x" "$R$_d" || img_fail "its $_mp ($_x) could not be mounted"
+	done
+
+	# its initramfs files in /boot (one filesystem; not rescue or kdump
+	# images, not copies), and room for a copy of each and the new one
+	_b=$(img_inroot "$R" /boot) && [ -d "$R$_b" ] || img_fail "it has no /boot"
+	_list=$(find "$R$_b" -xdev -maxdepth 3 -type f \( -name 'initrd.img-*' -o -name 'initrd-*' -o -name 'initramfs-*' \
+		-o -name initrd \) ! -name '*.my-distro-bak' ! -name '*.before-my-install' ! -name '*.bak' ! -name '*.old*' \
+		! -name '*rescue*' ! -name '*kdump*' 2>/dev/null)
+	[ -n "$_list" ] || img_fail "no initramfs in its /boot"
+	_need=$(printf '%s\n' "$_list" | while read -r _f; do du -k "$_f"; done | awk '{ s += $1 } END { print 2 * s + 16384 }')
+	_free=$(df -k "$R$_b" 2>/dev/null | awk 'END { print $(NF - 2) }')
+	case "$_free" in ''|*[!0-9]*) _free=0 ;; esac
+	[ "$_free" -ge "$_need" ] || img_fail "too little room in its /boot ($_free KB free, $_need KB needed with the copies)"
+
+	# its programs: for this processor, its own /bin/sh, its tool
+	_x=$(img_inroot "$R" /bin/sh) && [ -f "$R$_x" ] || img_fail "it has no /bin/sh"
+	img_elfok "$R$_x" || img_fail "its programs are not for this kind of processor (x86-64)"
+	_tool=$(img_tool "$R") || img_fail "it has no update-initramfs, mkinitcpio or dracut"
+
+	for _v in proc sys dev run tmp; do
+		_d=$(img_inroot "$R" "/$_v") && [ -d "$R$_d" ] || img_fail "it has no /$_v directory"
+		case "$_v" in
+		proc) img_mount -t proc proc "$R$_d" ;;
+		sys) img_mount --bind /sys "$R$_d" && mount -o remount,bind,ro "$R$_d" 2>>"$LOG" ;;
+		dev) img_mount --bind /dev "$R$_d" ;;
+		run)
+			# (udev's database, read-only: dracut asks it about the disks)
+			img_mount -t tmpfs -o mode=755,nosuid,nodev tmpfs "$R$_d" &&
+				{ [ ! -d /run/udev ] || { mkdir -p "$R$_d/udev" && img_mount --bind /run/udev "$R$_d/udev" &&
+					mount -o remount,bind,ro "$R$_d/udev" 2>>"$LOG"; }; } ;;
+		tmp) img_mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$R$_d" ;;
+		esac || img_fail "its /$_v could not be mounted"
+	done
+
+	# its boot loader tools do nothing during the run
+	printf '#!/bin/sh\necho "my-install: ${0##*/} is not run here (the boot loader stays as it is)" >&2\nexit 0\n' \
+		>/tmp/my-install-img-stub && chmod 755 /tmp/my-install-img-stub || img_fail "no /tmp/my-install-img-stub"
+	_bound=" "
+	for _n in update-grub update-grub2 grub-mkconfig grub2-mkconfig grub-install grub2-install os-prober \
+		update-bootloader efibootmgr; do
+		for _d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+			_x=$(img_inroot "$R" "$_d/$_n") || continue
+			[ -f "$R$_x" ] || continue
+			case "$_bound" in *" $_x "*) continue ;; esac
+			_bound="$_bound$_x "
+			img_mount --bind /tmp/my-install-img-stub "$R$_x" && mount -o remount,bind,ro "$R$_x" 2>>"$LOG" ||
+				img_fail "its $_x could not be switched off"
+		done
+	done
+
+	# (no network for it, where unshare can do that)
+	_un=""
+	unshare -n true 2>/dev/null && _un="unshare -n"
+	img_chroot() {
+		echo "+ chroot $R $2 (at most $1 s)" >>"$LOG"
+		env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C TERM=dumb \
+			DEBIAN_FRONTEND=noninteractive GRUB_DISABLE_OS_PROBER=true \
+			timeout -s KILL "$1" $_un chroot "$R" /bin/sh -c "$2" </dev/null >>"$LOG" 2>&1
+	}
+	# (KILL: a TERM can be ignored and BusyBox's timeout does not send a
+	# second signal; what its tool started is killed by img_cleanup, and the
+	# old initramfs files are put back)
+	img_chroot 60 'exit 0' || img_fail "its /bin/sh does not run here"
+
+	# a copy of each (mode 600: an initramfs can hold keys), then the tool
+	while read -r _f; do
+		[ -n "$_f" ] || continue
+		rm -f "$_f.my-distro-bak"
+		(umask 077; cp "$_f" "$_f.my-distro-bak") 2>>"$LOG" || { rm -f "$_f.my-distro-bak"; img_fail "no copy of ${_f#"$R"}"; }
+		_baks="$_baks$_f
+"
+	done <<EOF
+$_list
+EOF
+	echo "      Making the start-up image of the other system on $_dev again ($_tool)"
+	img_chroot "$IMG_TIMEOUT" "$_tool"
+	_rc=$?
+	echo "+ ($_tool: exit code $_rc)" >>"$LOG"
+	[ "$_rc" = 0 ] || img_fail "$_tool did not work (exit code $_rc)"
+	_new=""
+	while read -r _f; do
+		[ -n "$_f" ] || continue
+		if [ ! -s "$_f" ]; then
+			img_fail "$_tool left ${_f#"$R"} empty or took it away"
+		elif cmp -s "$_f" "$_f.my-distro-bak"; then
+			rm -f "$_f.my-distro-bak"
+		else
+			_new="$_new ${_f#"$R"}"
+		fi
+	done <<EOF
+$_baks
+EOF
+	[ -n "$_new" ] || img_fail "$_tool changed no initramfs"
+	_ok=1
+	echo "+ initramfs of $_dev made again:$_new" >>"$LOG"
+	echo "$_dev ok $_tool:$_new" >>/tmp/my-install-convert.rebuilt
+	exit 0
+)
+
+# Each other Linux with such a changed file (/tmp/my-install-convert.initramfs,
+# "DEVICE: FILE", FILE with its subvolume in front): img_rebuild.
+img_rebuild_all() {
+	: >/tmp/my-install-convert.rebuilt
+	[ -s /tmp/my-install-convert.initramfs ] || return 0
+	awk -F': ' '{ f = $2; sub(/\/etc\/.*/, "", f); print $1, (f == "" ? "-" : f) }' /tmp/my-install-convert.initramfs |
+		sort -u >/tmp/my-install-convert.roots
+	while read -r _rd _rs; do
+		[ "$_rs" = - ] && _rs=""
+		img_rebuild "$_rd" "$_rs" </dev/null
+	done </tmp/my-install-convert.roots
+}
+
+# The end's note: which initramfs were made again, and for the others what
+# to do (conv_imgnote).
+img_note() {
+	sed -n 's/^\([^ ]*\) ok \([^:]*\): \(.*\)/\1 \2: \3/p' /tmp/my-install-convert.rebuilt 2>/dev/null |
+		while read -r _d _rest; do
+			echo "The start-up image (initramfs) of the other system on $_d was made again"
+			echo "for that, in that system (${_rest%%:*}); the old one is kept next to it as"
+			echo "FILE.my-distro-bak: ${_rest#*: }"
+		done
+	: >/tmp/my-install-convert.notrebuilt
+	while read -r _l; do
+		grep -q "^${_l%%: *} ok " /tmp/my-install-convert.rebuilt 2>/dev/null ||
+			printf '%s\n' "$_l" >>/tmp/my-install-convert.notrebuilt
+	done </tmp/my-install-convert.initramfs
+	conv_imgnote /tmp/my-install-convert.notrebuilt \
+		"$(sed -n 's/^\([^ ]*\) fail: /\1: /p' /tmp/my-install-convert.rebuilt 2>/dev/null)"
 }
 
 # The free space a partition leaves when it gets GIVE_MB smaller: its first sector
@@ -823,6 +1160,8 @@ conv_check_others() {
 	_old=$(dos_partuuid "$CONV_N")
 	: >/tmp/my-install-convert.refs
 	: >/tmp/my-install-convert.changed
+	: >/tmp/my-install-convert.initramfs
+	: >/tmp/my-install-convert.rebuilt
 	# the filesystem UUIDs of this disk's partitions ("M UUID"), and whether
 	# the computer has no other disk (not counting RAM disks, loop devices,
 	# CD/DVD drives, floppies, device mapper; any size, also read-only ones)
@@ -886,13 +1225,15 @@ conv_fix() {
 			[ "$_pu" = - ] || echo "      $P$_n: $_f uses the new PARTUUID $(dos_partuuid 5)"
 			[ "$_pre$_hd" = -- ] || echo "      $P$_n: $_f uses the new number: ${_what#PARTUUID * -> *, }"
 			echo "$P$_n: $_f ($_what)" >>/tmp/my-install-convert.changed
-			[ "$_pre" != - ] && conv_isimg "$_f" && echo "$P$_n: $_f" >>/tmp/my-install-convert.initramfs
+			# (1.15.0: any change, a PARTUUID too)
+			conv_isimg "$_f" && echo "$P$_n: $_f" >>/tmp/my-install-convert.initramfs
 		else
 			echo "      Could not change $_f on $P$_n: change it there yourself ($_what)"
 		fi
 		umount /mnt/conv-check
 	done
-	conv_imgnote /tmp/my-install-convert.initramfs >>"$LOG"
+	# (1.15.0) made again at the end of the installation (img_rebuild_all)
+	sed 's/^/+ its initramfs embeds (made again at the end): /' /tmp/my-install-convert.initramfs >>"$LOG"
 }
 
 echo
@@ -1554,6 +1895,11 @@ sync
 umount "$T" || die "could not unmount $T"
 [ "$ENCRYPT" = 1 ] && cryptsetup close "$CRYPT_NAME"
 
+# (1.15.0) the other Linux's initramfs, when conv_fix changed a file it
+# embeds: made again in that system (now that my-distro is complete and its
+# EFI files are in place)
+[ "$PLACE" = convert ] && [ -n "$CONV_FIX" ] && [ -s /tmp/my-install-convert.initramfs ] && img_rebuild_all
+
 echo
 echo "Done. my-distro is installed on $DISK."
 [ "$MODE" = beside ] && echo "At every start a menu lets you choose my-distro or the other system."
@@ -1563,7 +1909,7 @@ if [ "$PLACE" = convert ] && [ -s /tmp/my-install-convert.changed ]; then
 	echo "$P$CONV_N is ${P}5 now. Changed for that (the old file is kept next to each as"
 	echo "FILE.before-my-install):"
 	sed 's/^/  /' /tmp/my-install-convert.changed
-	conv_imgnote /tmp/my-install-convert.initramfs
+	img_note
 fi
 [ "$PLACE" = convert ] && [ -n "$CONV_NAMES" ] &&
 	echo "Not changed (see the warning before): $(printf '%s\n' "$CONV_NAMES" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $4 }')"
