@@ -576,7 +576,10 @@ for i in range(0, len(ws), C.sizeof(C.c_long)):
               'ACTIVATED')
         time.sleep(4)
         m = mark()
-        vm.keys('alt-h'); time.sleep(4); vm.keys('down'); time.sleep(5)
+        # (Alt held 400 ms: with QEMU's 100 ms, Alt and H let go at once,
+        # Qt 6 closed the menu again at once; a click or a longer Alt keeps
+        # it open: seen in the VM)
+        vm.keys('alt-h 400'); time.sleep(4); vm.keys('down'); time.sleep(5)
         vm.shot('/tmp/pkg-qdbusviewer-menu.png')
         check('the reader reads the restarted Qt 6 program: Down in its Help menu reads the item',
               'tail -n +%d /tmp/reader.log' % (int(m) + 1), 'About Qt')
