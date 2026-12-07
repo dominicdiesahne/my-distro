@@ -82,7 +82,11 @@ from mydistro import deb_compare  # noqa: E402
 # Switches that only show packages in the menu (no package of their own):
 # BusyBox's for bash & co.; (1.12.0) Qt 5's menu, for qt5base and qt5tools;
 # (1.14.0) Qt 6's, for qt6base and qt6tools (packages-qt6.fragment)
-ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS", "BR2_PACKAGE_QT5", "BR2_PACKAGE_QT6"}
+# (1.14.0) and the CMake version the packages need to be built (Qt 6: 3.29;
+# Buildroot builds its own CMake if the build machine's is older): a build
+# tool's, nothing in the image
+ALLOWED = {"BR2_PACKAGE_BUSYBOX_SHOW_OTHERS", "BR2_PACKAGE_QT5", "BR2_PACKAGE_QT6",
+           "BR2_HOST_CMAKE_AT_LEAST"}
 LIBRARIES = "Libraries"
 
 
