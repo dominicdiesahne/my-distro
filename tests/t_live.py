@@ -513,6 +513,117 @@ vm.keys('ctrl-a'); time.sleep(3)
 m = mark(); vm.keys('right'); time.sleep(4)
 check('... and Right says the character at the cursor (the prompt width is right)', said_line(m), 'S=c/')
 vm.keys('ctrl-u'); time.sleep(2)
+# 1.15.0: the marks also around a prompt of the user's own: BusyBox ash reads
+# ENV (prompt.sh sets it) after ~/.profile, bash /etc/bash.bashrc, zsh /etc/zshrc
+check('the prompt-marks files are there (ash ENV, bash, zsh)',
+      '[ -f /usr/lib/my-distro/prompt-marks.sh ] && [ -f /usr/lib/my-distro/prompt-marks.bash ] && '
+      'grep -q prompt-marks.bash /etc/bash.bashrc && grep -q 133 /etc/zshrc')
+check('a login shell sets ENV to the marks file', 'su dominic -l -c "echo E=\\$ENV"',
+      'E=/usr/lib/my-distro/prompt-marks.sh')
+# (a shell whose PS1 is the user's own, without marks: "sh ownsh" runs one;
+# letters only, the VM's layout is German)
+vm.run("printf 'PS1=\"own> \" exec sh -i\\n' > /home/dominic/ownsh; chown dominic /home/dominic/ownsh", 30)
+vm.type('cd\n'); time.sleep(2)
+vm.type('sh ownsh\n'); time.sleep(4)
+vm.type('echo own shell\n'); time.sleep(4)
+vm.keys('ctrl-l'); time.sleep(3)
+m = mark(); vm.keys('up'); time.sleep(4)
+check('a PS1 of the user\'s own in ash: after Ctrl+L Up says only the command (ENV put the marks in)',
+      said_line(m), 'S=echo own shell/')
+vm.keys('ctrl-u'); time.sleep(2)
+vm.type('exit\n'); time.sleep(3)
+if 'HAVE' + 'BASH' in vm.run('[ -x /bin/bash ] && echo HAVE""BASH; true', 30):
+    # bash (a package): a PS1 of the user's own in ~/.bashrc, a bash that
+    # isn't a login shell: /etc/bash.bashrc's PROMPT_COMMAND puts the marks in
+    vm.run("printf 'PS1=\"own bash> \"\\n' > /home/dominic/.bashrc; chown dominic /home/dominic/.bashrc", 30)
+    vm.type('bash\n'); time.sleep(4)
+    vm.type('echo own bash\n'); time.sleep(4)
+    vm.keys('ctrl-l'); time.sleep(3)
+    m = mark(); vm.keys('up'); time.sleep(4)
+    check('a PS1 of the user\'s own in ~/.bashrc: after Ctrl+L Up says only the command',
+          said_line(m), 'S=echo own bash/')
+    vm.keys('ctrl-u'); time.sleep(2)
+    vm.type('exit\n'); time.sleep(3)
+    vm.run('rm -f /home/dominic/.bashrc', 30)
+else:
+    print('SKIP bash with a PS1 of its own (bash is a package, not in this image)', flush=True)
+vm.run('rm -f /home/dominic/ownsh', 30)
+# 1.15.0: a click in the terminal reads the line clicked, a double click the
+# word, a drag what it selected (my-reader hands the pointer to my-term's fifo
+# /run/user/1000/my-term.WINDOWID). The clicks through XTEST, into the cells
+# of xterm's text window (80 x 20, a border of 2: /tmp/termclick.py)
+TERMCLICK_TOOL = '''#!/usr/bin/python3
+# termclick.py COL ROW [N [COL2 ROW2]]: N clicks (1) at the cell COL, ROW of
+# the xterm that runs my-term (its window: my-term's fifo), the last one let
+# go at COL2, ROW2 (a drag)
+import ctypes, glob, sys, time
+a = [int(v) for v in sys.argv[1:]]
+col, row, n = a[0], a[1], a[2] if len(a) > 2 else 1
+end = (a[3], a[4]) if len(a) > 4 else (col, row)
+wid = int(glob.glob("/run/user/1000/my-term.*")[0].rsplit(".", 1)[1])
+P, U, I = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
+x = ctypes.CDLL("libX11.so.6"); xt = ctypes.CDLL("libXtst.so.6")
+x.XOpenDisplay.restype = P; x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XDefaultRootWindow.restype = U; x.XDefaultRootWindow.argtypes = [P]
+x.XQueryTree.argtypes = [P, U, ctypes.POINTER(U), ctypes.POINTER(U), ctypes.POINTER(ctypes.POINTER(U)), ctypes.POINTER(ctypes.c_uint)]
+x.XGetGeometry.argtypes = [P, U, ctypes.POINTER(U), ctypes.POINTER(I), ctypes.POINTER(I), ctypes.POINTER(ctypes.c_uint),
+                           ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+x.XTranslateCoordinates.argtypes = [P, U, U, I, I, ctypes.POINTER(I), ctypes.POINTER(I), ctypes.POINTER(U)]
+x.XSync.argtypes = [P, I]
+xt.XTestFakeMotionEvent.argtypes = [P, I, I, I, U]
+xt.XTestFakeButtonEvent.argtypes = [P, ctypes.c_uint, I, U]
+dpy = x.XOpenDisplay(None)
+root = x.XDefaultRootWindow(dpy)
+def size(w):
+    r, gx, gy, ww, wh, bw, d = U(), I(), I(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    x.XGetGeometry(dpy, w, ctypes.byref(r), ctypes.byref(gx), ctypes.byref(gy), ctypes.byref(ww), ctypes.byref(wh),
+                   ctypes.byref(bw), ctypes.byref(d))
+    return ww.value, wh.value
+# the text window: the largest child of WINDOWID (xterm's vt100), else itself
+r, p, kids, nk = U(), U(), ctypes.POINTER(U)(), ctypes.c_uint()
+x.XQueryTree(dpy, wid, ctypes.byref(r), ctypes.byref(p), ctypes.byref(kids), ctypes.byref(nk))
+win = max([kids[i] for i in range(nk.value)] or [wid], key=lambda k: size(k)[0] * size(k)[1])
+w, h = size(win)
+ox, oy, c = I(), I(), U()
+x.XTranslateCoordinates(dpy, win, root, 0, 0, ctypes.byref(ox), ctypes.byref(oy), ctypes.byref(c))
+fw, fh = (w - 4) // 80, (h - 4) // 20
+def at(cc, rr):
+    xt.XTestFakeMotionEvent(dpy, -1, ox.value + 2 + cc * fw + fw // 2, oy.value + 2 + rr * fh + fh // 2, 0)
+    x.XSync(dpy, 0); time.sleep(0.1)
+at(col, row)
+for i in range(n):
+    xt.XTestFakeButtonEvent(dpy, 1, 1, 0); x.XSync(dpy, 0); time.sleep(0.05)
+    if i == n - 1 and end != (col, row):
+        for k in range(1, 6):
+            at(col + (end[0] - col) * k // 5, row + (end[1] - row) * k // 5)
+    xt.XTestFakeButtonEvent(dpy, 1, 0, 0); x.XSync(dpy, 0); time.sleep(0.05)
+print("CLICKED %d %d in %dx%d (cells %dx%d)" % (col, row, w, h, fw, fh))
+'''
+b64 = base64.b64encode(TERMCLICK_TOOL.encode()).decode()
+vm.run('rm -f /tmp/tool.b64', 30)
+for i in range(0, len(b64), 600):
+    vm.run('printf %s ' + b64[i:i + 600] + ' >> /tmp/tool.b64', 30)
+vm.run('base64 -d /tmp/tool.b64 > /tmp/termclick.py; chmod 755 /tmp/termclick.py', 30)
+check('my-term made the click fifo for its window', 'ls /run/user/1000/', 'my-term.')
+vm.type('clear\n'); time.sleep(3)
+vm.type('echo alpha beta gamma\n'); time.sleep(4)   # (row 0: the command, row 1: its output)
+def term_click(args, name):
+    m = mark()
+    check(name + ' (the click)', as_user('python3 /tmp/termclick.py ' + args), 'CLICKED')
+    time.sleep(4)
+    return m
+m = term_click('3 1', 'terminal: a click on a line')
+check('... reads the line clicked', said_line(m), 'S=alpha beta gamma/')
+m = term_click('7 1 2', 'terminal: a double click on a word')
+check('... says the word, selected', said_line(m), 'S=beta selected/')
+m = term_click('0 1 1 4 1', 'terminal: a drag over a word')
+check('... says what it selected', said_line(m), 'S=alpha selected/')
+m = term_click('2 1 3', 'terminal: a triple click')
+check('... says the line, selected', said_line(m), 'S=alpha beta gamma selected/')
+m = mark(); vm.keys('ctrl-shift-end'); time.sleep(4)
+check('... the shell\'s cursor stayed on the command line (Ctrl+Shift+End: the prompt)',
+      said_line(m), 'S=dominic@')
+vm.shot(SHOTS + '/05f-terminal-click.png')
 # no echo (a password): caret keys and Backspace say nothing
 layout = re.findall(r'layout:\s+(\S+)', vm.run(as_user('setxkbmap -query'), 30))
 vm.run(as_user('setxkbmap us'), 30)

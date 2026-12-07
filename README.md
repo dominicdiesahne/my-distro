@@ -842,6 +842,39 @@ in the session's language:
   escape sequences). A shell without markers, or a `PS1` of the user's own,
   is read as before.
 
+  (1.15.0) The markers also come with a prompt of the user's own: BusyBox
+  ash reads `ENV` (`/usr/lib/my-distro/prompt-marks.sh`, set by
+  `prompt.sh` unless `ENV` is set already) as an interactive shell starts,
+  after `~/.profile`, and puts them around a `PS1` set there or inherited
+  without them. bash (a package) puts them back before each prompt, like
+  the shell integration of VS Code or WezTerm
+  (`/usr/lib/my-distro/prompt-marks.bash`, from `prompt.sh` in login shells
+  and from `/etc/bash.bashrc` in the others: bash is built to read it, as
+  Debian's is): its `PROMPT_COMMAND` runs after the user's own commands
+  there (kept, as a string or bash 5.1's array, and moved back to the end
+  when the user's own are appended after it), so a `PS1` set in
+  `~/.bashrc` or anew before each prompt by a prompt program gets them too.
+  zsh (a package) does the same from `/etc/zshrc` (`precmd_functions`); a
+  `PS1` it inherits in bash's notation (`\u@\h`, shown as it is before)
+  becomes the desktop's prompt in zsh's. A `PS1` that has them is left as
+  it is, so nothing is doubled.
+
+  (1.15.0) A click in the terminal reads the line clicked, as a click in a
+  text does in other programs; a drag, a double click (a word) or a triple
+  click (the line) what it selected ("beta selected", "space selected":
+  only blanks), once the button is let go. A single or double click is
+  read after xterm's double-click time (250 ms), so a double click says
+  only the word and a triple click only the line. The review line goes to the line clicked (Ctrl+Shift+Up / Down go
+  on from there). It is only read: the shell's cursor doesn't move (a click
+  doesn't move it in xterm either). `my-term` has no connection to the X
+  server; the reader, which sees every mouse button (XInput 2 raw events),
+  writes where the pointer is in the window under it to `my-term`'s fifo
+  (`my-term.WINDOWID` in `XDG_RUNTIME_DIR`), and `my-term` finds the cell
+  from xterm's cell size (the window size in pixels xterm gives the
+  program with the rows and columns) and its border. A program that takes
+  the mouse itself (mouse tracking: mc, htop with the mouse) gets the click
+  as before and it isn't read, unless Shift is held (then xterm selects).
+
 Windows that run as root (Users and system, Disks, the Software app's
 installer) are read too (1.3.0): while the reader runs, `my-admin` lets
 them talk to the accessibility bus (at-spi2 lets root in), which it
@@ -950,6 +983,7 @@ key that moved it, like NVDA:
 | a drag, a double click, Shift+click | what got selected, once the button is let go |
 | (1.13.0) the program itself: a page's script, Find next (F3, Ctrl+G), Ctrl+Z / Ctrl+Y, any key that neither moves the caret nor edits | the line it put the caret on, or what it selected ("abc selected", all of it) |
 | (1.14.0) a Find bar: the focus in its field, the match selected in another text of the window (a letter typed, Enter for the next match) | the letter, then the line of the match (in a page: its paragraph, and the reading line goes there) |
+| (1.15.0) in a terminal: a click / a drag, a double or triple click | the line clicked / what got selected (`my-term`, see above) |
 
 A click that also gives the text the focus says only the focus (the field
 and its text, as before), not the line once more; what it selected, if
@@ -1788,7 +1822,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader |
 | `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; 1.13.0: or the program itself; tested on the host) |
-| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line; 1.14.0: where it starts, from the shell's prompt markers) |
+| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line; 1.14.0: where it starts, from the shell's prompt markers; 1.15.0: the line clicked, what a drag selected) |
+| `desktop/overlay/etc/profile.d/prompt.sh`, `desktop/overlay/usr/lib/my-distro/prompt-marks.sh`, `prompt-marks.bash`, `desktop/overlay/etc/bash.bashrc`, `desktop/overlay/etc/zshrc`, `desktop/patches/bash/` | The prompt and its markers for my-term (1.14.0); (1.15.0) put back around a prompt of the user's own in ash (`ENV`), bash (`PROMPT_COMMAND`; bash built to read `/etc/bash.bashrc`) and zsh (`precmd`) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
 | `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
@@ -1909,7 +1944,7 @@ bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password scree
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
-bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
+bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
@@ -1988,10 +2023,20 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   isn't on the accessibility bus) (1.13.0)
   `my-term` reads the caret on a command line from its copy of the screen
   by the keys bash and BusyBox ash use; a program with other line-editing
-  keys, a click, or (1.14.0: only without the shell's prompt markers,
-  OSC 133: a shell or `PS1` of the user's own) a command line it can't tell
-  from the prompt (after the screen was cleared: then the whole line,
-  prompt and all) are read less well. A
+  keys, or (1.14.0: only without the shell's prompt markers,
+  OSC 133; 1.15.0: they are put back around a `PS1` of the user's own in
+  ash, bash and zsh, but not in other shells, not in ash around a `PS1` set
+  at the prompt or with an `ENV` of the user's own, not in bash when
+  `PROMPT_COMMAND` is set without keeping what it had) a command line it
+  can't tell from the prompt (after the screen was cleared: then the whole
+  line, prompt and all) are read less well. (1.15.0) A click reads the
+  line and a drag the selection from `my-term`'s copy of the screen: not
+  while xterm shows its scrollback (scrolled up with Shift+Page Up or the
+  wheel: the line at that place on the current screen is read), not with
+  a scroll bar of xterm's on the left (not on by default; the columns are
+  off by its width) or another `internalBorder`; the right button (xterm
+  extends the selection with it) isn't read; xterm's character classes are taken as they are by default
+  (letters, digits, "_"). A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
