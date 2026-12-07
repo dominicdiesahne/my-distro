@@ -348,6 +348,16 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   `"` `'` `\` `:` `*` `?` `<` `>` `|` `~`, control characters) mounts the
   whole share as before and opens the share's top folder (with a note for
   `..`); `my-power mount-share` refuses such paths itself (exit code 2).
+  (1.15.0) In the mount point's name a space, `$` and `%` are written
+  `%20`, `%24` and `%25` (`/media/nas-My%20Share%24~a%20b`), so different
+  names never get the same mount point: before, a space and `$` were both
+  `_`, and `a b` and `a_b` got `-2`. Names without those characters stay as
+  they were. A share mounted before the update under the old name (with `_`)
+  is still recognised (`my-share` reads the source in `/proc/mounts`, and
+  `my-power` looks at the old name too), so it is reused, not mounted twice.
+  A name that would be longer than 250 bytes once written this way isn't
+  mounted on its own: the folder above (at last the whole share) is, and the
+  rest is opened inside it. Test: `bash tests/t_share_path.sh`.
   **Sharing** (Start menu, `settings/my-sharing.c`): shares a
   folder of your home and the printers with the other computers of your
   network (Samba, installed from the Software app when you first switch it
@@ -1436,8 +1446,9 @@ What happens (`/usr/bin/my-update`, a Python script):
    started again as the autostart does (`my-keepalive pcmanfm --desktop`;
    `my-keepalive` restarts it by itself after a kill, and then it is not
    started twice). Windows open (or the windows can't be counted): it is left
-   alone and looked at again every 20 seconds, for at most 8 hours, so it is
-   restarted when the last window closes. Undoing an update does the same.
+   alone and looked at again every 2 seconds (1.15.0; it was 20), for at
+   most 24 hours (8), so it is restarted within moments of the last window
+   closing. Undoing an update does the same.
    Test: `bash tests/t_restart_pcmanfm.sh`.
 
 **Undo an update.** Before a file is replaced, the updater keeps the old
@@ -1906,11 +1917,11 @@ bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); no VM, no root
-bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
+bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
-bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
+bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -2107,12 +2118,15 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   inside the share only (since 1.12.0 a file in it is selected); since
   1.13.0 they mount only that folder, not the whole share (the whole share
   only if the server refuses the folder, or the link has `..` or odd
-  characters in it). Two folders whose names differ only by `_` for a
-  space or `$` get `-2` after the second mount's name. (1.13.0) The update
-  restarts a PCManFM from before it when it has no window open; while one
-  with a window open still runs (until its last window closes, or the
-  restart the update asks for), a link to a file opens its folder without
-  selecting it.
+  characters in it). (1.15.0) A share or folder with a space, `$` or `%`
+  in its name is mounted under a name with `%20`, `%24` or `%25` (before, a
+  space and `$` were `_` and clashing names got `-2`); a share mounted under
+  the old name stays under it until it is ejected. (1.13.0, 1.15.0) The
+  update restarts a PCManFM from before it as soon as it has no window open
+  (a watcher looks every 2 seconds, up to 24 hours); until its last window
+  closes (or the restart the update asks for) a link to a file opens its
+  folder without selecting it, and if the windows can't be counted (no
+  window manager that lists them) it is not restarted before you log out.
 
 ## License
 

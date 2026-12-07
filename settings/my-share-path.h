@@ -63,6 +63,29 @@ static char *share_clean_sub(const char *rest)
 	return g_string_free(out, FALSE);
 }
 
+/* 1.15.0: the mount point of the share UNC ("//server/share[/sub/dir]") as
+ * my-power (mount_name) makes it: /media/server-share~sub~dir. A space, $
+ * and % in a name become %20, %24 and %25, so different names never share a
+ * mount point (names without them stay as they are). LEGACY: the name
+ * before 1.15.0, where a space and $ became _; a share mounted that way
+ * before an update is still found under it. g_free it. */
+static char *share_mount_name(const char *unc, gboolean legacy)
+{
+	GString *o = g_string_new("/media/");
+	const char *slash = strchr(unc + 2, '/');
+
+	for (const char *c = unc + 2; *c; c++)
+		if (*c == '/')
+			g_string_append_c(o, c == slash ? '-' : '~');
+		else if (legacy && (*c == ' ' || *c == '$'))
+			g_string_append_c(o, '_');
+		else if (!legacy && (*c == ' ' || *c == '$' || *c == '%'))
+			g_string_append_printf(o, "%%%02X", (unsigned char)*c);
+		else
+			g_string_append_c(o, *c);
+	return g_string_free(o, FALSE);
+}
+
 /* /proc/mounts writes a space, tab, newline and backslash as \040 \011 \012
  * \134: back to the characters (g_free) */
 static char *share_unescape(const char *s)

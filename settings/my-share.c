@@ -147,17 +147,11 @@ static char *server_of(const char *in, char **user)
 	return out;
 }
 
-/* Where my-power mounts it: /media/SERVER-SHARE (spaces and $ as _) */
-static char *mount_dir(const char *unc)
+/* Where my-power mounts it: /media/SERVER-SHARE (1.15.0: a space and $ as
+ * %20 and %24; LEGACY: as _, how it was before) */
+static char *mount_dir(const char *unc, gboolean legacy)
 {
-	char *d = g_strdup_printf("/media/%s", unc + 2), *c;
-
-	for (c = d + 7; *c; c++)
-		if (*c == '/')
-			*c = '-';
-		else if (*c == ' ' || *c == '$')
-			*c = '_';
-	return d;
+	return share_mount_name(unc, legacy);
 }
 
 static int is_mounted(const char *dir)
@@ -195,13 +189,20 @@ static char *find_mount(const char *unc, const char *rest, char **open_rest)
 		g_free(text);
 	}
 	if (!dir) {
-		char *whole = mount_dir(unc);
+		char *whole = mount_dir(unc, FALSE), *old = mount_dir(unc, TRUE);
 
+		/* (the name before 1.15.0: a share mounted before an update) */
 		if (is_mounted(whole)) {
 			dir = whole;
+			whole = NULL;
+		} else if (is_mounted(old)) {
+			dir = old;
+			old = NULL;
+		}
+		if (dir)
 			inside = g_strdup(sub ? sub : "");
-		} else
-			g_free(whole);
+		g_free(whole);
+		g_free(old);
 	}
 	if (dir)
 		*open_rest = sub ? inside : g_strdup(rest ? rest : "");

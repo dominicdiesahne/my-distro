@@ -134,6 +134,19 @@ echo 1 > "$W/count"
 sh "$RP" --wait; same "--wait: exit 0 after the window closed" "$?" 0
 same "--wait: ended" "$(alive $FP && echo yes || echo no)" no
 same "--wait: started" "$(started)" 1
+# 1.15.0: the default look is every 2 seconds, so the restart follows the
+# last window closing within a few seconds (before: 20)
+same "default: a look every 2 seconds" "$(sed -n 's/^STEP=\${MY_RESTART_WAIT:-\([0-9]*\)}.*/\1/p' "$RP")" 2
+same "default: gives up after 24 hours" "$(sed -n 's/^LIMIT=\${MY_RESTART_LIMIT:-\([0-9]*\)}.*/\1/p' "$RP")" 43200
+reset
+fake_proc a "pcmanfm --desktop" "$OLD"
+echo 1 > "$W/count"
+( sleep 1; echo 0 > "$W/count" ) &
+t0=$(date +%s)
+env -u MY_RESTART_WAIT sh "$RP" --wait; same "--wait (default step): exit 0" "$?" 0
+t1=$(date +%s)
+same "--wait (default step): restarted within 5 s of the window closing" "$([ $((t1 - t0)) -le 5 ] && echo yes || echo "no, $((t1 - t0)) s")" yes
+same "--wait (default step): started" "$(started)" 1
 # ... gives up after its limit
 reset
 fake_proc a "pcmanfm --desktop" "$OLD"

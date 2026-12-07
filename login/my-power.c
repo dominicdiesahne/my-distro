@@ -247,6 +247,41 @@ static int mount_effective(const char *dir, char *eff, size_t n)
 	return found;
 }
 
+/* 1.15.0: the mount point of //server/share[/sub/dir]:
+ * /media/server-share~sub~dir. A space, $ and % become %20, %24 and %25
+ * (LEGACY: as before 1.15.0, a space and $ became _, nothing else did).
+ * Returns 0 if it doesn't fit in a file name (250 bytes, leaving room for
+ * -2). The same rule as share_mount_name in settings/my-share-path.h. */
+#define MOUNT_NAME_MAX 250
+static int mount_name(const char *unc, int legacy, char *out, size_t n)
+{
+	const char *slash = strchr(unc + 2, '/');
+	size_t len = 7;
+
+	if (!slash || n < 8)
+		return 0;
+	memcpy(out, "/media/", 7);
+	for (const char *c = unc + 2; *c; c++) {
+		char e[4] = { *c, 0, 0, 0 };
+		size_t k = 1;
+
+		if (*c == '/')
+			e[0] = c == slash ? '-' : '~';
+		else if (legacy && (*c == ' ' || *c == '$'))
+			e[0] = '_';
+		else if (!legacy && (*c == ' ' || *c == '$' || *c == '%')) {
+			snprintf(e, sizeof e, "%%%02X", (unsigned char)*c);
+			k = 3;
+		}
+		if (len - 7 + k > MOUNT_NAME_MAX || len + k >= n)
+			return 0;
+		memcpy(out + len, e, k);
+		len += k;
+	}
+	out[len] = '\0';
+	return 1;
+}
+
 /* One try: mounts UNC (//server/share or //server/share/sub/dir) at a folder
  * in /media, put in DIR: /media/SERVER-SHARE~sub~dir. Returns 0 (mounted, or
  * the same one mounted already), 1 if it failed, with *errnum the number in
@@ -254,22 +289,26 @@ static int mount_effective(const char *dir, char *eff, size_t n)
 static int mount_one(const char *unc, const char *opts, const char *pass, uid_t uid, gid_t gid,
                      char *dir, size_t dirsize, int *errnum, char *err, size_t errsize)
 {
-	char base[PATH_MAX], eff[PATH_MAX];
-	const char *slash = strchr(unc + 2, '/');
+	char base[PATH_MAX], legacy[PATH_MAX], eff[PATH_MAX];
 	int fds[2], st, tries, n = 0;
 	pid_t pid;
 
 	*errnum = 0;
 	err[0] = '\0';
-	/* /media/server-share~sub~dir (spaces and $ as _); a different mount
-	 * with the same name (a folder "a b" and one "a_b") makes -2, -3, ... */
-	snprintf(base, sizeof base, "/media/%s", unc + 2);
-	for (char *c = base + 7; *c; c++)
-		if (*c == '/')
-			*c = '~';
-		else if (*c == ' ' || *c == '$')
-			*c = '_';
-	base[7 + (slash - unc - 2)] = '-';      /* server-share */
+	/* 1.15.0: different names never get the same mount name (a space, $
+	 * and % are %20, %24, %25), so there is no -2 for "a b" and "a_b".
+	 * The -2, -3, ... stays for anything else that sits at the name. */
+	if (!mount_name(unc, 0, base, sizeof base)) {
+		snprintf(err, errsize, "The share's or folder's name is too long.\n");
+		*errnum = 22;                   /* so the folder above is tried */
+		return 1;
+	}
+	/* mounted before 1.15.0 under the old name (space and $ as _)? use it */
+	if (mount_name(unc, 1, legacy, sizeof legacy) && strcmp(legacy, base) != 0 &&
+	    mount_effective(legacy, eff, sizeof eff) && eff[0] && strcasecmp(eff, unc) == 0) {
+		snprintf(dir, dirsize, "%s", legacy);
+		return 0;
+	}
 	for (tries = 1; tries <= 9; tries++) {
 		if (tries == 1)
 			snprintf(dir, dirsize, "%s", base);
