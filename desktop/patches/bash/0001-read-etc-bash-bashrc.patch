@@ -1,0 +1,21 @@
+From: my-distro
+Subject: [PATCH] read /etc/bash.bashrc in interactive shells
+
+1.15.0: an interactive bash that isn't a login shell (bash typed in a
+terminal) reads /etc/bash.bashrc before ~/.bashrc, as Debian's and Arch's
+bash do. my-distro's /etc/bash.bashrc puts the semantic prompt marks
+(OSC 133) that my-term, the screen reader in terminals, finds the command
+line by around any prompt (/usr/lib/my-distro/prompt-marks.bash); login
+shells get them from /etc/profile.d/prompt.sh.
+---
+--- a/config-top.h
++++ b/config-top.h
+@@ -97,7 +97,7 @@
+ #define DEFAULT_BASHRC "~/.bashrc"
+
+ /* System-wide .bashrc file for interactive shells. */
+-/* #define SYS_BASHRC "/etc/bash.bashrc" */
++#define SYS_BASHRC "/etc/bash.bashrc"
+
+ /* System-wide .bash_logout for login shells. */
+ /* #define SYS_BASH_LOGOUT "/etc/bash.bash_logout" */

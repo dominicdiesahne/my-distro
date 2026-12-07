@@ -12,5 +12,16 @@ PS1='\[\e[1;36m\]\u@\h\[\e[0m\]:\[\e[1;94m\]\w\[\e[0m\]\$ '
 case "$TERM" in
 xterm*)
 	PS1='\[\e]133;D;$?\a\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
+	# 1.15.0: also around a prompt of the user's own: bash puts them back
+	# before each prompt (PROMPT_COMMAND), see the file
+	if [ -n "${BASH_VERSION-}" ] && [ -r /usr/lib/my-distro/prompt-marks.bash ]; then
+		. /usr/lib/my-distro/prompt-marks.bash
+	fi
 	;;
 esac
+# 1.15.0: BusyBox ash reads ENV as an interactive shell starts, after
+# ~/.profile: it puts the marks around a PS1 set there (in xterm only, see
+# the file). Not if ENV is set already (the user's own).
+if [ -z "${ENV-}" ] && [ -r /usr/lib/my-distro/prompt-marks.sh ]; then
+	export ENV=/usr/lib/my-distro/prompt-marks.sh
+fi

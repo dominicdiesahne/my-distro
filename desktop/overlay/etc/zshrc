@@ -1,0 +1,29 @@
+# /etc/zshrc (1.15.0): read by every interactive zsh, before ~/.zshrc.
+#
+# A PS1 inherited from the login shell (BusyBox ash's or bash's, exported by
+# /etc/profile: \u@\h with \[ \]) would be shown as it is, backslashes and
+# all; zsh writes prompts its own way, so it becomes the desktop's prompt in
+# zsh's notation (user@host:folder$ in teal and light blue).
+case "$PS1" in
+*'\['* | *'\u'* | *'\w'*)
+	PS1=$'%{\e[1;36m%}%n@%m%{\e[0m%}:%{\e[1;94m%}%~%{\e[0m%}%(!.#.$) '
+	;;
+esac
+# The semantic prompt marks (OSC 133: D;status, A, B) my-term (the screen
+# reader in terminals) finds the command line by, as in bash
+# (/usr/lib/my-distro/prompt-marks.bash): before each prompt, around PS1 if
+# it lacks them (a prompt of the user's own, a theme's), from the last of
+# precmd_functions (it moves back to the end if others are added after it).
+# Only in xterm; %{ %} keep them out of the prompt's width.
+case "$TERM" in
+xterm*)
+	__my_prompt_marks() {
+		[[ $PS1 == *'133;B'* ]] ||
+			PS1=$'%{\e]133;D;%?\a\e]133;A\a%}'"$PS1"$'%{\e]133;B\a%}'
+		[[ ${precmd_functions[-1]} == __my_prompt_marks ]] ||
+			precmd_functions=(${precmd_functions:#__my_prompt_marks} __my_prompt_marks)
+	}
+	typeset -ga precmd_functions
+	precmd_functions=(${precmd_functions:#__my_prompt_marks} __my_prompt_marks)
+	;;
+esac
