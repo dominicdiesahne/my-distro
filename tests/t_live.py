@@ -1943,6 +1943,52 @@ vm.run(procs('my-perms-prompt --user') + '[ -n "$P" ] && kill -9 $P', 30)
 time.sleep(15)
 check('... killed (kill -9): cancelled (6), console 7 back', STATE, 'RC=6 VT=tty7 N=1')
 check('... its X server ended with it', procs('Xorg :20 vt12') + 'echo N=$(echo $P | wc -w)', 'N=0')
+# 1.15.0: the password takes any character the session's layout types (the
+# live system's German one: o umlaut and a umlaut on their own keys, the
+# euro sign with AltGr, e acute with the dead key), as UTF-8; Backspace takes
+# away a whole character; none of it is said. dominic's password is one
+# with such characters meanwhile (openssl's hash of its UTF-8 bytes; the
+# serial line stays ASCII: printf), then his own again. The Settings app's
+# dialog ("my-perms set") takes it too.
+PW8 = 'd\\303\\266\\342\\202\\254\\303\\251'          # (for printf: d, o umlaut, euro sign, e acute)
+vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "%s" | openssl passwd -6 -stdin); '
+       'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow' % PW8, 30)
+check('(1.15.0) a UTF-8 password: the dialog\'s way (my-perms set) takes it',
+      as_user('{ printf "%s\\n"; grep -v "^#" %s; } | my-perms set; echo RC=$?' % (PW8, PERMS)), 'RC=0')
+ask_start()
+check('... on the screen: (it is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+check('... its X server has the session\'s layout (its keyboard section)',
+      'grep -q "Applying InputClass \\"my-perms-prompt keyboard\\"" /var/log/Xorg.perms-prompt.log && '
+      'grep -q -i "xkb_*layout\\" \\"de\\"" /var/log/Xorg.perms-prompt.log && echo LAYOUT=session', 'LAYOUT=session')
+for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(15)
+check('... d, o umlaut, AltGr+E (euro), the dead key and e (e acute), a umlaut and Backspace: '
+      'the right password, saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
+check('... none of its characters said', 'echo SAID=$(grep -c -e "$(printf "\\303\\266")" -e "$(printf "\\342\\202\\254")" '
+      '-e "$(printf "\\303\\251")" /run/my-login/perms-prompt-speech.log)', 'SAID=0')
+# 1.15.0: a keyboard and a mouse plugged in while the screen is shown work:
+# QEMU's USB ones added then (device_add); its X server adds them (udevd's
+# events relayed into its network namespace: its log), with the session's
+# layout, and the password is typed again (QEMU sends the keys to the
+# keyboard added last)
+ask_start()
+check('a keyboard plugged in while the screen is shown: (it is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+vm.monitor('device_add usb-kbd,id=hotkbd')
+vm.monitor('device_add usb-mouse,id=hotmouse')
+time.sleep(8)
+check('... its X server adds the keyboard', 'grep -q "config/udev: Adding input device.*USB Keyboard" '
+      '/var/log/Xorg.perms-prompt.log && echo ADDED', 'ADDED')
+check('... and the mouse', 'grep -q "config/udev: Adding input device.*USB Mouse" '
+      '/var/log/Xorg.perms-prompt.log && echo ADDED', 'ADDED')
+for k in ('d', 'semicolon', 'altgr-e', 'equal', 'e', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(15)
+check('... the password typed on it: saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
+vm.monitor('device_del hotkbd')
+vm.monitor('device_del hotmouse')
+vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
+time.sleep(3)
 vm.run('rm -f /var/lib/my-distro/login-reader /tmp/keys.log /tmp/ask.rc; ' + perms_put(''), 30)
 # 1.9.0: a Chromium in a sandbox (restricted permissions: my-run's) open
 # when the reader is switched on is started again too, through

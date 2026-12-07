@@ -7,7 +7,13 @@
  *     my-perms-prompt --dry-run [--lang LANG]
  *                                      (the tests) reads what my-perms
  *                                      sends on standard input and prints
- *                                      what it would show and say
+ *                                      what it would show and say; then
+ *                                      (1.15.0) lines of steps: "TYPE text"
+ *                                      (UTF-8, as the keys would type it),
+ *                                      "BACK" (Backspace), "ENTER" (prints
+ *                                      what it would send), "Q LINE" (a
+ *                                      line of "setxkbmap -query"), "CONF"
+ *                                      (prints the keyboard section)
  *
  * Until 1.13.0 the Settings app asked for the password in a window of the
  * session. All programs of a session share its X server, and X11 has ways
@@ -63,10 +69,32 @@
  * can start programs from its menus) and not as "nobody" (other programs
  * may run as nobody): it gets its own copy of the cookie.
  *
- * The keyboard layout is the system's (/etc/X11/xorg.conf.d, as on the
- * login screen); like there, the password takes plain ASCII only. The size
- * follows the user's setting for text (Display, 100 to 200 %) and the
- * screen's pixel density.
+ * (1.15.0) The keyboard layout is the session's: "setxkbmap -query" on the
+ * display of the user's session (/run/my-login/N says whose it is), run as
+ * the user and given 3 seconds (a program of the session can hold its X
+ * server); its rules, model, layout, variant and options go into an
+ * InputClass section that this X server reads after the system's files
+ * (-configdir: a copy of /etc/X11/xorg.conf.d in its own /tmp), so every
+ * keyboard gets it, also one plugged in later. Without a session layout
+ * (none found, too slow, odd characters in a name) it is the system's
+ * (/etc/X11/xorg.conf.d, as on the login screen). The keys are read through
+ * Xlib's own input method (Xutf8LookupString; no input method server), so
+ * AltGr, dead keys and Compose work, and the password takes any character
+ * the layout types, as UTF-8: the same bytes as the session's programs (the
+ * Settings app's dialog) send, so the same password. Control characters
+ * are left out. Backspace takes away a whole character, the field shows a
+ * dot per character, and nothing of it is ever said.
+ *
+ * (1.15.0) Keyboards and mice plugged in while the screen is shown work too.
+ * The X server finds new devices through udevd's events (libudev), which
+ * udevd sends into its network namespace only, so this X server, in a
+ * network namespace of its own, got none: only the devices there were when
+ * it started worked. This program listens to them in the system's network
+ * namespace (a netlink socket opened before it leaves it) and sends them on
+ * unchanged into its own, only udevd's (from root, with libudev's header).
+ *
+ * The size follows the user's setting for text (Display, 100 to 200 %) and
+ * the screen's pixel density.
  *
  * What it can't do: prove that it is the real one. A program of the
  * session can draw a copy of this screen in the session's X server; there
@@ -80,11 +108,15 @@
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <X11/Xft/Xft.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <langinfo.h>
+#include <linux/netlink.h>
 #include <linux/vt.h>
+#include <locale.h>
 #include <poll.h>
 #include <pwd.h>
 #include <sched.h>
@@ -98,6 +130,7 @@
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -120,8 +153,16 @@
 #define IDLE_S       120      /* cancelled after so long without a key */
 #define XORG_WAIT_S  30
 #define REPLY_WAIT_S 30
-#define PASS_MAX     128
+#define PASS_MAX     254      /* bytes (UTF-8); "my-perms set" takes as many */
 #define ITEMS_MAX    64
+#define SETXKBMAP    "/usr/bin/setxkbmap"                      /* (1.15.0) */
+#define LOGIN_RUN    "/run/my-login"         /* N: whose session :N shows */
+#define XORG_CONF_D  "/etc/X11/xorg.conf.d"
+#define CONF_DIR     "/tmp/.perms-prompt-xorg.conf.d"  /* in its own /tmp */
+#define CONF_KBD     "zzzz-my-perms-prompt-keyboard.conf"   /* (read last) */
+#define QUERY_WAIT_MS 3000
+#define XKB_MAX      128
+#define UDEV_GROUP   2        /* libudev's netlink group: udevd's events */
 #define ITEMS_SHOWN  10
 
 static Display *dpy;
@@ -149,6 +190,15 @@ static gid_t user_gid;
 static int vt_orig, vt_mine, ns_mnt = -1, ns_net = -1, kbd_ok;
 static pid_t xorg_pid, kbd_pid;
 static volatile sig_atomic_t stopping;
+
+/* (1.15.0) the session's keyboard layout, the input method, the relay of
+ * udevd's events */
+static const char *xkb_keys[] = { "rules", "model", "layout", "variant", "options" };
+static const char *xkb_opts[] = { "XkbRules", "XkbModel", "XkbLayout", "XkbVariant", "XkbOptions" };
+static char xkb[5][XKB_MAX];
+static int xkb_bad, conf_ok, uev_in = -1, uev_out = -1;
+static XIM im;
+static XIC ic;
 
 static int px(double v)
 {
@@ -534,6 +584,265 @@ static int write_auth(const char *path, uid_t owner, const unsigned char *cookie
 	return close(fd) == 0 && ok;
 }
 
+/* --- (1.15.0) The session's keyboard layout -------------------------------- */
+
+/* A line of "setxkbmap -query" ("layout:     de,us"); a value with
+ * characters other than XKB's names have, or too long, makes it all unused */
+static void xkb_line(const char *line)
+{
+	for (int i = 0; i < 5; i++) {
+		size_t k = strlen(xkb_keys[i]), n;
+		const char *v;
+
+		if (strncmp(line, xkb_keys[i], k) || line[k] != ':')
+			continue;
+		v = line + k + 1;
+		v += strspn(v, " \t");
+		n = strcspn(v, " \t\r\n");
+		if (n >= XKB_MAX || v[n + strspn(v + n, " \t\r\n")])
+			xkb_bad = 1;
+		for (size_t j = 0; j < n; j++)
+			if (!isalnum((unsigned char)v[j]) && !strchr("_-+.,:()", v[j]))
+				xkb_bad = 1;
+		if (!xkb_bad)
+			snprintf(xkb[i], sizeof xkb[i], "%.*s", (int)n, v);
+	}
+}
+
+/* The InputClass section with the session's layout into BUF; 0: none to
+ * use (no layout, or odd names). Options "srvrkeys:" are left out (they
+ * could take away Ctrl+Alt+F1..F12, which leave and so cancel the screen). */
+static int xkb_conf(char *buf, size_t len)
+{
+	char opts[XKB_MAX] = "", copy[XKB_MAX], *o, *save;
+	size_t n;
+
+	if (xkb_bad || !xkb[2][0])
+		return 0;
+	snprintf(copy, sizeof copy, "%s", xkb[4]);
+	for (o = strtok_r(copy, ",", &save); o; o = strtok_r(NULL, ",", &save))
+		if (strncmp(o, "srvrkeys:", 9))
+			snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "," : "", o);
+	n = snprintf(buf, len, "# The keyboard layout of the session (my-perms-prompt, 1.15.0)\n"
+	             "Section \"InputClass\"\n"
+	             "    Identifier \"my-perms-prompt keyboard\"\n"
+	             "    MatchIsKeyboard \"on\"\n");
+	for (int i = 0; i < 5 && n < len; i++)
+		if (xkb[i][0] || i >= 3)        /* (variant and options: also empty) */
+			n += snprintf(buf + n, len - n, "    Option \"%s\" \"%s\"\n", xkb_opts[i],
+			              i == 4 ? opts : xkb[i]);
+	if (n < len)
+		n += snprintf(buf + n, len - n, "EndSection\n");
+	return n < len;
+}
+
+/* The display of the user's session (my-login writes the user's name into
+ * LOGIN_RUN/N while their session runs on :N); -1: none */
+static int session_display(void)
+{
+	for (int n = 0; n <= 9; n++) {
+		char path[64], who_there[80] = "";
+		int fd;
+		ssize_t r;
+
+		snprintf(path, sizeof path, LOGIN_RUN "/%d", n);
+		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		r = read(fd, who_there, sizeof who_there - 1);
+		close(fd);
+		who_there[r > 0 ? r : 0] = '\0';
+		who_there[strcspn(who_there, "\n")] = '\0';
+		if (!strcmp(who_there, user_name))
+			return n;
+	}
+	return -1;
+}
+
+/* The session's layout: "setxkbmap -query" on its display, as the user,
+ * QUERY_WAIT_MS at most (a program of the session may hold its X server) */
+static void session_layout(void)
+{
+	char out[4096], *line, *save;
+	size_t len = 0;
+	int n = session_display(), p[2], st = 0;
+	struct timespec t0;
+	pid_t pid;
+
+	if (n < 0 || access(SETXKBMAP, X_OK) != 0 || pipe2(p, O_CLOEXEC) != 0)
+		return;
+	pid = fork();
+	if (pid == 0) {
+		char d[16];
+		int null = open("/dev/null", O_RDWR);
+
+		if (null < 0 || dup2(null, 0) != 0 || dup2(p[1], 1) != 1 || dup2(null, 2) != 2)
+			_exit(1);
+		for (int fd = 3; fd < 1024; fd++)
+			close(fd);
+		if (initgroups(user_name, user_gid) != 0 || setgid(user_gid) != 0 || setuid(user_uid) != 0)
+			_exit(1);
+		snprintf(d, sizeof d, ":%d", n);
+		clearenv();
+		setenv("DISPLAY", d, 1);
+		setenv("HOME", user_home, 1);           /* (~/.Xauthority, if any) */
+		setenv("PATH", "/usr/bin:/bin", 1);
+		execl(SETXKBMAP, "setxkbmap", "-query", (char *)NULL);
+		_exit(127);
+	}
+	close(p[1]);
+	if (pid < 0) {
+		close(p[0]);
+		return;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		struct timespec t;
+		struct pollfd pf = { p[0], POLLIN, 0 };
+		long left;
+		ssize_t r;
+
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		left = QUERY_WAIT_MS - ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+		if (left <= 0 || len >= sizeof out - 1) {
+			st = -1;                             /* (too slow, or too much) */
+			break;
+		}
+		r = poll(&pf, 1, (int)left);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			continue;
+		r = read(p[0], out + len, sizeof out - 1 - len);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			break;
+		len += (size_t)r;
+	}
+	close(p[0]);
+	kill(pid, SIGKILL);
+	if (waitpid(pid, &n, 0) != pid || !WIFEXITED(n) || WEXITSTATUS(n) != 0 || st < 0)
+		return;
+	out[len] = '\0';
+	for (line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+		xkb_line(line);
+}
+
+static int conf_file(const struct dirent *e)
+{
+	size_t n = strlen(e->d_name);
+
+	return e->d_name[0] != '.' && n > 5 && !strcmp(e->d_name + n - 5, ".conf");
+}
+
+/* LEN bytes of DATA into a new file PATH (0644) */
+static int new_file(const char *path, const char *data, size_t len)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644), ok;
+
+	if (fd < 0)
+		return 0;
+	ok = write(fd, data, len) == (ssize_t)len;
+	return close(fd) == 0 && ok;
+}
+
+/* The X server's configuration folder in its own /tmp (CONF_DIR): the
+ * system's files, then the session's layout. 0: none (it then reads the
+ * system's own folder, as before) */
+static int write_conf(void)
+{
+	static char data[64 * 1024];
+	char text[2048], path[600];
+	struct dirent **list = NULL;
+	int n, ok;
+
+	if (!xkb_conf(text, sizeof text) || mkdir(CONF_DIR, 0755) != 0)
+		return 0;
+	n = scandir(XORG_CONF_D, &list, conf_file, alphasort);
+	ok = n >= 0 || errno == ENOENT;
+	for (int i = 0; i < n; i++) {
+		int fd;
+		ssize_t r = -1;
+		struct stat st;
+
+		snprintf(path, sizeof path, XORG_CONF_D "/%s", list[i]->d_name);
+		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+			r = read(fd, data, sizeof data);
+		if (fd >= 0)
+			close(fd);
+		snprintf(path, sizeof path, CONF_DIR "/%s", list[i]->d_name);
+		if (r < 0 || r == (ssize_t)sizeof data || !new_file(path, data, (size_t)r))
+			ok = 0;                              /* (a part only: none) */
+		free(list[i]);
+	}
+	free(list);
+	return ok && new_file(CONF_DIR "/" CONF_KBD, text, strlen(text));
+}
+
+/* --- (1.15.0) Keyboards and mice plugged in: udevd's events relayed -------- */
+
+/* A netlink socket for uevents in the network namespace it is made in;
+ * GROUPS: the groups to listen to (0: only to send) */
+static int uevent_socket(unsigned groups)
+{
+	struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = groups };
+	int on = 1, size = 1 << 20,
+	    fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+
+	if (fd < 0)
+		return -1;
+	if (groups && (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, sizeof on) != 0 ||
+	               (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &size, sizeof size) != 0 &&
+	                setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size) != 0))) {
+		close(fd);
+		return -1;
+	}
+	if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* udevd's events (from root, libudev's header) from the system's network
+ * namespace on into this one's, where the X server's libudev listens */
+static void relay_uevents(void)
+{
+	static char data[64 * 1024];
+
+	for (;;) {
+		char ctl[CMSG_SPACE(sizeof(struct ucred))];
+		struct sockaddr_nl from = { 0 }, to = { .nl_family = AF_NETLINK, .nl_groups = UDEV_GROUP };
+		struct iovec iov = { data, sizeof data };
+		struct msghdr m = { 0 };
+		struct ucred *cred = NULL;
+		ssize_t n;
+
+		m.msg_name = &from;
+		m.msg_namelen = sizeof from;
+		m.msg_iov = &iov;
+		m.msg_iovlen = 1;
+		m.msg_control = ctl;
+		m.msg_controllen = sizeof ctl;
+		n = recvmsg(uev_in, &m, 0);
+		if (n < 0 && (errno == EINTR || errno == ENOBUFS))
+			continue;                            /* (ENOBUFS: some were lost) */
+		if (n <= 0)
+			return;
+		for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+			if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS)
+				cred = (struct ucred *)CMSG_DATA(c);
+		if ((m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) || !cred || cred->uid != 0 ||
+		    from.nl_groups != UDEV_GROUP || n < 8 || memcmp(data, "libudev", 8))
+			continue;
+		if (sendto(uev_out, data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) < 0) {
+			/* (nobody listens yet, or full: this one is lost) */
+		}
+	}
+}
+
 /* Xorg on console VT; returns when it is ready (it sends SIGUSR1 to its
  * parent when it was started with SIGUSR1 ignored, as xinit does) */
 static int start_xorg(int vt)
@@ -564,8 +873,12 @@ static int start_xorg(int vt)
 			dup2(null, 1);
 			dup2(null, 2);
 		}
-		execl(XORG, "Xorg", dpyname, vtarg, "-auth", AUTH, "-nolisten", "tcp", "-noreset",
-		      "-logfile", XORG_LOG, (char *)NULL);
+		if (conf_ok)                         /* (1.15.0) the session's layout */
+			execl(XORG, "Xorg", dpyname, vtarg, "-auth", AUTH, "-nolisten", "tcp", "-noreset",
+			      "-logfile", XORG_LOG, "-configdir", CONF_DIR, (char *)NULL);
+		else
+			execl(XORG, "Xorg", dpyname, vtarg, "-auth", AUTH, "-nolisten", "tcp", "-noreset",
+			      "-logfile", XORG_LOG, (char *)NULL);
 		_exit(127);
 	}
 	for (;;) {
@@ -621,6 +934,78 @@ static void toggle_keyboard(void)
 	}
 	if (pid > 0)
 		kbd_pid = pid;
+}
+
+/* --- (1.15.0) The password: UTF-8 ------------------------------------------- */
+
+/* The length of the UTF-8 character at S (at most N bytes), 0 if it isn't
+ * one or is a control character (C0, DEL, C1) */
+static int utf8_char(const unsigned char *s, int n)
+{
+	int len = s[0] < 0x80 ? 1 : (s[0] & 0xe0) == 0xc0 ? 2 : (s[0] & 0xf0) == 0xe0 ? 3 :
+	          (s[0] & 0xf8) == 0xf0 ? 4 : 0;
+	unsigned long u;
+
+	if (!len || len > n)
+		return 0;
+	u = len == 1 ? s[0] : s[0] & (0x7f >> len);
+	for (int i = 1; i < len; i++) {
+		if ((s[i] & 0xc0) != 0x80)
+			return 0;
+		u = u << 6 | (s[i] & 0x3f);
+	}
+	if (u < 0x20 || (u >= 0x7f && u < 0xa0) || (u >= 0xd800 && u < 0xe000) || u > 0x10ffff ||
+	    (len == 2 && u < 0x80) || (len == 3 && u < 0x800) || (len == 4 && u < 0x10000))
+		return 0;                                /* (control, surrogate, overlong) */
+	return len;
+}
+
+/* Typed: the characters of S (N bytes of UTF-8) onto the password, whole
+ * characters only, as many as fit; control characters left out */
+static void pass_type(const char *s, int n)
+{
+	size_t len = strlen(pass);
+
+	for (int i = 0; i < n;) {
+		int c = utf8_char((const unsigned char *)s + i, n - i);
+
+		if (!c) {
+			i++;
+			continue;
+		}
+		if (len + c <= PASS_MAX) {
+			memcpy(pass + len, s + i, c);
+			len += c;
+		}
+		i += c;
+	}
+	pass[len] = '\0';
+}
+
+/* Backspace: the last character away (all of its bytes) */
+static void pass_back(void)
+{
+	size_t len = strlen(pass), old = len;
+
+	if (!len)
+		return;
+	do
+		len--;
+	while (len > 0 && ((unsigned char)pass[len] & 0xc0) == 0x80);
+	memset(pass + len, 0, old - len);
+}
+
+/* A dot per character of the password into DOTS (PASS_MAX * 3 + 1) */
+static void field_dots(char *dots)
+{
+	char *d = dots;
+
+	for (const char *p = pass; *p; p++)
+		if (((unsigned char)*p & 0xc0) != 0x80) {
+			memcpy(d, "\xe2\x80\xa2", 3);           /* "•" */
+			d += 3;
+		}
+	*d = '\0';
 }
 
 /* --- Drawing ----------------------------------------------------------------- */
@@ -724,8 +1109,7 @@ static int render(int top, int doit)
 
 		XftDrawRect(draw, &c_field, x, y, w, r_field.h);
 		XftDrawRect(draw, &c_accent, x, y + r_field.h - px(2), w, px(2));
-		for (size_t k = 0; k < strlen(pass); k++)
-			strcat(dots, "\xe2\x80\xa2");
+		field_dots(dots);
 		while (dots[0] && text_width(f_text, dots, strlen(dots)) > maxw)
 			memmove(dots, dots + 3, strlen(dots + 3) + 1);
 		if (dots[0])
@@ -789,6 +1173,29 @@ static XftFont *font(const char *style, double size)
 	return XftFontOpenName(dpy, scr, name);
 }
 
+/* (1.15.0) Xlib's own input method (no input method server: "@im=none"),
+ * in a UTF-8 locale: Xutf8LookupString then gives what the keys type in the
+ * layout, with dead keys and Compose. Without it the keys are read as
+ * before (key_utf8). */
+static void setup_input(void)
+{
+	long filter = 0;
+
+	if (strcmp(nl_langinfo(CODESET), "UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
+		setlocale(LC_CTYPE, "C.UTF-8");
+	if (!XSupportsLocale() || !XSetLocaleModifiers("@im=none"))
+		return;
+	im = XOpenIM(dpy, NULL, NULL, NULL);
+	if (im)
+		ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+		               XNClientWindow, win, XNFocusWindow, win, (char *)NULL);
+	if (!ic)
+		return;
+	if (!XGetICValues(ic, XNFilterEvents, &filter, (char *)NULL) && filter)
+		XSelectInput(dpy, win, ExposureMask | KeyPressMask | ButtonPressMask | filter);
+	XSetICFocus(ic);
+}
+
 /* The screen: colors of its own, the size from the setting and the
  * screen's density */
 static void setup_screen(void)
@@ -841,6 +1248,7 @@ static void setup_screen(void)
 		usleep(20000);
 	}
 	XSetInputFocus(dpy, win, RevertToParent, CurrentTime);
+	setup_input();
 }
 
 /* --- Input ------------------------------------------------------------------- */
@@ -854,7 +1262,9 @@ static void submit(void)
 		return;
 	n = snprintf(line, sizeof line, "P %s\n", pass);
 	memset(pass, 0, sizeof pass);
-	if (write(SOCK, line, n) != n) {
+	if (dry_run)
+		printf("SEND %.*s\n", n - 1, line);      /* (the tests: what it sends) */
+	else if (write(SOCK, line, n) != n) {
 		memset(line, 0, sizeof line);
 		finish(0);                               /* (my-perms is gone) */
 	}
@@ -862,7 +1272,8 @@ static void submit(void)
 	checking = 1;
 	message[0] = '\0';
 	reply_until = time(NULL) + REPLY_WAIT_S;
-	redraw();
+	if (!dry_run)
+		redraw();
 	say(_("Checking…"));
 }
 
@@ -887,12 +1298,56 @@ static void reply(const char *line)
 	say(message);
 }
 
+/* (1.15.0) Without the input method: the key's character as UTF-8 into
+ * OUT (Latin-1 and Unicode keysyms and the euro sign; no dead keys) */
+static int key_utf8(XKeyEvent *e, char *out, int len, KeySym *ks)
+{
+	char latin[8];
+	unsigned long u;
+	int n = 0;
+
+	XLookupString(e, latin, sizeof latin, ks, NULL);
+	memset(latin, 0, sizeof latin);
+	u = (*ks >= 0x20 && *ks <= 0x7e) || (*ks >= 0xa0 && *ks <= 0xff) ? *ks :
+	    (*ks & 0xff000000) == 0x01000000 ? (*ks & 0xffffff) : *ks == XK_EuroSign ? 0x20ac : 0;
+	if (!u || (e->state & ControlMask) || len < 5)
+		return 0;
+	if (u < 0x80)
+		out[n++] = (char)u;
+	else if (u < 0x800) {
+		out[n++] = (char)(0xc0 | u >> 6);
+		out[n++] = (char)(0x80 | (u & 0x3f));
+	} else if (u < 0x10000) {
+		out[n++] = (char)(0xe0 | u >> 12);
+		out[n++] = (char)(0x80 | ((u >> 6) & 0x3f));
+		out[n++] = (char)(0x80 | (u & 0x3f));
+	} else {
+		out[n++] = (char)(0xf0 | u >> 18);
+		out[n++] = (char)(0x80 | ((u >> 12) & 0x3f));
+		out[n++] = (char)(0x80 | ((u >> 6) & 0x3f));
+		out[n++] = (char)(0x80 | (u & 0x3f));
+	}
+	return n;
+}
+
 static void key(XKeyEvent *e)
 {
-	char typed[32];
-	KeySym ks;
-	int n = XLookupString(e, typed, sizeof typed - 1, &ks, NULL);
-	size_t len = strlen(pass);
+	char typed[64];
+	KeySym ks = NoSymbol;
+	Status got = XLookupNone;
+	int n;
+
+	if (ic) {
+		/* (1.15.0) what the layout types, as UTF-8 */
+		n = Xutf8LookupString(ic, e, typed, sizeof typed - 1, &ks, &got);
+		if (got != XLookupKeySym && got != XLookupBoth)
+			ks = NoSymbol;
+		if (got != XLookupChars && got != XLookupBoth)
+			n = 0;
+	} else
+		n = key_utf8(e, typed, sizeof typed - 1, &ks);
+	if (n < 0 || n >= (int)sizeof typed)
+		n = 0;
 
 	last_input = time(NULL);
 	if ((ks == XK_s || ks == XK_S) && (e->state & Mod4Mask) && (e->state & Mod1Mask)) {
@@ -904,26 +1359,26 @@ static void key(XKeyEvent *e)
 			reader = 1;
 			say_all(_("Screen reader on"));
 		}
+		memset(typed, 0, sizeof typed);
 		return;
 	}
 	if (ks == XK_Escape)
 		cancel();
-	if (checking)
+	if (checking) {
+		memset(typed, 0, sizeof typed);
 		return;
+	}
 	switch (ks) {
 	case XK_Return: case XK_KP_Enter:
 		submit();
 		return;
 	case XK_BackSpace:
-		if (len)
-			pass[len - 1] = '\0';
+		pass_back();                         /* (1.15.0) a whole character */
 		break;
 	default:
-		/* plain ASCII only, like the login screen */
-		for (int i = 0; i < n && len < PASS_MAX; i++)
-			if ((unsigned char)typed[i] >= 0x20 && (unsigned char)typed[i] < 0x7f)
-				pass[len++] = typed[i];
-		pass[len] = '\0';
+		/* (1.15.0) any character the layout types, as UTF-8 (control
+		 * characters left out); until 1.14.0 plain ASCII only */
+		pass_type(typed, n);
 		memset(typed, 0, sizeof typed);
 	}
 	message[0] = '\0';
@@ -954,10 +1409,40 @@ static int dry(const char *lang)
 {
 	dry_run = 1;
 	set_language(lang);
+	char line[1024], dots[PASS_MAX * 3 + 1], text[2048];
+
 	if (!read_request(0))
 		return 1;
 	render(0, 1);
 	say_all(NULL);
+	/* (1.15.0) the steps: the field (FIELD: its dots), what is sent, the
+	 * session's layout */
+	while (fd_line(0, line, sizeof line, 10000)) {
+		if (!strncmp(line, "TYPE ", 5))
+			pass_type(line + 5, (int)strlen(line + 5));
+		else if (!strcmp(line, "BACK"))
+			pass_back();
+		else if (!strcmp(line, "ENTER")) {
+			submit();
+			checking = 0;
+		} else if (!strncmp(line, "Q ", 2))
+			xkb_line(line + 2);
+		else if (!strcmp(line, "CONF")) {
+			if (!xkb_conf(text, sizeof text))
+				printf("CONF none\n");
+			else
+				for (char *l = strtok(text, "\n"); l; l = strtok(NULL, "\n"))
+					printf("CONF %s\n", l);
+			continue;
+		} else
+			continue;
+		if (strncmp(line, "Q ", 2)) {
+			field_dots(dots);
+			printf("FIELD %s\n", dots);
+		}
+		memset(line, 0, sizeof line);
+	}
+	memset(pass, 0, sizeof pass);
 	return 0;
 }
 
@@ -990,12 +1475,23 @@ int main(int argc, char **argv)
 	if (!read_request(SOCK))
 		return 5;
 
+	/* (1.15.0) the session's keyboard layout, and udevd's events heard in
+	 * the system's network namespace (before it has one of its own) */
+	session_layout();
+	uev_in = uevent_socket(UDEV_GROUP);
+
 	/* Its own namespaces, console, cookies and X server */
 	vt = pick_vt(&vt_orig);
 	if (!vt || !own_namespaces()) {
 		fprintf(stderr, "my-perms-prompt: no console or namespace of its own\n");
 		return 5;
 	}
+	uev_out = uevent_socket(0);              /* (in its own) */
+	if (uev_in < 0 || uev_out < 0)
+		fprintf(stderr, "my-perms-prompt: devices plugged in won't be found\n");
+	conf_ok = write_conf();
+	if (!conf_ok)
+		fprintf(stderr, "my-perms-prompt: the system's keyboard layout (no session layout)\n");
 	if (getrandom(cookie, sizeof cookie, 0) != sizeof cookie || !write_auth(AUTH, 0, cookie))
 		return 5;
 	kbd_ok = access(XVKBD, X_OK) == 0 && !getpwuid(KBD_UID) &&
@@ -1042,13 +1538,17 @@ int main(int argc, char **argv)
 	for (;;) {
 		fd_set fds;
 		struct timeval tv = { 1, 0 };
-		int xfd = ConnectionNumber(dpy);
+		int xfd = ConnectionNumber(dpy), max;
 
 		while (XPending(dpy)) {
 			XEvent e;
 
 			XNextEvent(dpy, &e);
-			if (e.type == Expose && e.xexpose.count == 0)
+			if (XFilterEvent(&e, None))
+				continue;                        /* (the input method's: a dead key) */
+			if (e.type == MappingNotify)
+				XRefreshKeyboardMapping(&e.xmapping);
+			else if (e.type == Expose && e.xexpose.count == 0)
 				redraw();
 			else if (e.type == KeyPress)
 				key(&e.xkey);
@@ -1060,11 +1560,19 @@ int main(int argc, char **argv)
 		FD_ZERO(&fds);
 		FD_SET(xfd, &fds);
 		FD_SET(SOCK, &fds);
-		if (select((xfd > SOCK ? xfd : SOCK) + 1, &fds, NULL, NULL, &tv) > 0 &&
-		    FD_ISSET(SOCK, &fds)) {
-			if (!fd_line(SOCK, line, sizeof line, 1000))
-				finish(0);                       /* my-perms is gone */
-			reply(line);
+		max = xfd > SOCK ? xfd : SOCK;
+		if (uev_in >= 0 && uev_out >= 0) {
+			FD_SET(uev_in, &fds);                /* (1.15.0) devices plugged in */
+			max = uev_in > max ? uev_in : max;
+		}
+		if (select(max + 1, &fds, NULL, NULL, &tv) > 0) {
+			if (uev_in >= 0 && uev_out >= 0 && FD_ISSET(uev_in, &fds))
+				relay_uevents();
+			if (FD_ISSET(SOCK, &fds)) {
+				if (!fd_line(SOCK, line, sizeof line, 1000))
+					finish(0);                   /* my-perms is gone */
+				reply(line);
+			}
 		}
 		if (kbd_pid > 0 && waitpid(kbd_pid, NULL, WNOHANG) == kbd_pid) {
 			kbd_pid = 0;                         /* closed from its window */
