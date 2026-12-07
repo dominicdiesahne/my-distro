@@ -2942,27 +2942,17 @@ static void on_text_selection(AtspiEvent *e, void *d)
 	match_event(e->source, -1, 0, 0, 0);
 }
 
-/* (1.11.0) Text deleted in the focus: by Backspace, what it deleted; by
- * Delete, the character now at the caret (not in password fields) */
-static void on_delete(AtspiEvent *e, void *d)
+/* (1.11.0) Text GONE deleted in A (the focus) by the key SYM: by Backspace,
+ * what it deleted; by Delete, the character now at the caret */
+static void delete_say(AtspiAccessible *a, KeySym sym, const char *gone)
 {
-	AtspiAccessible *a = e->source;
-	const char *gone;
-
-	(void)d;
-	lines_stale = 1;                  /* (a page's text may have changed) */
-	caret_text_event(e, 0);           /* (1.13.0) */
-	if (!a || !key_recent() || (key_sym != XK_BackSpace && key_sym != XK_Delete &&
-	                            key_sym != XK_KP_Delete) || !in_focus(a))
-		return;
-	if (key_sym == XK_BackSpace) {
-		if (G_VALUE_HOLDS_STRING(&e->any_data) && (gone = g_value_get_string(&e->any_data)) &&
-		    *gone && g_utf8_strlen(gone, -1) <= 200) {
+	if (sym == XK_BackSpace) {
+		if (gone && *gone && g_utf8_strlen(gone, -1) <= 200) {
 			const char *name = g_utf8_strlen(gone, -1) == 1 ? caret_char_name(gone) : NULL;
 
 			say(name ? _(name) : gone);
 		}
-	} else {
+	} else if (sym == XK_Delete || sym == XK_KP_Delete) {
 		AtspiText *t = atspi_accessible_get_text_iface(a);
 
 		if (t) {
@@ -2970,6 +2960,110 @@ static void on_delete(AtspiEvent *e, void *d)
 			g_object_unref(t);
 		}
 	}
+}
+
+/* (1.15.0) A field the program fills anew (see caret_refill in
+ * my-reader-caret.h): a delete at 0 in the focus just after a key waits
+ * CARET_REFILL_MS for the insert at 0 that puts the text in again */
+static AtspiAccessible *refill_obj;  /* the text it was deleted in, */
+static char *refill_old;             /* what was deleted, */
+static KeySym refill_sym;            /* the key then */
+static guint refill_timer;
+
+/* The delete waiting is forgotten; said as a delete first unless SAID (no
+ * insert came, or one that isn't the text again) */
+static void refill_end(int said)
+{
+	if (refill_timer)
+		g_source_remove(refill_timer);
+	refill_timer = 0;
+	if (!said && refill_obj)
+		delete_say(refill_obj, refill_sym, refill_old);
+	set_object(&refill_obj, NULL);
+	g_free(refill_old);
+	refill_old = NULL;
+}
+
+static gboolean refill_late(gpointer d)
+{
+	(void)d;
+	refill_timer = 0;
+	refill_end(0);
+	return G_SOURCE_REMOVE;
+}
+
+/* Is NEW all of A's text now? (Not a letter typed over a selection at the
+ * start: GTK deletes the selection, then inserts the letter at 0.) */
+static int whole_text(AtspiAccessible *a, const char *new)
+{
+	AtspiText *t = atspi_accessible_get_text_iface(a);
+	int r = t && atspi_text_get_character_count(t, NULL) == g_utf8_strlen(new, -1);
+
+	if (t)
+		g_object_unref(t);
+	return r;
+}
+
+/* Text inserted at 0 (NEW) in A: if it puts in again what the delete
+ * waiting took out, what changed is said as for typing; returns 1 then */
+static int refill_insert(AtspiAccessible *a, int pos, const char *new)
+{
+	int at, del, ins;
+	enum caret_refill_say how;
+
+	if (!refill_obj || a != refill_obj)
+		return 0;                 /* (another text: the timer still waits) */
+	if (pos != 0 || !new || g_utf8_strlen(new, -1) > CARET_REFILL_MAX || !whole_text(a, new) ||
+	    !caret_refill(refill_old, new, &at, &del, &ins)) {
+		refill_end(0);            /* (as before: the delete, then the insert) */
+		return 0;
+	}
+	how = caret_refill_says(refill_sym, del, ins);
+	if (how == CARET_REFILL_DELETED) {
+		const char *s = g_utf8_offset_to_pointer(refill_old, at);
+		char *gone = g_strndup(s, g_utf8_offset_to_pointer(s, del) - s);
+
+		delete_say(a, XK_BackSpace, gone);
+		g_free(gone);
+	} else if (how == CARET_REFILL_AT_CARET) {
+		delete_say(a, XK_Delete, NULL);
+	} else if (how == CARET_REFILL_INSERTED) {
+		const char *s = g_utf8_offset_to_pointer(new, at);
+		char *put = g_strndup(s, g_utf8_offset_to_pointer(s, ins) - s);
+
+		say(strcmp(put, " ") == 0 ? _("space") : put);
+		g_free(put);
+	}
+	refill_end(1);
+	return 1;
+}
+
+/* (1.11.0) Text deleted in the focus: by Backspace, what it deleted; by
+ * Delete, the character now at the caret (not in password fields) */
+static void on_delete(AtspiEvent *e, void *d)
+{
+	AtspiAccessible *a = e->source;
+	const char *gone = NULL;
+
+	(void)d;
+	lines_stale = 1;                  /* (a page's text may have changed) */
+	caret_text_event(e, 0);           /* (1.13.0) */
+	if (!a || !key_recent() || !in_focus(a))
+		return;
+	if (G_VALUE_HOLDS_STRING(&e->any_data))
+		gone = g_value_get_string(&e->any_data);
+	/* (1.15.0) at 0 after a key: maybe the program takes all of the text
+	 * out to put it in again (refill_insert) */
+	if (e->detail1 == 0 && gone && *gone && has_state(a, ATSPI_STATE_EDITABLE) &&
+	    g_utf8_strlen(gone, -1) <= CARET_REFILL_MAX) {
+		refill_end(0);            /* (one waiting before: said now) */
+		set_object(&refill_obj, a);
+		refill_old = g_strdup(gone);
+		refill_sym = key_sym;
+		refill_timer = g_timeout_add(CARET_REFILL_MS, refill_late, NULL);
+		return;
+	}
+	delete_say(a, key_sym, gone);
 }
 
 /* --- The focus in a window that comes to the front (1.11.0) --------------------------- */
@@ -3266,13 +3360,18 @@ static void on_insert(AtspiEvent *e, void *d)
 	(void)d;
 	lines_stale = 1;                  /* (a page's text may have changed) */
 	caret_text_event(e, 1);           /* (1.13.0: where it carries the caret) */
+	t = G_VALUE_HOLDS_STRING(&e->any_data) ? g_value_get_string(&e->any_data) : NULL;
+	/* (1.15.0) the text a key's delete took out put in again: what changed
+	 * (a field the program fills anew; refill_obj is the focus, no
+	 * password field) */
+	if (e->source && refill_insert(e->source, e->detail1, t))
+		return;
 	if (!e->source || !has_state(e->source, ATSPI_STATE_FOCUSED))
 		return;
 	r = atspi_accessible_get_role(e->source, NULL);
 	if (r == ATSPI_ROLE_PASSWORD_TEXT)
 		return;
-	if (G_VALUE_HOLDS_STRING(&e->any_data) && (t = g_value_get_string(&e->any_data)) &&
-	    g_utf8_strlen(t, -1) <= 2)
+	if (t && g_utf8_strlen(t, -1) <= 2)
 		say(strcmp(t, " ") == 0 ? _("space") : t);
 }
 

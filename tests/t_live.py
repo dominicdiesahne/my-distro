@@ -1866,6 +1866,21 @@ check('... the right password: saved, the session\'s console back',
       'VT=tty7 N=0 S=1')
 vm.run('killall my-settings; true', 30)
 vm.run(perms_put(''), 30)
+# 1.15.0: System logs' search field (it has the focus when the window opens):
+# a letter typed is said once, Backspace says what it deleted, and nothing
+# of the lines it filters is said (the list changes only where it differs).
+# A field a program fills anew with each letter is read the same way (the
+# rules: t_reader_caret.sh).
+vm.run(as_user('(my-logs >/dev/null 2>&1 &)'), 30)
+time.sleep(20)
+m = mark(); vm.type('k'); time.sleep(6)
+vm.shot(SHOTS + '/14c-reader-logs-search.png')
+check('1.15.0: a letter typed in System logs\' search is said once', said_x(m, 'k'), 'N=1')
+m = mark(); vm.type('e'); time.sleep(6)
+check('... the next one too', said_x(m, 'e'), 'N=1')
+check('... and nothing else (not the lines it filters)', 'echo N=$(' + said_since(m) + ' | wc -l)', 'N=1')
+key_says('backspace', '... Backspace says what it deleted', 'e')
+vm.run('killall my-logs; true', 30)
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop') + '; rm -rf /tmp/chr-profile', 60)
 # 1.14.0: "my-perms ask" (what the Settings app runs) asks for the password
 # on a screen of its own: an X server (:20) on console 12, root's. While it
