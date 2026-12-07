@@ -14,7 +14,7 @@
 #   - one without --desktop (idle, so it would end by itself) is only ended.
 # With a window open it does nothing (the old PCManFM keeps working; the
 # folder opens as before 1.13.0 until it is restarted). With --wait it looks
-# again every 20 seconds, for at most 8 hours, so the PCManFM is restarted
+# again every 2 seconds (1.15.0; 20 before), for at most 24 hours (8 before), so the PCManFM is restarted
 # when its last window closes. Only your own processes are touched; root's
 # installed-fixups starts this for each user whose PCManFM is old:
 #     su -s /bin/sh USER -c "restart-pcmanfm --adopt PID [--wait]"
@@ -32,8 +32,8 @@
 # counts windows), MY_RESTART_WAIT (seconds between looks).
 PROC=${MY_PROC:-/proc}
 WINDOWS=${MY_WINDOWS:-my-windows}
-STEP=${MY_RESTART_WAIT:-20}
-LIMIT=${MY_RESTART_LIMIT:-1440}        # looks (20 s each: 8 hours)
+STEP=${MY_RESTART_WAIT:-2}
+LIMIT=${MY_RESTART_LIMIT:-43200}       # looks (2 s each: 24 hours)
 
 adopt=
 wait=0

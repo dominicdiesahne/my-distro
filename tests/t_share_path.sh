@@ -5,6 +5,9 @@
 # share, a folder above, or the folder itself; /proc/mounts with the folder in
 # the source or in prefixpath=, \040 for spaces). Also compiles my-power.c's
 # mount-share and checks that it refuses bad paths before it mounts anything.
+# 1.15.0: the mount point's name (a space, $ and % are %20, %24, %25, so
+# "a b" and "a_b" differ; the old name with _ is still found), the same
+# in my-share-path.h and my-power.c.
 # Needs gcc and the GLib headers: bash tests/t_share_path.sh
 # The mounting itself is checked on the live system (tests/t_live.py).
 set -u
@@ -49,9 +52,44 @@ static void find(const char *name, const char *mounts, const char *sub, const ch
 	g_free(inside);
 }
 
+static void name(const char *unc, const char *want, const char *want_legacy)
+{
+	char *n = share_mount_name(unc, FALSE), *l = share_mount_name(unc, TRUE);
+
+	is(unc, n, want);
+	is(unc, l, want_legacy);
+	g_free(n);
+	g_free(l);
+}
+
 int main(void)
 {
 	char *c;
+
+	/* 1.15.0 names; plain names are as before */
+	name("//nas/files", "/media/nas-files", "/media/nas-files");
+	name("//nas/files/photos/2024", "/media/nas-files~photos~2024", "/media/nas-files~photos~2024");
+	name("//nas/files/a b", "/media/nas-files~a%20b", "/media/nas-files~a_b");
+	name("//nas/files/a_b", "/media/nas-files~a_b", "/media/nas-files~a_b");
+	name("//nas/files/a$b", "/media/nas-files~a%24b", "/media/nas-files~a_b");
+	name("//nas/files/a%20b", "/media/nas-files~a%2520b", "/media/nas-files~a%20b");
+	name("//nas/My Share$", "/media/nas-My%20Share%24", "/media/nas-My_Share_");
+	name("//nas/Zürich/ä x", "/media/nas-Zürich~ä%20x", "/media/nas-Zürich~ä_x");
+	{
+		const char *u[] = { "//nas/f/a b", "//nas/f/a_b", "//nas/f/a$b", "//nas/f/a%20b", "//nas/f/a%2520b",
+		                    "//nas/f/a b/c", "//nas/f/a_b/c", "//nas/f/a/b" };
+		int clash = 0;
+
+		for (int i = 0; i < 8; i++)
+			for (int j = i + 1; j < 8; j++) {
+				char *x = share_mount_name(u[i], FALSE), *y = share_mount_name(u[j], FALSE);
+
+				clash += !strcmp(x, y);
+				g_free(x);
+				g_free(y);
+			}
+		is("distinct names, distinct mount names", clash ? "clash" : "none", "none");
+	}
 
 	clean("", "");
 	clean("photos", "photos");
@@ -96,6 +134,8 @@ int main(void)
 	find("a name that only starts the same", m, "photos2", "/media/nas-files", "photos2");
 	find("space (\\040 in the source)", m, "a b/c", "/media/nas-files~a_b", "c");
 	find("non-ASCII, names without regard to case", m, "Zürich/x", "/media/nas-files~Zürich", "x");
+	/* a share mounted under the pre-1.15.0 name (_) or the new one (%20) is found by its source */
+	find("new name (%20)", "//nas/files/a\\040b /media/nas-files~a%20b cifs rw 0 0\n", "a b/c", "/media/nas-files~a%20b", "c");
 	find("another share is not used", "//nas/other /media/nas-other cifs rw 0 0\n", "x", NULL, NULL);
 	find("another server is not used", "//nas2/files /media/nas2-files cifs rw 0 0\n", "x", NULL, NULL);
 	find("a mount outside /media is not used", "//nas/files /mnt/x cifs rw 0 0\n", "x", NULL, NULL);
@@ -109,6 +149,48 @@ int main(void)
 EOF
 gcc -Wall -Wextra -o "$W/t" "$W/t.c" -I"$SRC/settings" $(pkg-config --cflags --libs glib-2.0) || exit 1
 "$W/t" || rc=1
+
+# 1.15.0: my-power.c's mount_name gives the same names as share_mount_name
+cat > "$W/t2.c" <<'EOF2'
+#include <stdio.h>
+#define main my_power_main
+#include "my-power.c"
+#undef main
+#include "my-share-path.h"
+
+int main(void)
+{
+	const char *u[] = { "//nas/files", "//nas/files/photos/2024", "//nas/files/a b", "//nas/files/a_b",
+	                    "//nas/files/a$b", "//nas/files/a%20b", "//nas/My Share$",
+	                    "//nas/Z\xc3\xbcrich/\xc3\xa4 x", "//a-b/c.d/e f/g%h/i$" };
+	int bad = 0;
+	char out[PATH_MAX];
+
+	for (unsigned i = 0; i < sizeof u / sizeof *u; i++)
+		for (int legacy = 0; legacy < 2; legacy++) {
+			char *w = share_mount_name(u[i], legacy);
+			int ok = mount_name(u[i], legacy, out, sizeof out) && !strcmp(out, w);
+
+			printf("%s my-power name %s%s -> %s\n", ok ? "PASS" : "FAIL", legacy ? "(old) " : "", u[i], out);
+			bad += !ok;
+			g_free(w);
+		}
+	/* too long for a file name: refused (the folder above is then mounted) */
+	{
+		char big[600] = "//nas/files/";
+		int ok;
+
+		memset(big + 12, ' ', 100);
+		big[112] = '\0';
+		ok = !mount_name(big, 0, out, sizeof out) && mount_name(big, 1, out, sizeof out);
+		printf("%s my-power: 100 spaces are too long (300 bytes) but fit as _\n", ok ? "PASS" : "FAIL");
+		bad += !ok;
+	}
+	return bad != 0;
+}
+EOF2
+gcc -w -I"$SRC/settings" -I"$SRC/login" -o "$W/t2" "$W/t2.c" $(pkg-config --cflags --libs glib-2.0) || exit 1
+"$W/t2" || rc=1
 
 # my-power.c compiles (as the image builds it) and refuses bad paths
 # (before reading a password or mounting anything: exit code 2)

@@ -946,6 +946,15 @@ check('... a folder below the mounted folder', as_user(OPENED % 'smb://nas/files
       F1 + '/sub|')
 check('... another folder of the same share, mounted on its own', as_user(OPENED % 'smb://nas/files/docs'),
       '/media/nas-files~docs|')
+# 1.15.0: a space or $ in a name is %20 or %24 in the mount point's name (no
+# more _, so "a b" and "a_b" don't clash); a mount under that name, and one
+# under the old name with _ (F1 above, made before an update), are both found
+# by their source
+vm.run('mkdir -p "/media/nas-files~new%20name" && mount -t tmpfs "//nas/files/new name" "/media/nas-files~new%20name" && '
+       'mkdir "/media/nas-files~new%20name/sub"; chmod -R a+rX "/media/nas-files~new%20name"; true', 30)
+check('... a mount under the 1.15.0 name (%20 for a space) is reused',
+      as_user(OPENED % 'smb://nas/files/new%20name/sub'), '/media/nas-files~new%20name/sub|')
+vm.run('umount -l "/media/nas-files~new%20name"; rmdir "/media/nas-files~new%20name"; true', 30)
 # a folder that no mount shows (and no mount of the share or a folder above
 # it): the window comes up (nothing is opened)
 check('... a folder of the share that is not mounted asks (window stays)',
