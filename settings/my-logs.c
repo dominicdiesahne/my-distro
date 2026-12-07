@@ -91,11 +91,57 @@ static gboolean scroll_to_end(gpointer d)
 	return G_SOURCE_REMOVE;
 }
 
+/* Is I the start of a line in S? */
+static int line_start(const char *s, gsize i)
+{
+	return i == 0 || s[i - 1] == '\n';
+}
+
+/* (1.15.0) Puts NEW (LEN bytes) into the shown text, changing only the
+ * lines that differ: the lines it has in common at the start and at the end
+ * stay. A letter typed in the search field took the whole text out and put
+ * it in again before (gtk_text_buffer_set_text); a screen reader got all of
+ * it twice over AT-SPI with each letter, and a new line at the end of a log
+ * did the same. Now a log that grows gets only its new lines, a search only
+ * the lines between the first and the last that come or go. */
+static void set_shown(const char *new, gsize len)
+{
+	GtkTextIter s, e;
+	char *old;
+	gsize olen, p = 0, q = 0;
+
+	gtk_text_buffer_get_bounds(buf, &s, &e);
+	old = gtk_text_buffer_get_text(buf, &s, &e, TRUE);
+	olen = strlen(old);
+	while (p < olen && p < len && old[p] == new[p])
+		p++;
+	while (p > 0 && !(line_start(old, p) && line_start(new, p)))
+		p--;                          /* (whole lines; also whole characters) */
+	while (q < olen - p && q < len - p && old[olen - 1 - q] == new[len - 1 - q])
+		q++;
+	while (q > 0 && !(line_start(old, olen - q) && line_start(new, len - q)))
+		q--;
+	if (p + q < olen || p + q < len) {
+		int at = g_utf8_strlen(old, p);
+
+		if (p + q < olen) {
+			gtk_text_buffer_get_iter_at_offset(buf, &s, at);
+			gtk_text_buffer_get_iter_at_offset(buf, &e, at + g_utf8_strlen(old + p, olen - q - p));
+			gtk_text_buffer_delete(buf, &s, &e);
+		}
+		if (p + q < len) {
+			gtk_text_buffer_get_iter_at_offset(buf, &s, at);
+			gtk_text_buffer_insert(buf, &s, new + p, len - q - p);
+		}
+	}
+	g_free(old);
+}
+
 /* Shows the lines that contain the search text (all if it is empty) */
 static void show(int keep_bottom)
 {
 	const char *q = gtk_entry_get_text(GTK_ENTRY(search));
-	char *needle = g_utf8_casefold(q, -1), **lines;
+	char *needle = g_utf8_casefold(q, -1), **lines, *valid;
 	GString *out = g_string_new(NULL);
 	int total = 0, shown = 0, bottom = keep_bottom || at_bottom();
 	char *label;
@@ -119,9 +165,19 @@ static void show(int keep_bottom)
 		g_string_append_c(out, '\n');
 		shown++;
 	}
-	gtk_text_buffer_set_text(buf, out->str, out->len);
+	/* (1.15.0) only what changed; a log isn't always valid UTF-8, which
+	 * the text needs (set_text showed nothing then) */
+	valid = g_utf8_make_valid(out->str, out->len);
+	set_shown(valid, strlen(valid));
+	g_free(valid);
 
 	/* mark the search text in what is shown */
+	{
+		GtkTextIter s, e;
+
+		gtk_text_buffer_get_bounds(buf, &s, &e);
+		gtk_text_buffer_remove_tag(buf, hit_tag, &s, &e);
+	}
 	if (needle[0]) {
 		GtkTextIter it, s, e;
 

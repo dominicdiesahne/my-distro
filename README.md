@@ -189,7 +189,8 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   window; S takes a photo into `~/Pictures`.
 - **System logs** (`settings/my-logs.c`): system messages, kernel messages
   and the services' logs in one window, with a search that keeps only the
-  matching lines.
+  matching lines ((1.15.0) only the lines that change are put in or taken
+  out, as the search or a growing log changes them).
 - **Recovery mode and factory reset**: the installed system's boot menu has
   *recovery mode* (text console only, no desktop) to undo an update or
   reset. The factory reset (*Users and system* → *Factory reset*, or
@@ -950,6 +951,7 @@ key that moved it, like NVDA:
 | a drag, a double click, Shift+click | what got selected, once the button is let go |
 | (1.13.0) the program itself: a page's script, Find next (F3, Ctrl+G), Ctrl+Z / Ctrl+Y, any key that neither moves the caret nor edits | the line it put the caret on, or what it selected ("abc selected", all of it) |
 | (1.14.0) a Find bar: the focus in its field, the match selected in another text of the window (a letter typed, Enter for the next match) | the letter, then the line of the match (in a page: its paragraph, and the reading line goes there) |
+| (1.15.0) a key in a field the program fills anew (its whole text deleted and inserted again) | what changed, as for typing: the letter, what Backspace deleted |
 
 A click that also gives the text the focus says only the focus (the field
 and its text, as before), not the line once more; what it selected, if
@@ -992,8 +994,8 @@ green", "r"); Enter (or F3, Ctrl+G) for the next match reads that one's
 line each time; no match, nothing more (what the program says about it,
 if it is a label that changes, is read as before); not when that text
 only went along with text the program put into it (System logs' search,
-which shows only the lines found, puts the whole text in anew: nothing is
-read there); not when the other text is a field of one line, a password
+which shows only the lines found, puts in the lines that differ (1.14.0:
+the whole text anew): nothing is read there); not when the other text is a field of one line, a password
 field or a terminal, nor when the focus left the field before the moves
 stopped (Escape: the focus is said). In Chromium's own Find bar the match
 is in the page: Chromium names the paragraph it went to (not where in it),
@@ -1006,6 +1008,27 @@ only as its letters: Chromium reports nothing for a selection in a text
 area that hasn't the focus. The image has no GTK editor with a
 Find bar of its own (the text editors are nano and Neovim in xterm), so
 GTK's case is any GTK program's that works so.
+
+(1.15.0) **A field the program fills anew.** Some programs put the whole
+text of a field in again after each key (a filter that tidies what is
+typed, a page's script that sets the field's value): AT-SPI then reports
+all of the old text deleted and all of the new text inserted, and before
+1.15.0 the letter typed wasn't said (only an insert of up to 2
+characters is) and Backspace said the whole old text. Now, when right
+after a key the focused field (not a password field) reports its text
+deleted at its start and, within 80 ms, inserted again there, and the new
+text is now all of the field's, the reader compares the two: if they have
+most of their text in common (at least half of the longer one, at its
+start and end), what changed is said as for typing: the 1 or 2 letters
+typed, what Backspace deleted, the character Delete brought to the caret,
+nothing for a longer paste. Otherwise (a text put in for another) both are
+read as before. The caret is read as usual (a key that types doesn't read
+it). A delete at the start of a field after a key waits those 80 ms
+before Backspace's character is said. Texts longer than 5000 characters
+are left as they are. System logs' search field never did this (it keeps
+its text; what changed with each letter was the list below it, which it
+put in whole, 2 MB at most, and which now changes only where it differs);
+nothing of that list is read, as before.
 
 (1.9.0) Ctrl+Shift+F7 opens a list of the page's headings, each with its
 level; Left and Right switch to the list of its links and back. The reader
@@ -1908,7 +1931,7 @@ bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run readi
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
-bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read; no VM, seconds
+bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
@@ -1983,8 +2006,16 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   while the focus stays in its field (only after a key there; a page's
   match in Chromium's own Find bar by its paragraph, as Chromium doesn't
   say where in the paragraph it is; not a page's own search field that
-  selects in a text area, which Chromium doesn't report; a text the program fills anew with
-  each letter, like System logs' filter, isn't read). In terminals (xterm
+  selects in a text area, which Chromium doesn't report; a text the program
+  fills anew with each letter, like the lines System logs' search shows,
+  isn't read: the caret only goes along with it); (1.15.0) in a field the
+  program fills anew after each key (its whole text deleted and inserted
+  again) what changed is said as for typing, but only if the field reports
+  both within 80 ms of each other and the new text has most of the old in
+  common (a program that changes the text more, or later, is read as
+  before: an insert of more than 2 characters isn't said), a delete at a
+  field's start waits those 80 ms, and fields with more than 5000
+  characters aren't compared. In terminals (xterm
   isn't on the accessibility bus) (1.13.0)
   `my-term` reads the caret on a command line from its copy of the screen
   by the keys bash and BusyBox ash use; a program with other line-editing

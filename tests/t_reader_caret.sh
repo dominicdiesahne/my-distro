@@ -6,8 +6,9 @@
 # click moved the caret and what a click reads, (1.13.0) which keys edit or
 # are commands, where text changes carry the caret and what a move of the
 # program's reads, (1.14.0) when and where the match a Find bar moved to
-# in another text is read. Needs gcc and the X11 and GLib
-# headers: bash tests/t_reader_caret.sh
+# in another text is read, (1.15.0) what a field the program fills anew
+# after a key (all of its text deleted and inserted again) says. Needs
+# gcc and the X11 and GLib headers (and GLib): bash tests/t_reader_caret.sh
 # What AT-SPI programs (GTK, Chromium) report and what the reader then says
 # is checked on the live system (tests/t_live.py).
 set -u
@@ -54,6 +55,23 @@ static void sel(const char *name, int os, int oe, int ns, int ne, int want, int 
 		snprintf(buf, sizeof buf, "%s: to", name);
 		is(buf, e, we);
 	}
+}
+
+/* (1.15.0) caret_refill: whether it takes OLD to NEW as typing (OK) and
+ * the edit it finds (only checked when it does) */
+static void refill(const char *name, const char *old, const char *new, int ok, int at, int del, int ins)
+{
+	int a = -1, d = -1, i = -1, got = caret_refill(old, new, &a, &d, &i);
+	char buf[256];
+
+	snprintf(buf, sizeof buf, "refill %s: typing", name);
+	is(buf, got, ok);
+	snprintf(buf, sizeof buf, "refill %s: at", name);
+	is(buf, a, at);
+	snprintf(buf, sizeof buf, "refill %s: deleted", name);
+	is(buf, d, del);
+	snprintf(buf, sizeof buf, "refill %s: inserted", name);
+	is(buf, i, ins);
 }
 
 int main(void)
@@ -281,10 +299,36 @@ int main(void)
 	   caret_match_at(1, 0, 1, -1, 0, 0, 0, 0, 0, 0, -1, -1), -1);
 	is("... the paragraph read last, by Enter (the next match in it): read",
 	   caret_match_at(1, 1, 1, -1, 0, 0, 0, 0, 0, 0, -1, -1), 0);
+
+	/* (1.15.0) a field the program fills anew: caret_refill(old, new) */
+	refill("a letter typed at the end", "kern", "kerne", 1, 4, 0, 1);
+	refill("... in the middle", "kene", "kerne", 1, 2, 0, 1);
+	refill("... at the start", "erne", "kerne", 1, 0, 0, 1);
+	refill("... the first after one letter", "k", "ke", 1, 1, 0, 1);
+	refill("... the same letter again (aa to aaa)", "aa", "aaa", 1, 2, 0, 1);
+	refill("... a letter of two bytes", "gr\xc3\xbc", "gr\xc3\xbcn", 1, 3, 0, 1);
+	refill("... after one of two bytes", "\xc3\xbc", "\xc3\xbc" "b", 1, 1, 0, 1);
+	refill("Backspace at the end", "kerne", "kern", 1, 4, 1, 0);
+	refill("Backspace in the middle", "kerne", "kene", 1, 2, 1, 0);
+	refill("a letter typed over a selected word", "hello world", "hello x", 1, 6, 5, 1);
+	refill("a program that changes what is typed (to upper case)", "ab", "ABc", 0, 0, 2, 3);
+	refill("a text put in for another", "hello", "x", 0, 0, 5, 1);
+	refill("... a long paste", "x", "xyz12", 0, 1, 0, 4);
+	refill("the same text again: as before", "a", "a", 0, 1, 0, 0);
+	refill("nothing there before", "", "a", 0, 0, 0, 1);
+	is("says: a letter typed", caret_refill_says(XK_e, 0, 1), CARET_REFILL_INSERTED);
+	is("says: two characters (a dead key's)", caret_refill_says(XK_e, 0, 2), CARET_REFILL_INSERTED);
+	is("says: a paste of three: nothing (as without the refill)", caret_refill_says(XK_v, 0, 3),
+	   CARET_REFILL_NOTHING);
+	is("says: Backspace, what it deleted", caret_refill_says(XK_BackSpace, 1, 0), CARET_REFILL_DELETED);
+	is("says: Delete, the character at the caret", caret_refill_says(XK_Delete, 1, 0), CARET_REFILL_AT_CARET);
+	is("says: keypad Delete too", caret_refill_says(XK_KP_Delete, 1, 0), CARET_REFILL_AT_CARET);
+	is("says: a letter over a selection, the letter", caret_refill_says(XK_x, 5, 1), CARET_REFILL_INSERTED);
+	is("says: Ctrl+X (cut): nothing", caret_refill_says(XK_x, 5, 0), CARET_REFILL_NOTHING);
 	return fails != 0;
 }
 EOF
-if ! gcc -Wall -Wextra -Werror -I"$SRC/panel" -o "$W/t" "$W/t.c" $(pkg-config --cflags glib-2.0 x11); then
+if ! gcc -Wall -Wextra -Werror -I"$SRC/panel" -o "$W/t" "$W/t.c" $(pkg-config --cflags glib-2.0 x11) $(pkg-config --libs glib-2.0); then
 	echo "FAIL the test doesn't build"
 	exit 1
 fi

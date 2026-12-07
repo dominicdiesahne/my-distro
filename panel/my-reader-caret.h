@@ -41,6 +41,10 @@
  * only after a key in the field, not when that text only went along with
  * text put into it, not again for the same match made longer by the next
  * letter; Enter, F3, Ctrl+G (caret_match_next) read each new match.
+ *
+ * (1.15.0) A field the program fills anew after each key (the whole text
+ * deleted and inserted again): what changed is said as for typing
+ * (caret_refill, caret_refill_says).
  */
 #ifndef MY_READER_CARET_H
 #define MY_READER_CARET_H
@@ -300,6 +304,66 @@ static inline int caret_match_at(int key, int next, int same, int from, int at,
 	if (at == from || (lo <= at && at <= hi))
 		return -1;
 	return at;
+}
+
+/* (1.15.0) A field the program fills anew: some programs put the whole text
+ * of a text field in again after each key (a filter that tidies what is
+ * typed, a page's script that sets the field's value): AT-SPI then reports
+ * all of the old text deleted at 0 and all of the new one inserted at 0,
+ * and the letter typed was not said (only a text of up to 2 characters is)
+ * or Backspace said the whole old text. Within CARET_REFILL_MS after such a
+ * delete, after a key, in the focus (no password field), an insert at 0 in
+ * the same text is taken as the second half: the two texts are compared
+ * (caret_refill) and what changed is said as for typing
+ * (caret_refill_says). Longer texts than CARET_REFILL_MAX characters are
+ * left as they are. */
+#define CARET_REFILL_MS  80
+#define CARET_REFILL_MAX 5000
+
+/* Where OLD and NEW (UTF-8) differ: the one edit that makes NEW of OLD, at
+ * *AT (characters), *DEL characters of OLD taken out there and *INS of NEW
+ * put in (the text they have in common at the start, then at the end, is
+ * kept: "abc" to "abxc" is 'x' inserted at 2). Returns 1 if NEW is OLD with
+ * that edit, as typing makes it: they have text in common and it is at
+ * least half of the longer one; else 0, read as before: a text put in for
+ * another, or the same text again (a letter typed over all of the same
+ * letter selected: that letter is said). */
+static inline int caret_refill(const char *old, const char *new, int *at, int *del, int *ins)
+{
+	glong ol = 0, nl = 0, p = 0, s = 0;
+	gunichar *o = g_utf8_to_ucs4_fast(old ? old : "", -1, &ol);
+	gunichar *n = g_utf8_to_ucs4_fast(new ? new : "", -1, &nl);
+	int ok;
+
+	while (p < ol && p < nl && o[p] == n[p])
+		p++;
+	while (s < ol - p && s < nl - p && o[ol - 1 - s] == n[nl - 1 - s])
+		s++;
+	*at = (int)p;
+	*del = (int)(ol - p - s);
+	*ins = (int)(nl - p - s);
+	ok = ol > 0 && p + s > 0 && 2 * (p + s) >= MAX(ol, nl) && (*del > 0 || *ins > 0);
+	g_free(o);
+	g_free(n);
+	return ok;
+}
+
+/* What is said for such a refill (caret_refill) after the key SYM: what
+ * Backspace deleted (CARET_REFILL_DELETED), the character Delete brought to
+ * the caret (CARET_REFILL_AT_CARET), the 1 or 2 characters typed
+ * (CARET_REFILL_INSERTED: on_insert's rule), else nothing (a longer
+ * paste, as without the refill). */
+enum caret_refill_say { CARET_REFILL_NOTHING, CARET_REFILL_DELETED, CARET_REFILL_AT_CARET, CARET_REFILL_INSERTED };
+
+static inline enum caret_refill_say caret_refill_says(KeySym sym, int del, int ins)
+{
+	if (del > 0 && sym == XK_BackSpace)
+		return CARET_REFILL_DELETED;
+	if (del > 0 && (sym == XK_Delete || sym == XK_KP_Delete))
+		return CARET_REFILL_AT_CARET;
+	if (ins > 0 && ins <= 2)
+		return CARET_REFILL_INSERTED;
+	return CARET_REFILL_NOTHING;
 }
 
 /* The selection went from OS..OE to NS..NE (character offsets, end not
