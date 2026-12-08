@@ -654,8 +654,9 @@ the German layout (`login/utf8-keys.h`: Xlib's own input method,
 setup and *Users and system* hash when they set a password, so a password
 like `Bär€n` works everywhere on the desktop. The login screen uses the
 system's layout (chosen in the setup or in *Users and system*,
-`00-keyboard.conf`), the screen lock runs in your session and so has its
-layout (also one changed with `setxkbmap`), the permissions' password
+`00-keyboard.conf`) until it knows yours (see below), the screen lock runs
+in your session and so has its layout (also one changed with `setxkbmap`,
+and the group you switched to), the permissions' password
 screen takes the session's (see [Permissions](#permissions)). Control
 characters are left out, Backspace takes away a whole character, the field
 shows a dot per character, 254 bytes at most (what `my-checkpass`, the
@@ -664,6 +665,38 @@ user name's letters on the login screen, which stays plain ASCII). Until
 1.14.0 these screens took plain ASCII only. The text console (Ctrl+Alt+F1,
 recovery mode) has the kernel's US layout, so characters beyond ASCII
 can't be typed there: see [Limitations](#limitations).
+
+(1.16.0) **The login screen has your keyboard layout.** If you switch the
+layout in a session (`setxkbmap de,us`, or the key that switches between
+the groups of such a layout), the login screen used to have the system's
+anyway, so the password had to be typed on another layout than the one you
+were used to. Now, when your session ends, the login screen (it is root,
+and it is the same X server) writes down what the X server has: what
+`setxkbmap -query` says and the group you are on, in
+`/var/lib/my-distro/layouts/NAME` (root's folder, 0700). When the user name
+is chosen on the login screen (it is filled in, or you press Tab or Enter
+after typing it, or click the password field), the screen sets that layout
+and group before you type the password, shows *Keyboard layout: us* above
+the password field and, with the screen reader on, says it. A name that is
+unknown or has no layout written down yet gets the system's layout (the one
+the X server started with), also after someone else's session. What is read
+from the file is checked: only the names XKB's files have (letters, digits
+and `_-+.,:()`, one word, up to 127 characters), a group from 0 to 3 below
+the number of layouts, no odd line; one odd line and the whole file is
+unused. The options `srvrkeys:` are left out (they could take away
+Ctrl+Alt+F1..F12). `setxkbmap` is started without a shell and for 3 seconds
+at most. The user name field is typed on whichever layout is set at that
+moment. See [Limitations](#limitations) for when it isn't written down.
+(`login/xkb-layouts.h`.)
+
+(1.16.0) **The password screen's group.** With a layout like `de,us` and a
+switch key, the permissions' password screen used to start on `de` even if
+the session was on `us`. Now it also asks the session's X server for the
+current group (`XkbGetState`, in the same query, as you) and locks that
+group on its own X server (`XkbLockGroup`) once the screen is up, and again
+when a keyboard is plugged in (a new keyboard can reset it). See
+[Permissions](#permissions). The screen lock runs in your session, so it
+keeps the group you are on (it never changes the layout).
 
 ## How it works
 
@@ -1373,6 +1406,17 @@ and in the dialog below (`login/utf8-keys.h`, shared with them).
 Control characters are left out, Backspace takes away a whole
 character, the field shows a dot per character, 254 bytes at most. Until
 1.14.0 it had the system's layout and took plain ASCII only. (1.15.0)
+(1.16.0) It starts on the
+session's current group too: with `de,us` and a key to switch, the screen
+asks the session's X server for the group it is on (`XkbGetState`, in the
+same 3 seconds as the query, as you; one digit, 0 to 3 and below the number
+of layouts, else the first group) and locks it on its own X server
+(`XkbLockGroup`, after the keyboard is set up; the session's is never
+touched). Keyboards plugged in later are attached to the same core keyboard
+and may reset the group, so it is locked again when the X server tells of a
+new keyboard (and a second after udevd's events came); a group you switch
+to on the screen with the key stays. A program of the session still can't
+see what is typed. (1.15.0)
 Keyboards and mice plugged in while the screen is shown work too: its X
 server finds new devices through udevd's events, which only reach the
 network namespace udevd runs in, so until 1.14.0 only the devices there
@@ -1980,10 +2024,11 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
-| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in |
+| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in; (1.16.0) the session's current group |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
+| `login/xkb-layouts.h` | (1.16.0) A user's keyboard layout for the login screen: how `my-login` writes it down (`/var/lib/my-distro/layouts/NAME`) and reads it back (names checked, no `srvrkeys:`), the `setxkbmap` arguments |
 | `login/utf8-keys.h` | (1.15.0) Passwords typed as UTF-8 on the login screen, the screen lock and the permissions' password screen: Xlib's input method, whole characters, a dot each |
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
@@ -2085,7 +2130,8 @@ sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made ag
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
-bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
+bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; (1.16.0) the session's current group; no VM, no root
+bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; my-login.c builds; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says; no VM, seconds
@@ -2157,8 +2203,17 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   recovery mode): it has the kernel's US layout and no keymap is loaded,
   so those characters can't be typed there (BusyBox `login` would hash the
   bytes unchanged if they came). Keep an administrator with a plain-ASCII
-  password if you rely on the console. The login screen has the system's
-  layout, not the one a user switched to in a session with `setxkbmap`.
+  password if you rely on the console.
+- (1.16.0) The login screen has a user's layout from the time their
+  session ended normally: it is written down then (a power cut, a crash or
+  a reboot with the session open writes nothing, and the one before stays),
+  and not before the user has logged in once on 1.16.0. A layout changed
+  by a program of the session is taken as it is (names checked, nothing
+  else). The user name is typed on the layout that is set when you type it
+  (the system's, or the last user's: it is set again when the focus goes to
+  the password), which only matters for keys that differ between layouts.
+  The same on a *Switch user* screen (its own X server, its own system
+  layout to come back to).
 - (1.15.0) The digital microphones, and often the speakers, of newer Intel
   laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
   SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM
@@ -2284,11 +2339,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   screen fail and so get the old dialog in the session only by making the
   Settings app itself do so (then it could fake anything in it anyway);
   that dialog warns in red. (1.15.0) The password screen takes the
-  session's keyboard layout as it is when the screen comes up, in its
-  first group: with two layouts (e.g. `de,us` with a key to switch) it
-  starts with the first one, whichever the session had switched to, and
-  a program of the session can change the layout it gets (it can't see
-  what is typed with it). The screen reader speaks there through your
+  session's keyboard layout and current group as they are when the screen
+  comes up, and a program of the session can change the layout it gets
+  (it can't see what is typed with it). The screen reader speaks there through your
   session's
   sound server (PipeWire); a program running as you could stop that
   (kill its speech), not hear the password (it is never spoken). A program that is a script guards itself and the

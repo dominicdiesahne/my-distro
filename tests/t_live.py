@@ -2102,6 +2102,60 @@ check('... the password typed on it: saved (0), console 7 back', STATE, 'RC=0 VT
 vm.monitor('device_del hotkbd')
 vm.monitor('device_del hotmouse')
 time.sleep(3)
+# (1.16.0) the password screen starts on the session's current group, not the
+# first. The session has "de,us" with a key that switches (grp:alt_shift_toggle);
+# dominic's password is "yz" meanwhile: on the group "de" the keys Z then Y
+# type it, on "us" the keys Y then Z (the physical keys QEMU sends: Y is z on
+# the German layout). /tmp/lockgrp.py N switches the session to group N (as
+# the switch key would: XkbLockGroup). Group "us" first (the bug: the screen
+# started with "de" and typed "zy"), then "de", then "us" again on a keyboard
+# plugged in while the screen is shown (the group is locked again for it).
+LOCKGRP = '''import ctypes, sys
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p; x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+d = x.XOpenDisplay(None)
+x.XkbLockGroup(d, 0x100, int(sys.argv[1]))
+x.XSync(d, 0)
+'''
+b64 = base64.b64encode(LOCKGRP.encode()).decode()
+vm.run('printf %s ' + b64 + ' | base64 -d > /tmp/lockgrp.py; chmod 755 /tmp/lockgrp.py', 30)
+layout0 = re.findall(r'layout:\s+(\S+)', vm.run(as_user('setxkbmap -query'), 30))
+layout0 = layout0[-1] if layout0 else 'de'
+vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "yz" | openssl passwd -6 -stdin); '
+       'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow', 30)
+vm.run(as_user('setxkbmap de,us -option grp:alt_shift_toggle; python3 /tmp/lockgrp.py 1'), 30)
+ask_start()
+check('(1.16.0) the session is on the second group (us): the password screen is up',
+      'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
+check('... its X server has the layout "de,us"', XLOG + 'grep -q -i "xkb_*layout\\" \\"de,us\\"" $XL && echo LAYOUT=both',
+      'LAYOUT=both')
+for k in ('y', 'z', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(15)
+check('... Y, Z typed on group "us" (not "de": that would type zy): the right password, saved (0)',
+      STATE, 'RC=0 VT=tty7 N=0')
+vm.run(as_user('python3 /tmp/lockgrp.py 0'), 30)
+ask_start()
+for k in ('z', 'y', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(15)
+check('... the session on the first group (de): Z, Y type "yz", saved (0)', STATE, 'RC=0 VT=tty7 N=0')
+vm.run(as_user('python3 /tmp/lockgrp.py 1'), 30)
+ask_start()
+vm.monitor('device_add usb-kbd,id=hotkbd2')
+time.sleep(8)
+check('... a keyboard plugged in while the screen is shown (session on "us"): added',
+      XLOG + 'grep -q "config/udev: Adding input device.*USB Keyboard" $XL && echo ADDED', 'ADDED')
+for k in ('y', 'z', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(15)
+check('... Y, Z typed on it: the group "us" was locked for it too, saved (0)', STATE, 'RC=0 VT=tty7 N=0')
+vm.monitor('device_del hotkbd2')
+vm.run(as_user('setxkbmap -layout %s -option ""; setxkbmap -query | grep -c grp:' % layout0), 30)
+vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak /tmp/ask.rc; ' + perms_put(''), 30)
+time.sleep(3)
 # 1.15.0: the screen lock takes the UTF-8 password too (the session's
 # layout; my-checkpass gets the bytes as typed): a wrong one first (d,
 # o umlaut), then the right one with Backspace. (Killed afterwards in any
@@ -2425,6 +2479,43 @@ vm.shot(SHOTS + '/11-utf8-login.png')
 check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace: logged in',
       'echo STATE=$(cat /run/my-login/0) WM=$(pidof openbox | wc -w)', 'STATE=dominic WM=1')
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
+# (1.16.0) the login screen takes the user's layout: dominic switches the
+# session to "us" (the system's is German), logs out (my-login writes it down
+# in /var/lib/my-distro/layouts/dominic), and the login screen has "us" when
+# his name is there, before the password is typed; an unknown name has the
+# system's layout, his name again his. His password is "zyzy" meanwhile (on
+# "us" the keys Z, Y, Z, Y; on "de" they would type yzyz). The screen reader
+# says the layout (its log).
+LAY = 'echo L=$(DISPLAY=:0 setxkbmap -query | grep ^layout | tr -s " ")'
+vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "zyzy" | openssl passwd -6 -stdin); '
+       'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow; touch /var/lib/my-distro/login-reader', 30)
+vm.run(as_user('setxkbmap us'), 30)
+vm.run(as_user('openbox --exit'), 30)
+time.sleep(25)
+check('(1.16.0) logged out: the layout he left is written down',
+      'echo F=$(grep -c "^layout: us$" /var/lib/my-distro/layouts/dominic) M=$(ls -l /var/lib/my-distro/layouts/dominic | cut -c 1-10)',
+      'F=1 M=-rw-------')
+check('... the login screen has it (his name is filled in)', LAY, 'L=layout: us')
+check('... and says it', 'echo N=$(grep -c "Keyboard layout: us" /run/my-login/speech.log)', 'N=1')
+vm.shot(SHOTS + '/11b-login-user-layout.png')
+for k in ('tab', 'esc'):
+    vm.keys(k); time.sleep(0.5)
+vm.type('xyzzy'); time.sleep(0.5)
+vm.keys('tab'); time.sleep(3)
+check('... another name (unknown): the system\'s layout again', LAY, 'L=layout: de')
+for k in ('tab', 'esc'):
+    vm.keys(k); time.sleep(0.5)
+vm.type('dominic'); time.sleep(0.5)
+vm.keys('tab'); time.sleep(3)
+check('... his name again: his layout', LAY, 'L=layout: us')
+vm.type('zyzy\n')
+time.sleep(90)
+check('... the password typed on it: logged in', 'echo STATE=$(cat /run/my-login/0) WM=$(pidof openbox | wc -w)',
+      'STATE=dominic WM=1')
+check('... and his session has his layout', as_user('setxkbmap -query | grep ^layout | tr -s " "'), 'layout: us')
+vm.run(as_user('setxkbmap ' + layout0), 30)
+vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak /var/lib/my-distro/login-reader '
+       '/var/lib/my-distro/layouts/dominic', 30)
 
 print('\n== SUMMARY')
 for n, ok, _ in results:

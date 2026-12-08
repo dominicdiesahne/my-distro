@@ -25,6 +25,9 @@
 # (1.15.0) that the login screen and the screen lock use the same code
 # (login/utf8-keys.h) and limit, and my-checkpass (the lock's check, built
 # with a hash of its own) takes a UTF-8 password of up to 254 bytes.
+# (1.16.0) the session's current group ("Q group: 1", "GROUP": the one it
+# would lock: only 0 to 3 and below the number of layouts) and that the
+# screen lock leaves the layout and group alone (login layouts: t_layouts.sh).
 # The X server on its own console, the keys not reaching the session, the
 # speech and the console coming back, (1.15.0) the German layout's keys
 # (umlauts, AltGr, a dead key) and a keyboard plugged in are checked in
@@ -299,6 +302,41 @@ printf 'G mpv camera\nA /bin/sh\n\nQ layout:     de us\nCONF\n' | "$W/my-perms-p
 same "... two words: not used" "$(grep '^CONF' "$W/dry9")" "CONF none"
 printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry9"
 same "... no layout: not used" "$(grep '^CONF' "$W/dry9")" "CONF none"
+
+# --- (1.16.0) the session's current group (Q group: N; GROUP: the one it would lock) --
+grp() { printf 'G mpv camera\nA /bin/sh\n\n%s\nGROUP\n' "$1" | "$W/my-perms-prompt" --dry-run | grep '^GROUP'; }
+same "the session is on its second group (de,us on us): that one is locked" \
+	"$(grp 'Q group: 1
+Q layout: de,us')" "GROUP 1"
+same "... the first group: 0 (locking it is harmless)" "$(grp 'Q layout: de,us
+Q group: 0')" "GROUP 0"
+same "... a third group of three layouts" "$(grp 'Q layout: de,us,at
+Q group: 2')" "GROUP 2"
+same "... a group beyond the layouts (de,us: 2): none" "$(grp 'Q layout: de,us
+Q group: 2')" "GROUP none"
+same "... one layout, group 1: none" "$(grp 'Q layout: de
+Q group: 1')" "GROUP none"
+same "... a group that is not 0 to 3: none" "$(grp 'Q layout: de,us
+Q group: 7')" "GROUP none"
+same "... a negative or odd group: none" "$(grp 'Q layout: de,us
+Q group: -1')" "GROUP none"
+same "... two words after it: none" "$(grp 'Q layout: de,us
+Q group: 1 1')" "GROUP none"
+same "... no group asked (no session): none" "$(grp 'Q layout: de,us')" "GROUP none"
+same "... a group but no layout (the system's is used): none" "$(grp 'Q group: 1')" "GROUP none"
+same "... a layout with an odd name: none (the system's layout and group)" "$(grp 'Q layout: de"
+Q group: 0')" "GROUP none"
+has  "the group is read as the user from the session's display (XkbGetState)" \
+	"$SRC/login/my-perms-prompt.c" 'XkbGetState(sd, XkbUseCoreKbd'
+has  "... and locked on the prompt's own X server (XkbLockGroup)" \
+	"$SRC/login/my-perms-prompt.c" 'XkbLockGroup(dpy, XkbUseCoreKbd'
+has  "... again when a new keyboard comes (XkbNewKeyboardNotify)" \
+	"$SRC/login/my-perms-prompt.c" 'x->any.xkb_type == XkbNewKeyboardNotify'
+hasnt "... never on the session's display (only the query opens it)" \
+	"$SRC/login/my-perms-prompt.c" 'XkbLockGroup(sd'
+# the screen lock runs in the session, on its X server: it never changes the layout or group
+hasnt "the screen lock leaves the keyboard layout and group alone (it runs in the session)" \
+	"$SRC/login/my-lock.c" 'XkbLockGroup\|XkbLatchGroup\|XkbSelectEvents\|exec.*setxkbmap'
 
 if [ "$(id -u)" != 0 ]; then
 	"$W/my-perms-prompt" --user "$ME" 3</dev/null >/dev/null 2>"$W/perr"

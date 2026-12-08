@@ -13,7 +13,10 @@
  *                                      "BACK" (Backspace), "ENTER" (prints
  *                                      what it would send), "Q LINE" (a
  *                                      line of "setxkbmap -query"), "CONF"
- *                                      (prints the keyboard section)
+ *                                      (prints the keyboard section),
+ *                                      (1.16.0) "Q group: 1" (the session's
+ *                                      group), "GROUP" (prints the group
+ *                                      it would lock)
  *
  * Until 1.13.0 the Settings app asked for the password in a window of the
  * session. All programs of a session share its X server, and X11 has ways
@@ -86,6 +89,18 @@
  * are left out. Backspace takes away a whole character, the field shows a
  * dot per character, and nothing of it is ever said.
  *
+ * (1.16.0) The session's current group too. With a layout like "de,us" and a
+ * key that switches between them, the session may be on "us" while the
+ * layout's first group is "de". The query (as the user, in the same 3
+ * seconds) also asks the session's X server for its group (XkbGetState),
+ * and this X server locks that group (XkbLockGroup, on its own server only;
+ * the session's is not touched) once the screen is up. Keyboards plugged in
+ * later are attached to the same core keyboard and may reset it, so it is
+ * locked again when the X server tells of a new keyboard (and a second after
+ * udevd's events came); a group the user switches to here with the key
+ * stays. Only the group's number comes from the session (0 to 3, and below
+ * the number of layouts), nothing of what is typed goes the other way.
+ *
  * (1.15.0) Keyboards and mice plugged in while the screen is shown work too.
  * The X server finds new devices through udevd's events (libudev), which
  * udevd sends into its network namespace only, so this X server, in a
@@ -104,6 +119,7 @@
  * the session stays on its console: README, Limitations.
  */
 #define _GNU_SOURCE
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
@@ -197,6 +213,10 @@ static const char *xkb_keys[] = { "rules", "model", "layout", "variant", "option
 static const char *xkb_opts[] = { "XkbRules", "XkbModel", "XkbLayout", "XkbVariant", "XkbOptions" };
 static char xkb[5][XKB_MAX];
 static int xkb_bad, conf_ok, uev_in = -1, uev_out = -1;
+/* (1.16.0) the session's current group (0 to 3; -1: not known), the one to
+ * keep locked on this X server, its Xkb event number, when to lock again */
+static int sess_group = -1, want_group = -1, xkb_event;
+static time_t relock_at;
 
 static int px(double v)
 {
@@ -588,6 +608,14 @@ static int write_auth(const char *path, uid_t owner, const unsigned char *cookie
  * characters other than XKB's names have, or too long, makes it all unused */
 static void xkb_line(const char *line)
 {
+	/* (1.16.0) "group: 1" (from this program's own query, XkbGetState): one
+	 * digit 0 to 3; anything else: not known */
+	if (!strncmp(line, "group:", 6)) {
+		const char *g = line + 6 + strspn(line + 6, " \t");
+
+		sess_group = g[0] >= '0' && g[0] <= '3' && !g[1 + strspn(g + 1, " \t\r\n")] ? g[0] - '0' : -1;
+		return;
+	}
 	for (int i = 0; i < 5; i++) {
 		size_t k = strlen(xkb_keys[i]), n;
 		const char *v;
@@ -632,6 +660,63 @@ static int xkb_conf(char *buf, size_t len)
 	if (n < len)
 		n += snprintf(buf + n, len - n, "EndSection\n");
 	return n < len;
+}
+
+/* The group to lock on this X server: the session's, when its layout is
+ * used and has so many groups ("de,us": 2); -1: none (the first one then) */
+static int group_to_lock(void)
+{
+	char text[2048];
+	int n = 1;
+
+	if (sess_group < 0 || !xkb_conf(text, sizeof text))
+		return -1;
+	for (const char *p = xkb[2]; *p; p++)
+		n += *p == ',';
+	return sess_group < n ? sess_group : -1;
+}
+
+/* Locks WANT_GROUP on this X server's keyboard (all of its keyboards are
+ * one, the core keyboard: devices plugged in later are attached to it, and
+ * may reset it, so this is done again, see the event loop) */
+static void lock_group(void)
+{
+	XkbStateRec st;
+
+	if (want_group < 0 || XkbGetState(dpy, XkbUseCoreKbd, &st) != Success || st.locked_group == want_group)
+		return;
+	XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)want_group);
+	XFlush(dpy);
+}
+
+/* The Xkb events that tell of a keyboard that changed or a group that was
+ * switched; the group of the session is locked once */
+static void group_setup(void)
+{
+	int op, err, major = XkbMajorVersion, minor = XkbMinorVersion;
+
+	want_group = group_to_lock();
+	if (want_group < 0 || !XkbQueryExtension(dpy, &op, &xkb_event, &err, &major, &minor)) {
+		want_group = -1;
+		return;
+	}
+	XkbSelectEvents(dpy, XkbUseCoreKbd, XkbNewKeyboardNotifyMask | XkbStateNotifyMask,
+	                XkbNewKeyboardNotifyMask | XkbStateNotifyMask);
+	lock_group();
+}
+
+/* An Xkb event: a new keyboard (plugged in): lock the group again; a group
+ * the user switched with a key here: the one to keep from now on */
+static void group_event(XEvent *e)
+{
+	XkbEvent *x = (XkbEvent *)e;
+
+	if (x->any.xkb_type == XkbNewKeyboardNotify) {
+		lock_group();
+	} else if (x->any.xkb_type == XkbStateNotify && (x->state.changed & XkbGroupLockMask) &&
+	           (x->state.event_type == KeyPress || x->state.event_type == KeyRelease)) {
+		want_group = x->state.locked_group;
+	}
 }
 
 /* The display of the user's session (my-login writes the user's name into
@@ -685,6 +770,19 @@ static void session_layout(void)
 		setenv("DISPLAY", d, 1);
 		setenv("HOME", user_home, 1);           /* (~/.Xauthority, if any) */
 		setenv("PATH", "/usr/bin:/bin", 1);
+		{                                       /* (1.16.0) the current group: "group: 1" */
+			Display *sd = XOpenDisplay(d);
+			XkbStateRec st;
+			char g[16];
+
+			if (sd && XkbGetState(sd, XkbUseCoreKbd, &st) == Success) {
+				snprintf(g, sizeof g, "group: %d\n", (int)st.group);
+				if (write(1, g, strlen(g)) < 0)
+					_exit(1);
+			}
+			if (sd)
+				XCloseDisplay(sd);
+		}
 		execl(SETXKBMAP, "setxkbmap", "-query", (char *)NULL);
 		_exit(127);
 	}
@@ -1285,7 +1383,13 @@ static int dry(const char *lang)
 			checking = 0;
 		} else if (!strncmp(line, "Q ", 2))
 			xkb_line(line + 2);
-		else if (!strcmp(line, "CONF")) {
+		else if (!strcmp(line, "GROUP")) {      /* (1.16.0) the group it would lock */
+			if (group_to_lock() < 0)
+				printf("GROUP none\n");
+			else
+				printf("GROUP %d\n", group_to_lock());
+			continue;
+		} else if (!strcmp(line, "CONF")) {
 			if (!xkb_conf(text, sizeof text))
 				printf("CONF none\n");
 			else
@@ -1374,6 +1478,7 @@ int main(int argc, char **argv)
 	XSetErrorHandler(ignore_x_errors);
 	XSetIOErrorHandler(on_io_error);
 	setup_screen();
+	group_setup();                           /* (1.16.0) the session's current group */
 	redraw();
 	if (write(SOCK, "S\n", 2) != 2)
 		finish(0);
@@ -1404,8 +1509,12 @@ int main(int argc, char **argv)
 			XNextEvent(dpy, &e);
 			if (XFilterEvent(&e, None))
 				continue;                        /* (the input method's: a dead key) */
-			if (e.type == MappingNotify)
+			if (e.type == MappingNotify) {
 				XRefreshKeyboardMapping(&e.xmapping);
+				if (e.xmapping.request == MappingKeyboard)
+					lock_group();            /* (1.16.0) a keyboard that came */
+			} else if (xkb_event && e.type == xkb_event)
+				group_event(&e);
 			else if (e.type == Expose && e.xexpose.count == 0)
 				redraw();
 			else if (e.type == KeyPress)
@@ -1424,13 +1533,19 @@ int main(int argc, char **argv)
 			max = uev_in > max ? uev_in : max;
 		}
 		if (select(max + 1, &fds, NULL, NULL, &tv) > 0) {
-			if (uev_in >= 0 && uev_out >= 0 && FD_ISSET(uev_in, &fds))
+			if (uev_in >= 0 && uev_out >= 0 && FD_ISSET(uev_in, &fds)) {
 				relay_uevents();
+				relock_at = time(NULL) + 1;      /* (1.16.0) the group again, when it is in */
+			}
 			if (FD_ISSET(SOCK, &fds)) {
 				if (!fd_line(SOCK, line, sizeof line, 1000))
 					finish(0);                   /* my-perms is gone */
 				reply(line);
 			}
+		}
+		if (relock_at && time(NULL) >= relock_at) {
+			relock_at = 0;
+			lock_group();
 		}
 		if (kbd_pid > 0 && waitpid(kbd_pid, NULL, WNOHANG) == kbd_pid) {
 			kbd_pid = 0;                         /* closed from its window */
