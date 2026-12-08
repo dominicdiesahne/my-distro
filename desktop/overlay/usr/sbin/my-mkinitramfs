@@ -72,20 +72,15 @@ chmod 755 "$W/init"
 mknod -m 600 "$W/dev/console" c 5 1
 mknod -m 666 "$W/dev/null" c 1 3
 
-# The keyboard for the passphrase: the same layout as on the desktop. The
-# console's own format ("bkeymap") is made from kbd's keymap of that name;
-# BusyBox's loadkmap loads it at the start.
-case "$LAYOUT" in
-de|at) km=de-latin1-nodeadkeys ;;
-ch)    km=de_CH-latin1 ;;
-gb)    km=uk ;;
-fr)    km=fr-latin1 ;;
-tr)    km=trq ;;
-us|"") km="" ;;
-*)     km=$LAYOUT ;;
-esac
-if [ -n "$km" ] && command -v loadkeys >/dev/null; then
-	loadkeys -b "$km" >"$W/etc/keymap" 2>/dev/null || rm -f "$W/etc/keymap"
+# The keyboard for the passphrase: the same layout as on the desktop, in the
+# console's own format ("bkeymap") that BusyBox's loadkmap loads at the
+# start. 1.16.0: my-console-keymap makes it, as the system's consoles get
+# it: in Unicode (ä and € are typed as the same UTF-8 as on the desktop,
+# where the passphrase was chosen) and with the desktop's dead keys (´ then
+# e is é). Before, it was kbd's keymap in Latin-1 without dead keys.
+if [ -x "$R/usr/sbin/my-console-keymap" ] && command -v loadkeys >/dev/null; then
+	"$R/usr/sbin/my-console-keymap" --root "$R" --bkeymap "${LAYOUT:-us}" \
+		>"$W/etc/keymap" 2>/dev/null || rm -f "$W/etc/keymap"
 fi
 [ -s "$W/etc/keymap" ] || rm -f "$W/etc/keymap"
 

@@ -661,9 +661,32 @@ characters are left out, Backspace takes away a whole character, the field
 shows a dot per character, 254 bytes at most (what `my-checkpass`, the
 lock's check, reads); the screen reader never says any of it (only the
 user name's letters on the login screen, which stays plain ASCII). Until
-1.14.0 these screens took plain ASCII only. The text console (Ctrl+Alt+F1,
-recovery mode) has the kernel's US layout, so characters beyond ASCII
-can't be typed there: see [Limitations](#limitations).
+1.14.0 these screens took plain ASCII only.
+
+(1.16.0) **The text console has the same layout.** The console login
+(Ctrl+Alt+F1, BusyBox `login`), recovery mode and the passphrase prompt of
+encrypted disks type with the system's keyboard layout (the one in
+`00-keyboard.conf`), in Unicode: ä ö ü ß, AltGr+E for €, the dead keys
+(´ then e is é) send the same UTF-8 bytes as on the desktop, so a password
+like `Bär€n` works there too. Until 1.15.0 the console had the kernel's US
+layout. `my-console-keymap` loads it at the start (`S01keymap`, early, so
+recovery mode has it too) and when the layout changes in the setup or in
+*Users and system*: it puts consoles 1-6 into Unicode mode (`kbd_mode -u`,
+UTF-8 line editing, so Backspace takes back a whole ä) and runs kbd's
+`loadkeys -u` with two files: kbd's keymap for the layout (Ctrl, Alt,
+switching consoles, the letters in their places) and ours,
+`/usr/share/my-distro/keymaps/LAYOUT.map`, which changes the keys where kbd's
+keymap types something else than the X layout on the plain, Shift and
+AltGr levels (kbd's German one has ¤ on AltGr+E, for example) and adds the
+dead keys' combinations as X's Compose file makes them. These files are
+made by `desktop/make-console-keymaps.py` from the build's xkeyboard-config
+and kbd (run it again when they change; `tests/t_console_keymap.sh` checks
+every layout of the setup against X). The passphrase prompt (initramfs)
+loads the same layout with BusyBox `loadkmap` (`my-mkinitramfs`, the
+layout chosen at installation): its binary format has no table for the
+dead keys, so there they make only what the kernel's own table has (é è ê
+ñ ... , the Latin-1 letters). Before 1.16.0 it had kbd's keymap without
+dead keys, in Latin-1.
 
 ## How it works
 
@@ -676,7 +699,8 @@ can't be typed there: see [Limitations](#limitations).
    it onto itself and makes that its root, so `/` is an ordinary mount
    (nothing is copied, no extra RAM).
 3. init mounts `/proc`, `/sys`, `/dev`, `/tmp` and runs `/etc/init.d/rcS`:
-   `S00reset` (a factory reset, if one was asked for),
+   `S00reset` (a factory reset, if one was asked for), `S01keymap` (1.16.0:
+   the keyboard layout on the text consoles),
    `S02sysctl` (kernel settings, crash reports), `S03audit` (audit log),
    udev, `S20zram` (compressed swap), the system D-Bus, `S35firewall`,
    `S40bluetoothd` (Bluetooth), network
@@ -704,7 +728,8 @@ no initrd: the kernel mounts the disk itself and the rest is the same.
 
 Its boot menu also has **recovery mode** (`my-recovery` on the kernel line):
 `S50history` and `S90desktop` don't start, so there is only the text console.
-After logging in as root it lists what helps: `my-update rollback` (undo the
+(1.16.0) Its console has the system's keyboard layout, so a password with
+ä or € can be typed. After logging in as root it lists what helps: `my-update rollback` (undo the
 last update), `my-reset` (factory reset), `passwd`.
 
 ### Factory reset
@@ -1951,6 +1976,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-record`, `my-camera` | Screen recording, webcam |
 | `desktop/overlay/usr/sbin/my-install` | Installer (shell script) |
 | `desktop/overlay/usr/sbin/my-mkinitramfs`, `usr/lib/my-distro/initramfs-init` | Start-up system of encrypted installations |
+| `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's) |
 | `desktop/overlay/usr/lib/my-distro/crash`, `etc/sysctl.d/50-my-distro.conf` | Crash reports, kernel settings (hardening) |
 | `desktop/overlay/usr/bin/my-sandbox`, `my-hibernate`, `my-switch-user` | Sandbox, hibernate, switch user |
 | `desktop/overlay/etc/init.d/S03audit`, `S50crond`, `etc/audit/` | Audit log, scheduled tasks |
@@ -2011,6 +2037,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/users.table` | User accounts |
 | `desktop/make-wallpaper.py` | Draws the wallpapers, one per theme, and the clock icon (Python + Pillow) |
 | `desktop/make-bluetooth-icon.py` | Draws the Bluetooth icon (Python, no extra modules) |
+| `desktop/make-console-keymaps.py` | (1.16.0) Makes the console's keymaps (`overlay/usr/share/my-distro/keymaps/`) from the build's xkeyboard-config and kbd |
 | `config/`, `rootfs/` | The minimal version |
 
 ## Customize
@@ -2056,7 +2083,9 @@ change the next time they start.
   add its `BR2_PACKAGE_...=y` line to `desktop/buildroot.fragment`, run `make desktop`.
 - **Start menu:** `desktop/overlay/etc/my-panel/menu` (`Label|command|icon`).
 - **Keyboard layout:** `desktop/overlay/etc/X11/xorg.conf.d/00-keyboard.conf`
-  (the default; the setup changes it), the list offered in `settings/my-setup.c`.
+  (the default; the setup changes it), the list offered in `settings/my-setup.c`
+  (1.16.0: a layout added there needs its kbd keymap in `LAYOUTS` of
+  `desktop/make-console-keymaps.py`; run that after a build, for the console).
 - **Wallpapers:** edit `desktop/make-wallpaper.py` and run it.
 - **Color themes:** the list in `settings/settings.c`; add a matching entry
   to `THEMES` in `desktop/make-wallpaper.py` for its wallpaper.
@@ -2090,6 +2119,7 @@ bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> rest
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); no VM, a few minutes
+bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr; dead keys' table), ä and € as Unicode; no VM, no root, seconds
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
@@ -2151,14 +2181,23 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   in, but not yet tried on one (see [On a real PC](#on-a-real-pc)).
 - OpenVPN: scripts and plugins are not supported, on purpose (they would
   run as root).
-- (1.15.0) Passwords beyond ASCII (ä ö ü ß €) work on the login screen,
-  the screen lock, the permissions' password screen and in the desktop's
-  windows, but not on the text console (Ctrl+Alt+F1, BusyBox `login`, and
-  recovery mode): it has the kernel's US layout and no keymap is loaded,
-  so those characters can't be typed there (BusyBox `login` would hash the
-  bytes unchanged if they came). Keep an administrator with a plain-ASCII
-  password if you rely on the console. The login screen has the system's
-  layout, not the one a user switched to in a session with `setxkbmap`.
+- (1.16.0) Passwords beyond ASCII (ä ö ü ß €) work on the login screen,
+  the screen lock, the permissions' password screen, the desktop's windows
+  and the text console (Ctrl+Alt+F1, recovery mode, the disk's passphrase
+  prompt). What is left: the console has the system's layout, as the
+  login screen does, not one a user switched to in a session with
+  `setxkbmap`; the passphrase prompt keeps the layout chosen at
+  installation (a later change in *Users and system* doesn't reach it).
+  On the console Shift+AltGr (the fourth level, ẞ on the German layout)
+  types nothing, Caps Lock doesn't make capitals of letters beyond Latin-1
+  (č ł ő ş), and the kernel's table takes only 256 dead-key combinations:
+  those with the letters of the plain and Shift levels come first, some of
+  AltGr's rarer dead keys miss a few (each file in
+  `/usr/share/my-distro/keymaps` says which), and a few combinations kbd's
+  keymap already has differently stay so (^ c is not ĉ on the German
+  layout). At the passphrase prompt the dead keys make only Latin-1
+  letters. A layout set by hand that the setup doesn't offer gets kbd's
+  keymap of that name, or the US layout.
 - (1.15.0) The digital microphones, and often the speakers, of newer Intel
   laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
   SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM

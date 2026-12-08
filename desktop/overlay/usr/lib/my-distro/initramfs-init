@@ -31,7 +31,9 @@ for arg in $(cat /proc/cmdline); do
 	esac
 done
 
-# The desktop's keyboard layout, so the passphrase is typed the same way
+# The desktop's keyboard layout, so the passphrase is typed the same way.
+# (1.16.0) Its keys are Unicode: the kernel starts the console in Unicode
+# mode (vt.default_utf8), which takes them and sends ä and € as UTF-8.
 [ -f /etc/keymap ] && loadkmap </etc/keymap
 
 # 1. The partition: its disk may take a few seconds to appear (USB, NVMe)

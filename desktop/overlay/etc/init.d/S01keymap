@@ -1,0 +1,20 @@
+#!/bin/sh
+# The system's keyboard layout on the text consoles (1.16.0), the one the
+# desktop has (00-keyboard.conf), in Unicode: the console login
+# (Ctrl+Alt+F1) and recovery mode then take a password with ä ö ü ß € as
+# the login screen does. Early, before anything asks for one.
+case "$1" in
+start)
+	printf "Console keyboard layout: "
+	if /usr/sbin/my-console-keymap; then
+		echo "OK"
+	else
+		echo "FAILED"
+	fi
+	;;
+stop|restart) ;;
+*)
+	echo "Usage: $0 {start}"
+	exit 1
+	;;
+esac

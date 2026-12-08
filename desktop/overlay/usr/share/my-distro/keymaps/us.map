@@ -1,0 +1,4 @@
+# The text console's keyboard layout "us" (my-distro 1.16.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/us

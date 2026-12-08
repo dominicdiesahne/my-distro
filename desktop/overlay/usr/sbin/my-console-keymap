@@ -1,0 +1,95 @@
+#!/bin/sh
+# my-console-keymap [--root R] [--bkeymap] [LAYOUT] (1.16.0): the system's
+# keyboard layout on the text consoles (Ctrl+Alt+F1 to F6, the console
+# login, recovery mode). Until 1.15.0 they had the kernel's US layout, so a
+# password with ä ö ü ß € could not be typed there.
+#
+# LAYOUT (default: the system's, "XkbLayout" in 00-keyboard.conf, written
+# by the setup and "Users and system") is an X layout name: "de", "us", ...
+# Its file /usr/share/my-distro/keymaps/LAYOUT.map (desktop/make-console-
+# keymaps.py) names one of kbd's keymaps and changes the keys that type
+# something else there than on the desktop; loadkeys loads both, in
+# Unicode (-u). A layout without a file of ours (set by hand): kbd's keymap
+# of that name, if there is one, else the US layout.
+#
+# The consoles are put into Unicode mode first (kbd_mode -u; it leaves a
+# console alone that an X server has in raw mode), with UTF-8 line editing
+# (stty iutf8: Backspace takes back a whole ä) and output (ESC % G). So a
+# key sends the same UTF-8 bytes as on the desktop, and the password
+# typed at the console login is the one the desktop's login screen hashes.
+# The keymap itself belongs to all consoles at once.
+#
+# Run by /etc/init.d/S01keymap at the start and by my-setup when the
+# layout changes. --bkeymap: print the layout in the console's binary
+# format instead (for BusyBox loadkmap: my-mkinitramfs, the passphrase
+# prompt of encrypted disks; that format has no table for the dead keys,
+# the kernel's own one makes é è ê ñ ... there). --root R: the files under
+# R (my-mkinitramfs for a new disk, and tests/t_console_keymap.sh).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+R=""
+bkeymap=0
+while :; do
+	case "$1" in
+	--root) R=${2%/}; shift 2 ;;
+	--bkeymap) bkeymap=1; shift ;;
+	*) break ;;
+	esac
+done
+CONF=$R/etc/X11/xorg.conf.d/00-keyboard.conf
+OURS=$R/usr/share/my-distro/keymaps
+KBD=$R/usr/share/keymaps
+
+layout=$1
+# (the first one of a list like "de,us"; a line that is a comment doesn't count)
+[ -n "$layout" ] || layout=$(sed -n 's/^[^#]*"XkbLayout"[[:space:]]*"\([a-z]*\).*/\1/p' \
+	"$CONF" 2>/dev/null | head -n 1)
+case "$layout" in
+"") layout=us ;;
+*[!a-z]*) echo "my-console-keymap: no such layout: $layout" >&2; exit 2 ;;
+esac
+
+# What loadkeys reads: kbd's keymap that our file names, then ours
+if [ -f "$OURS/$layout.map" ]; then
+	base=$(sed -n 's/^# base: \([a-zA-Z0-9_/.-]*\)$/\1/p' "$OURS/$layout.map" | head -n 1)
+	set --
+	for f in "$KBD/$base.map.gz" "$KBD/$base.map"; do
+		if [ -n "$base" ] && [ -f "$f" ]; then
+			set -- "$f" "$OURS/$layout.map"
+			break
+		fi
+	done
+	if [ $# = 0 ]; then
+		echo "my-console-keymap: kbd's keymap \"$base\" for $layout is missing" >&2
+		exit 1
+	fi
+else
+	set -- "$layout"
+fi
+
+if [ "$bkeymap" = 1 ]; then
+	exec loadkeys -q -b -u "$@"
+fi
+
+# Unicode on the text consoles 1-6 (7 and up are the X servers')
+con=""
+for n in 1 2 3 4 5 6; do
+	t=$R/dev/tty$n
+	[ -c "$t" ] || continue
+	kbd_mode -u -C "$t" 2>/dev/null || continue
+	stty -F "$t" iutf8 2>/dev/null
+	printf '\033%%G' >"$t" 2>/dev/null
+	[ -n "$con" ] || con=$t
+done
+if [ -z "$con" ]; then
+	echo "my-console-keymap: no text console in Unicode mode" >&2
+	exit 1
+fi
+if loadkeys -q -u -C "$con" "$@"; then
+	exit 0
+fi
+echo "my-console-keymap: could not load the layout $layout" >&2
+# (kbd has no keymap of that name: the US layout, not the one from before)
+if [ "$layout" != us ] && [ ! -f "$OURS/$layout.map" ]; then
+	if [ -n "$R" ]; then "$0" --root "$R" us; else "$0" us; fi >/dev/null 2>&1
+fi
+exit 1

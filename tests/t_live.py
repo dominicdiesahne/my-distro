@@ -2118,6 +2118,53 @@ for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'apostrophe', 'backspace', 
 time.sleep(10)
 check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace unlock it', LOCKED, 'LOCKS=0')
 vm.run(kill_f('my-lock --background'), 30)
+# (1.16.0) The text consoles have the system's layout (German here) in
+# Unicode: my-console-keymap at the start (S01keymap) and when the layout
+# changes. A console reads the UTF-8 the desktop types: a reader on console
+# 3 (openvt) gets o umlaut, a umlaut, AltGr+E (euro), the dead keys ´, `
+# and ^ with e, sharp s, and an a umlaut taken back with Backspace (UTF-8
+# line editing: all of its two bytes). With the US layout loaded instead
+# (as after a change in "Users and system") the o umlaut's key types ";".
+# Then BusyBox login on console 2 takes dominic's UTF-8 password typed
+# there (still "d, o umlaut, euro sign, e acute", as above). Console 7 back.
+TYPED = 'echo TYPED=$(od -An -tx1 /tmp/vt3.typed 2>/dev/null | tr -d " \\n")'
+def vt3_reader():
+    vm.run('rm -f /tmp/vt3.typed; openvt -c 3 -s -- sh -c "head -n 1 >/tmp/vt3.typed"', 30)
+    time.sleep(3)
+check('(1.16.0) the consoles at the start: console 2 in Unicode mode', 'kbd_mode -C /dev/tty2', 'Unicode')
+check('... the German layout loaded (the euro sign on a key)',
+      '[ "$(dumpkeys -C /dev/tty2 2>/dev/null | grep -c -i -e euro -e "u+20ac")" -gt 0 ] && echo EURO=yes', 'EURO=yes')
+vt3_reader()
+for k in ('semicolon', 'apostrophe', 'alt_r-e', 'equal', 'e', 'shift-equal', 'e', 'grave_accent', 'e',
+          'minus', 'apostrophe', 'backspace', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+vm.shot(SHOTS + '/12e-console-keys.png')
+check('... console 3 reads o umlaut, a umlaut, euro sign, e acute, e grave, e circumflex, sharp s as UTF-8 '
+      '(the last a umlaut and Backspace: gone)', TYPED, 'TYPED=c3b6c3a4e282acc3a9c3a8c3aac39f0a')
+vm.run('my-console-keymap us', 30)
+vt3_reader()
+for k in ('semicolon', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+check('... "my-console-keymap us" (a change of layout): that key types ";"', TYPED, 'TYPED=3b0a')
+vm.run('my-console-keymap', 30)
+VT2 = ('N=0; for d in /proc/[0-9]*; do [ "$(readlink $d/fd/0 2>/dev/null)" = /dev/tty2 ] && '
+       'grep -q "^Uid:[[:space:]]*1000[[:space:]]" $d/status && N=$((N+1)); done; '
+       '[ $N -gt 0 ] && echo LOGGEDIN=yes || echo LOGGEDIN=no')
+vm.run('openvt -c 2 -s -- /bin/login', 30)
+time.sleep(5)
+vm.type('dominic\n')
+time.sleep(4)
+for k in ('d', 'semicolon', 'alt_r-e', 'equal', 'e', 'apostrophe', 'backspace', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(10)
+vm.shot(SHOTS + '/12f-console-login.png')
+check('... BusyBox login on console 2: dominic, d, o umlaut, AltGr+E, the dead key and e, a umlaut and '
+      'Backspace: logged in', VT2, 'LOGGEDIN=yes')
+vm.run('for d in /proc/[0-9]*; do [ "$(readlink $d/fd/0 2>/dev/null)" = /dev/tty2 ] && kill -HUP ${d#/proc/}; done; '
+       'rm -f /tmp/vt3.typed; chvt 7; sleep 3', 30)
+check('... console 7 back', 'cat /sys/class/tty/tty0/active', 'tty7')
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 time.sleep(3)
 vm.run('rm -f /var/lib/my-distro/login-reader /tmp/keys.log /tmp/ask.rc; ' + perms_put(''), 30)
