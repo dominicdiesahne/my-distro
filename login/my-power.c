@@ -8,8 +8,9 @@
  *     my-power eject /media/X   write everything to the drive, then unmount it
  *     my-power brightness up|down   the screen's backlight, in steps of 10 %
  *     my-power hibernate [--check]  save the memory to the swap file, switch off
- *     my-power mount-share //SERVER/SHARE[/FOLDER] [USER]   a Windows share (or one folder of it) in /media
- *                               (password on standard input; my-share)
+ *     my-power mount-share [--smb1] //SERVER/SHARE[/FOLDER] [USER]   a Windows share (or one folder of it) in /media
+ *                               (password on standard input; my-share;
+ *                               --smb1: a server that speaks only SMB 1)
  *     my-power switch-user      a second login screen on another console,
  *                               for another user (Start menu, Switch user)
  *
@@ -148,7 +149,11 @@ static int hibernate(int check_only)
  * it tries the folder above, then the whole share, and a second line says
  * what is left of the path inside the mount.
  *
- *     my-power mount-share //SERVER/SHARE[/FOLDER] [USER]
+ *     my-power mount-share [--smb1] //SERVER/SHARE[/FOLDER] [USER]
+ *
+ * 1.16.0: --smb1 mounts with vers=1.0, for an old server that speaks nothing
+ * newer (Network share asks list-shares first and says so in its window).
+ * Without it mount.cifs speaks SMB 2.1 or newer, as before.
  */
 static int safe_name(const char *s, const char *extra)
 {
@@ -373,7 +378,17 @@ static int mount_one(const char *unc, const char *opts, const char *pass, uid_t 
 	return 0;
 }
 
-static int mount_share(const char *unc, const char *user)
+/* mount.cifs's options: the files belong to the user; "guest" when there is
+ * no user name; 1.16.0: vers=1.0 for a server that speaks only SMB 1 */
+static void mount_opts(char *opts, size_t n, uid_t uid, gid_t gid, const char *user, int smb1)
+{
+	snprintf(opts, n, "uid=%u,gid=%u,file_mode=0600,dir_mode=0700,"
+	         "nosuid,nodev,noexec,%s%s%s", (unsigned)uid, (unsigned)gid,
+	         user && *user ? "username=" : "guest", user && *user ? user : "",
+	         smb1 ? ",vers=1.0" : "");
+}
+
+static int mount_share(const char *unc, const char *user, int smb1)
 {
 	char server[80], share[80], path[SHARE_PATH_MAX + 2] = "", opts[256], pass[256] = "";
 	char *segs[SHARE_PATH_MAX], copy[SHARE_PATH_MAX + 2];
@@ -424,10 +439,7 @@ static int mount_share(const char *unc, const char *user)
 		pass[0] = '\0';
 	pass[strcspn(pass, "\n")] = '\0';
 
-	/* the files belong to the user; "guest" when there is no user name */
-	snprintf(opts, sizeof opts, "uid=%u,gid=%u,file_mode=0600,dir_mode=0700,"
-	         "nosuid,nodev,noexec,%s%s", (unsigned)uid, (unsigned)gid,
-	         user && *user ? "username=" : "guest", user && *user ? user : "");
+	mount_opts(opts, sizeof opts, uid, gid, user, smb1);
 
 	/* the folder; if the server refuses it (a link to a file, a folder that
 	 * isn't there, a server that can't do prefix paths): the folder above,
@@ -670,13 +682,17 @@ int main(int argc, char **argv)
 		return brightness(argv[2]);
 	else if (argc >= 2 && argc <= 3 && strcmp(argv[1], "hibernate") == 0)
 		return hibernate(argc == 3 && strcmp(argv[2], "--check") == 0);
-	else if ((argc == 3 || argc == 4) && strcmp(argv[1], "mount-share") == 0)
-		return mount_share(argv[2], argc == 4 ? argv[3] : NULL);
+	else if (argc >= 3 && strcmp(argv[1], "mount-share") == 0 &&
+	         (argc - !strcmp(argv[2], "--smb1") == 3 || argc - !strcmp(argv[2], "--smb1") == 4)) {
+		int smb1 = !strcmp(argv[2], "--smb1");
+
+		return mount_share(argv[2 + smb1], argc - smb1 == 4 ? argv[3 + smb1] : NULL, smb1);
+	}
 	else if (argc == 2 && strcmp(argv[1], "switch-user") == 0)
 		return switch_user();
 	else {
 		fprintf(stderr, "usage: my-power reboot|poweroff|suspend|hibernate [--check]|"
-		        "eject /media/NAME|brightness up|down|mount-share //SERVER/SHARE[/FOLDER] [USER]|"
+		        "eject /media/NAME|brightness up|down|mount-share [--smb1] //SERVER/SHARE[/FOLDER] [USER]|"
 		        "switch-user\n");
 		return 2;
 	}

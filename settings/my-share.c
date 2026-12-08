@@ -38,6 +38,15 @@
  * reused instead, a link with ".." or odd characters in the folder mounts
  * the whole share as before. The rules are in my-share-path.h.
  *
+ * 1.16.0: a server that speaks only SMB 1 (old NAS, Windows XP, old Samba)
+ * is listed too (list-shares tries SMB 1 when there's no SMB 2 answer, and
+ * only if the server offers nothing newer); the window says "old protocol,
+ * SMB 1" under its folders, and it is mounted with vers=1.0 (my-power
+ * mount-share --smb1). A share of a server that wasn't listed is mounted as
+ * before; if that fails, "list-shares --probe" asks which protocol it
+ * speaks, and an SMB 1 one is mounted again with --smb1 (a notification
+ * says so). Test hook: MY_SHARE_MOUNT_LOG=file gets my-power's arguments.
+ *
  * You type the share's address, a user name and password (empty = as a
  * guest). "my-power mount-share" (setuid root, see login/my-power.c) mounts
  * it with mount.cifs at /media/SERVER-SHARE, so that only you can open it;
@@ -324,17 +333,96 @@ static void say(const char *msg)
 
 static GtkWidget *shares, *shares_caption;
 static void list_shares(const char *server);
+/* the server whose folders are listed, and (1.16.0) its protocol as
+ * list-shares said: 0 not known, 1 SMB 1 only, 2 SMB 2 or newer */
+static char *shares_server;
+static int shares_proto;
+
+#define SMB1_NOTE _("Old protocol, SMB 1: this server speaks nothing newer. It is not encrypted and less safe.")
+
+/* my-power mount-share [--smb1] TARGET [USER], the password on its standard
+ * input. TRUE if it mounted; what it printed in *out, its complaints in *err
+ * (g_free both). MY_SHARE_MOUNT_LOG (test hook): the arguments are added to
+ * that file, one line per try. */
+static gboolean run_mount(const char *target, const char *name, gboolean smb1, char **out, char **err)
+{
+	const char *argv[6], *log = g_getenv("MY_SHARE_MOUNT_LOG");
+	char *pw;
+	GPid pid;
+	int n = 0, in, outfd, errfd, st = 0;
+	GError *e = NULL;
+
+	argv[n++] = "/usr/bin/my-power";
+	argv[n++] = "mount-share";
+	if (smb1)
+		argv[n++] = "--smb1";
+	argv[n++] = target;
+	if (name[0])
+		argv[n++] = name;
+	argv[n] = NULL;
+	*out = *err = NULL;
+	if (log) {
+		FILE *f = fopen(log, "a");
+
+		if (f) {
+			for (int i = 1; argv[i]; i++)
+				fprintf(f, "%s%s", i > 1 ? " " : "", argv[i]);
+			fprintf(f, "\n");
+			fclose(f);
+		}
+	}
+	if (!g_spawn_async_with_pipes(NULL, (char **)argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+	                              NULL, NULL, &pid, &in, &outfd, &errfd, &e)) {
+		*err = g_strdup(e->message);
+		g_error_free(e);
+		return FALSE;
+	}
+	pw = g_strdup_printf("%s\n", gtk_entry_get_text(GTK_ENTRY(pass)));
+	if (write(in, pw, strlen(pw)) < 0) {
+		/* my-power then reads an empty password */
+	}
+	close(in);
+	memset(pw, 0, strlen(pw));
+	g_free(pw);
+	{
+		GIOChannel *o = g_io_channel_unix_new(outfd), *er = g_io_channel_unix_new(errfd);
+
+		g_io_channel_read_to_end(o, out, NULL, NULL);
+		g_io_channel_read_to_end(er, err, NULL, NULL);
+		g_io_channel_shutdown(o, FALSE, NULL);
+		g_io_channel_shutdown(er, FALSE, NULL);
+		g_io_channel_unref(o);
+		g_io_channel_unref(er);
+	}
+	waitpid(pid, &st, 0);
+	g_spawn_close_pid(pid);
+	return g_spawn_check_wait_status(st, NULL) && *out && (*out)[0] == '/';
+}
+
+/* 1.16.0: does SERVER speak only SMB 1? (list-shares --probe; a few seconds
+ * at most) */
+static gboolean only_smb1(const char *server)
+{
+	const char *argv[] = { "/usr/lib/my-distro/list-shares", "--probe", server, NULL };
+	char *out = NULL;
+	int st = 0;
+	gboolean yes;
+
+	if (!g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
+	                  &st, NULL))
+		return FALSE;
+	yes = g_spawn_check_wait_status(st, NULL) && out && !strcmp(g_strstrip(out), "SMB 1");
+	g_free(out);
+	return yes;
+}
 
 static void on_connect(GtkButton *b, gpointer d)
 {
 	char *rest = NULL, *unc = unc_of(gtk_entry_get_text(GTK_ENTRY(addr)), &rest, NULL);
 	const char *name = gtk_entry_get_text(GTK_ENTRY(user));
-	char *sub = NULL, *target = NULL, *dir = NULL, *open_rest = NULL;
-	const char *argv[] = { "/usr/bin/my-power", "mount-share", NULL, name[0] ? name : NULL, NULL };
-	char *out = NULL, *err = NULL, *pw;
-	GPid pid;
-	int in, outfd, errfd, st;
-	GError *e = NULL;
+	char *sub = NULL, *target = NULL, *dir = NULL, *open_rest = NULL, *server;
+	char *out = NULL, *err = NULL;
+	gboolean ok, smb1;
 
 	(void)b; (void)d;
 	if (!unc) {
@@ -370,49 +458,36 @@ static void on_connect(GtkButton *b, gpointer d)
 	 * goes up or has odd characters: then the whole share) */
 	sub = share_clean_sub(rest);
 	target = sub && *sub ? g_strdup_printf("%s/%s", unc, sub) : g_strdup(unc);
-	argv[2] = target;
-	say(_("Connecting…"));
+	/* 1.16.0: SMB 1 if list-shares said this server speaks only that */
+	server = g_strndup(unc + 2, strcspn(unc + 2, "/"));
+	smb1 = shares_server && shares_proto == 1 && !g_ascii_strcasecmp(server, shares_server);
+	say(smb1 ? _("Connecting (old protocol, SMB 1)…") : _("Connecting…"));
 	gtk_widget_set_sensitive(connect_btn, FALSE);
 	while (gtk_events_pending())
 		gtk_main_iteration();
 
-	/* the password on standard input, then wait for the answer */
-	if (!g_spawn_async_with_pipes(NULL, (char **)argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
-	                              NULL, NULL, &pid, &in, &outfd, &errfd, &e)) {
-		say(e->message);
-		g_error_free(e);
-		gtk_widget_set_sensitive(connect_btn, TRUE);
-		g_free(unc);
-		g_free(sub);
-		g_free(target);
-		return;
+	ok = run_mount(target, name, smb1, &out, &err);
+	/* not listed here (a link, a typed address): if it speaks only SMB 1,
+	 * once more with --smb1 */
+	if (!ok && !smb1 && !(shares_server && shares_proto && !g_ascii_strcasecmp(server, shares_server)) &&
+	    only_smb1(server)) {
+		say(_("Connecting (old protocol, SMB 1)…"));
+		while (gtk_events_pending())
+			gtk_main_iteration();
+		g_free(out);
+		g_free(err);
+		smb1 = TRUE;
+		ok = run_mount(target, name, TRUE, &out, &err);
 	}
-	pw = g_strdup_printf("%s\n", gtk_entry_get_text(GTK_ENTRY(pass)));
-	if (write(in, pw, strlen(pw)) < 0) {
-		/* my-power then reads an empty password */
-	}
-	close(in);
-	memset(pw, 0, strlen(pw));
-	g_free(pw);
-	{
-		GIOChannel *o = g_io_channel_unix_new(outfd), *er = g_io_channel_unix_new(errfd);
-
-		g_io_channel_read_to_end(o, &out, NULL, NULL);
-		g_io_channel_read_to_end(er, &err, NULL, NULL);
-		g_io_channel_shutdown(o, FALSE, NULL);
-		g_io_channel_shutdown(er, FALSE, NULL);
-		g_io_channel_unref(o);
-		g_io_channel_unref(er);
-	}
-	waitpid(pid, &st, 0);
-	g_spawn_close_pid(pid);
 	gtk_widget_set_sensitive(connect_btn, TRUE);
 
-	if (g_spawn_check_wait_status(st, NULL) && out && out[0] == '/') {
+	if (ok) {
 		/* my-power prints the mount point, then (if it had to mount a folder
 		 * above the link, e.g. for a file) what is left of the folder */
 		char **lines = g_strsplit(g_strstrip(out), "\n", 2);
 
+		if (smb1)                         /* (this window closes now) */
+			note(_("Old protocol, SMB 1"), SMB1_NOTE);
 		open_folder(lines[0], sub ? (sub[0] ? (lines[1] ? g_strstrip(lines[1]) : "") : rest) : rest);
 		g_strfreev(lines);
 		gtk_main_quit();
@@ -427,6 +502,7 @@ static void on_connect(GtkButton *b, gpointer d)
 	g_free(rest);
 	g_free(sub);
 	g_free(target);
+	g_free(server);
 }
 
 /* 1.4.0: the servers of the network (/usr/lib/my-distro/find-servers: mDNS
@@ -435,7 +511,6 @@ static void on_connect(GtkButton *b, gpointer d)
  * also asks the server for its shared folders (list-shares), listed below
  * the servers; a click on one puts smb://ADDRESS/SHARE in. */
 static GtkWidget *servers, *servers_note, *shares_scroll;
-static char *shares_server;
 
 static void clear_list(GtkWidget *list)
 {
@@ -477,64 +552,82 @@ static void on_share(GtkListBox *l, GtkListBoxRow *r, gpointer d)
 
 static void on_listed(GObject *src, GAsyncResult *res, gpointer d)
 {
-	char *out = NULL, **lines;
-	int n = 0, rc = 1;
+	char *out = NULL, **lines, *caption;
+	const char *names;
+	int n = 0, rc = 1, proto = 0;
 
-	(void)d;
 	if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, NULL) &&
 	    g_subprocess_get_if_exited(G_SUBPROCESS(src)))
 		rc = g_subprocess_get_exit_status(G_SUBPROCESS(src));
+	/* 1.16.0: the first line "protocol: SMB 1" or "protocol: SMB 2" (list-shares
+	 * --with-protocol), as soon as the server answered */
+	names = out ? out : "";
+	if (g_str_has_prefix(names, "protocol: ")) {
+		proto = g_str_has_prefix(names, "protocol: SMB 1\n") || !strcmp(names, "protocol: SMB 1") ? 1 : 2;
+		names = strchr(names, '\n') ? strchr(names, '\n') + 1 : "";
+	}
+	if (shares_server && d && !strcmp(d, shares_server))
+		shares_proto = proto;             /* (not when another server was clicked meanwhile) */
+	g_free(d);
 	clear_list(shares);
-	lines = g_strsplit(out ? out : "", "\n", -1);
+	lines = g_strsplit(names, "\n", -1);
 	for (int i = 0; rc == 0 && lines[i]; i++)
 		if (lines[i][0]) {
 			add_row(shares, lines[i], "share", lines[i]);
 			n++;
 		}
 	g_strfreev(lines);
-	/* (the tests read what was listed from here) */
-	if (g_getenv("MY_SHARE_DUMP")) {
-		char *dump = g_strdup_printf("rc=%d\n%s", rc, rc == 0 && out ? out : "");
-
-		g_file_set_contents(g_getenv("MY_SHARE_DUMP"), dump, -1, NULL);
-		g_free(dump);
-	}
-	g_free(out);
 	gtk_widget_set_visible(shares_scroll, n > 0);
-	if (n) {
-		char *c = g_strdup_printf(_("Shared folders on %s"), shares_server);
-
-		gtk_label_set_text(GTK_LABEL(shares_caption), c);
-		g_free(c);
-	} else if (rc == 2) {
-		gtk_label_set_text(GTK_LABEL(shares_caption), servers ?
+	if (n)
+		caption = g_strdup_printf(_("Shared folders on %s"), shares_server);
+	else if (rc == 2)
+		caption = g_strdup(servers ?
 			_("This server wants a user name and password: type them below, then click "
 			  "the server again.") :
 			_("This server wants a user name and password: type them below, then press "
 			  "Enter or click Connect."));
-	} else {
-		gtk_label_set_text(GTK_LABEL(shares_caption),
-			_("No shared folders could be listed: type the share's name after the address."));
+	else
+		caption = g_strdup(_("No shared folders could be listed: type the share's name after the address."));
+	if (proto == 1) {                     /* 1.16.0: say so */
+		char *c = g_strdup_printf("%s\n%s", caption, SMB1_NOTE);
+
+		g_free(caption);
+		caption = c;
 	}
+	gtk_label_set_text(GTK_LABEL(shares_caption), caption);
+	/* (the tests read what was listed from here; 1.16.0: and the protocol
+	 * and the caption) */
+	if (g_getenv("MY_SHARE_DUMP")) {
+		char *dump = g_strdup_printf("rc=%d\nprotocol=%s\n%scaption=%s\n", rc,
+		                             proto == 1 ? "SMB 1" : proto == 2 ? "SMB 2" : "",
+		                             rc == 0 ? names : "", caption);
+
+		g_file_set_contents(g_getenv("MY_SHARE_DUMP"), dump, -1, NULL);
+		g_free(dump);
+	}
+	g_free(caption);
+	g_free(out);
 	g_object_unref(src);
 }
 
 static void list_shares(const char *server)
 {
 	const char *name = gtk_entry_get_text(GTK_ENTRY(user));
-	const char *argv[] = { "/usr/lib/my-distro/list-shares", server, name[0] ? name : NULL, NULL };
+	const char *argv[] = { "/usr/lib/my-distro/list-shares", "--with-protocol", server, name[0] ? name : NULL,
+	                       NULL };
 	char *pw = g_strdup_printf("%s\n", gtk_entry_get_text(GTK_ENTRY(pass)));
 	GSubprocess *p = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
 	                                   G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
 
 	g_free(shares_server);
 	shares_server = g_strdup(server);
+	shares_proto = 0;
 	clear_list(shares);
 	gtk_widget_set_visible(shares_scroll, FALSE);
 	gtk_widget_set_visible(shares_caption, TRUE);
 	gtk_label_set_text(GTK_LABEL(shares_caption), _("Asking the server for its shared folders..."));
-	if (p)                       /* (the reference goes in on_listed) */
-		g_subprocess_communicate_utf8_async(p, pw, NULL, on_listed, NULL);
+	if (p)                       /* (the reference goes in on_listed, and the server's name) */
+		g_subprocess_communicate_utf8_async(p, pw, NULL, on_listed, g_strdup(server));
 	else
 		gtk_label_set_text(GTK_LABEL(shares_caption),
 			_("No shared folders could be listed: type the share's name after the address."));

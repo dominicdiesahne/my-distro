@@ -8,6 +8,8 @@
 # 1.15.0: the mount point's name (a space, $ and % are %20, %24, %25, so
 # "a b" and "a_b" differ; the old name with _ is still found), the same
 # in my-share-path.h and my-power.c.
+# 1.16.0: my-power mount-share --smb1 adds vers=1.0 (and only then), and
+# refuses the same bad paths with it.
 # Needs gcc and the GLib headers: bash tests/t_share_path.sh
 # The mounting itself is checked on the live system (tests/t_live.py).
 set -u
@@ -186,6 +188,20 @@ int main(void)
 		printf("%s my-power: 100 spaces are too long (300 bytes) but fit as _\n", ok ? "PASS" : "FAIL");
 		bad += !ok;
 	}
+	/* 1.16.0: vers=1.0 only with --smb1 (an old server); else mount.cifs's own choice */
+	{
+		char o[256];
+		int ok;
+
+		mount_opts(o, sizeof o, 1000, 1000, "anna", 1);
+		ok = strstr(o, "username=anna,vers=1.0") != NULL;
+		printf("%s my-power --smb1: vers=1.0 (%s)\n", ok ? "PASS" : "FAIL", o);
+		bad += !ok;
+		mount_opts(o, sizeof o, 1000, 1000, NULL, 0);
+		ok = !strstr(o, "vers=") && strstr(o, ",guest");
+		printf("%s my-power without --smb1: no vers= (%s)\n", ok ? "PASS" : "FAIL", o);
+		bad += !ok;
+	}
 	return bad != 0;
 }
 EOF2
@@ -201,5 +217,16 @@ for bad in "//nas/files/a,b" "//nas/files/../x" "//nas/files/a/../x" "//nas/file
 	"$W/my-power" mount-share "$bad" </dev/null >/dev/null 2>&1
 	rc2=$?
 	if [ $rc2 = 2 ]; then echo "PASS my-power refuses ${bad:0:40}"; else echo "FAIL my-power ${bad:0:40} (exit $rc2)"; rc=1; fi
+	# 1.16.0: the same with --smb1 in front
+	"$W/my-power" mount-share --smb1 "$bad" </dev/null >/dev/null 2>&1
+	rc2=$?
+	if [ $rc2 = 2 ]; then echo "PASS my-power --smb1 refuses ${bad:0:40}"; else echo "FAIL my-power --smb1 ${bad:0:40} (exit $rc2)"; rc=1; fi
+done
+# --smb1 without a share, or with too many words: the usage (exit 2)
+for args in "--smb1" "--smb1 //nas/files anna extra"; do
+	"$W/my-power" mount-share $args </dev/null >/dev/null 2>"$W/err"
+	rc2=$?
+	if [ $rc2 = 2 ] && grep -q usage "$W/err"; then echo "PASS my-power mount-share $args: usage"
+	else echo "FAIL my-power mount-share $args (exit $rc2)"; rc=1; fi
 done
 exit ${rc:-0}

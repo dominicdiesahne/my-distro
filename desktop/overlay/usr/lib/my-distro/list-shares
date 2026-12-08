@@ -2,22 +2,39 @@
 """list-shares: the shared folders of an SMB server (Windows PC, NAS, Samba),
 for Network share (my-share). 1.6.0.
 
-    list-shares SERVER [USER]      (the password, if any, on standard input)
+    list-shares [--with-protocol] SERVER [USER]   (the password, if any, on standard input)
+    list-shares --probe SERVER                    (1.16.0: "SMB 2" or "SMB 1", nothing else)
 
 Prints the names of its shared folders, one per line (not the hidden ones
 ending in $, not printers). Without USER: as a guest. Exit code 0; 2 when the
 server wants a (different) user name and password; 1 when it can't be
 reached or doesn't answer as expected (why on standard error).
+--with-protocol (1.16.0): the first line is "protocol: SMB 2" or "protocol:
+SMB 1" (also when the exit code is 2, as soon as the server answered).
 
 How: SMB 2.1 over TCP 445 (what Windows since 7 and Samba speak; the SMB 1
 of old tools is off on today's Windows), signed in with NTLMv2, messages
 signed with HMAC-SHA256 (Windows 11 wants that), then the server's
 "srvsvc" service (DCE/RPC over the named pipe of the IPC$ share) is asked
 NetrShareEnum. Python's standard library has all of that except MD4, which
-is below. No password is kept or written anywhere."""
+is below. No password is kept or written anywhere.
+
+(1.16.0) A server that only speaks SMB 1 (old NAS, Windows XP, old Samba:
+it closes the connection or answers SMB 1 to the SMB 2 question) is asked
+again over SMB 1 ("NT LM 0.12"): only if it offers nothing newer when
+SMB 1 and SMB 2 are both on offer (one that picks SMB 2 there is never
+listed over SMB 1). Signed in with NTLMv2 (inside SPNEGO, or the older
+challenge of the negotiate answer), then srvsvc over the same named pipe
+(SMB_COM_TRANSACTION), or, if the server has no srvsvc, the older
+NetShareEnum of \\PIPE\\LANMAN (RAP). SMB 1 is old and less safe (no
+encryption, weak protection of the messages); Network share says so. A
+server that wants signed SMB 1 messages is not listed (type the share's
+name). Test hook: MY_SHARES_PORT=n instead of 445."""
 import hashlib, hmac, os, socket, struct, sys, time, uuid
 
 TIMEOUT = 8
+PORT = int(os.environ.get('MY_SHARES_PORT') or 445)
+PROTOCOL = None                                  # 'SMB 2' or 'SMB 1', once the server answered
 
 
 # --- MD4 (RFC 1320), for the NT password hash ------------------------------------------------
@@ -173,6 +190,10 @@ class Fail(Exception):
         self.code = code
 
 
+class NoSMB2(Fail):
+    """The server didn't answer the SMB 2 negotiate as an SMB 2 server (1.16.0)"""
+
+
 ST_OK, ST_MORE, ST_OVERFLOW = 0, 0xC0000016, 0x80000005
 DENIED = {0xC000006D: 'wrong user name or password', 0xC0000022: 'access denied',
           0xC000006E: 'account restriction', 0xC0000072: 'account disabled',
@@ -182,7 +203,7 @@ DENIED = {0xC000006D: 'wrong user name or password', 0xC0000022: 'access denied'
 
 class SMB:
     def __init__(self, host):
-        self.s = socket.create_connection((host, 445), TIMEOUT)
+        self.s = socket.create_connection((host, PORT), TIMEOUT)
         self.s.settimeout(TIMEOUT)
         self.mid = 0
         self.sid = 0
@@ -211,7 +232,7 @@ class SMB:
             n, = struct.unpack('>I', self.recv_exact(4))
             rsp = self.recv_exact(n & 0xffffff)
             if rsp[:4] != b'\xfeSMB':
-                raise Fail('not an SMB 2 answer (only SMB 1? Turn on SMB 2 on the server)')
+                raise NoSMB2('not an SMB 2 answer (only SMB 1?)')
             status, = struct.unpack('<I', rsp[8:12])
             if status == 0x00000103:             # STATUS_PENDING: the real answer follows
                 continue
@@ -224,13 +245,34 @@ def die_status(what, st):
     raise Fail('%s failed (status 0x%08x)' % (what, st))
 
 
-def list_shares(host, user, domain, password):
+NEGOTIATE2 = struct.pack('<HHHHI16sQ', 36, 2, 1, 0, 0, uuid.uuid4().bytes, 0) + struct.pack('<HH', 0x0202, 0x0210)
+
+
+def smb2_negotiate(host):
+    """The connection and the server's negotiate answer, over SMB 2.0.2 and 2.1
+    (signing enabled). NoSMB2 when it answers in another way or not at all
+    (1.16.0: then SMB 1 is tried)."""
+    global PROTOCOL
     c = SMB(host)
-    # negotiate: SMB 2.0.2 and 2.1, signing enabled
-    body = struct.pack('<HHHHI16sQ', 36, 2, 1, 0, 0, uuid.uuid4().bytes, 0) + struct.pack('<HH', 0x0202, 0x0210)
-    st, r = c.call(0, body)
+    try:
+        st, r = c.call(0, NEGOTIATE2)
+    except NoSMB2:
+        c.s.close()
+        raise
+    except (Fail, OSError) as e:                 # closed, reset, or no answer at all
+        c.s.close()
+        raise NoSMB2('no SMB 2 answer (%s)' % e)
     if st != ST_OK:
         die_status('negotiate', st)
+    PROTOCOL = 'SMB 2'
+    return c, r
+
+
+def list_shares(host, user, domain, password):
+    try:
+        c, r = smb2_negotiate(host)
+    except NoSMB2 as why:
+        return smb1_list(host, user, domain, password, why)
     sec_mode, dialect = struct.unpack('<HH', r[66:70])
     # session setup: NTLM inside SPNEGO, two rounds
     def setup(blob):
@@ -274,20 +316,41 @@ def list_shares(host, user, domain, password):
         o_off, o_len = struct.unpack('<II', r[64 + 32:64 + 40])
         data = r[o_off:o_off + o_len]
         # the rest of a long answer: read until the last fragment is complete
-        while True:
-            frag_len, = struct.unpack('<H', data[8:10]) if len(data) >= 10 else (0,)
-            if len(data) >= frag_len and frag_len:
-                flags = data[3]
-                if flags & 2 or len(data) > frag_len:
-                    return data
+        while not rpc_done(data):
             rb = struct.pack('<HBBIQ16sIIIHHB', 49, 0x50, 0, 65536, 0, fid, 0, 0, 0, 0, 0, 0)
             st, r = c.call(8, rb)
             if st not in (ST_OK, ST_OVERFLOW):
                 die_status('srvsvc read', st)
             d_off = r[64 + 2]
             d_len, = struct.unpack('<I', r[64 + 4:64 + 8])
+            if not d_len:
+                raise Fail('srvsvc: the answer stopped short')
             data += r[d_off:d_off + d_len]
+        return data
+    return srvsvc_enum(transceive, host)
 
+
+class NoPipe(Fail):
+    """No srvsvc on the server (1.16.0: over SMB 1, RAP is tried then)"""
+
+
+def rpc_done(data):
+    """Does DATA hold whole DCE/RPC fragments, up to the last one?"""
+    i = 0
+    while i + 10 <= len(data):
+        flen, = struct.unpack('<H', data[i + 8:i + 10])
+        if flen < 16:
+            raise Fail('srvsvc: a broken answer')
+        if i + flen > len(data):
+            return False
+        if data[i + 3] & 2:
+            return True
+        i += flen
+    return False
+
+
+def srvsvc_enum(transceive, host):
+    """NetrShareEnum over a srvsvc pipe: transceive(pdu) -> the whole answer"""
     def rpc_hdr(ptype, body, call_id):
         return struct.pack('<BBBB4sHHI', 5, 0, ptype, 3, b'\x10\0\0\0', 16 + len(body), 0, call_id) + body
     srvsvc = uuid.UUID('4b324fc8-1670-01d3-1278-5a47bf6ee188').bytes_le + struct.pack('<HH', 3, 0)
@@ -295,7 +358,7 @@ def list_shares(host, user, domain, password):
     bind = struct.pack('<HHIB3s', 4280, 4280, 0, 1, b'\0' * 3) + struct.pack('<HBB', 0, 1, 0) + srvsvc + ndr
     ack = transceive(rpc_hdr(11, bind, 1))
     if ack[2] != 12:
-        raise Fail('the server refused the share list service')
+        raise NoPipe('the server refused the share list service')
 
     # NetrShareEnum (opnum 15), level 1
     def ndr_str(s):
@@ -319,6 +382,239 @@ def list_shares(host, user, domain, password):
             break
         i += flen
     return parse_shares(stubs)
+
+
+# --- SMB 1 (MS-CIFS, MS-SMB), 1.16.0: only for servers that speak nothing newer ------------------
+FLAGS2_EXT_SEC = 0x0800
+SMB1_FLAGS2 = 0x8000 | 0x4000 | FLAGS2_EXT_SEC | 0x0001   # Unicode, NT status codes, SPNEGO, long names
+SMB1_CAPS = 0x4 | 0x10 | 0x40                             # Unicode, NT SMBs, NT status codes
+CAP_EXT_SEC = 0x80000000
+SMB1_FRAG = 4280                                          # what is read from the pipe at a time
+
+
+class SMB1:
+    def __init__(self, host):
+        self.s = socket.create_connection((host, PORT), TIMEOUT)
+        self.s.settimeout(TIMEOUT)
+        self.mid = self.uid = self.tid = 0
+        self.flags2 = SMB1_FLAGS2
+
+    recv_exact = SMB.recv_exact
+
+    def send(self, cmd, words, data):
+        hdr = struct.pack('<4sBIBHH8sHHHHH', b'\xffSMB', cmd, 0, 0x18, self.flags2, 0, b'\0' * 8, 0,
+                          self.tid, os.getpid() & 0xffff, self.uid, self.mid)
+        self.mid = (self.mid + 1) & 0xffff
+        msg = hdr + bytes([len(words) // 2]) + words + struct.pack('<H', len(data)) + data
+        self.s.sendall(struct.pack('>I', len(msg)) + msg)
+
+    def recv(self):
+        while True:
+            n, = struct.unpack('>I', self.recv_exact(4))
+            rsp = self.recv_exact(n & 0xffffff)
+            if n >> 24 == 0:                     # (not a NetBIOS keep-alive)
+                return rsp
+
+    @staticmethod
+    def parse(rsp):
+        """-> (status, the whole message, its words, its bytes)"""
+        if rsp[:4] != b'\xffSMB' or len(rsp) < 35:
+            raise Fail('not an SMB 1 answer')
+        status, = struct.unpack('<I', rsp[5:9])
+        wc = rsp[32]
+        words = rsp[33:33 + 2 * wc]
+        bc, = struct.unpack('<H', rsp[33 + 2 * wc:35 + 2 * wc])
+        return status, rsp, words, rsp[35 + 2 * wc:35 + 2 * wc + bc]
+
+    def call(self, cmd, words, data):
+        self.send(cmd, words, data)
+        return self.parse(self.recv())
+
+
+def smb1_negotiate(host, why):
+    """SMB 1 negotiate with "NT LM 0.12", "SMB 2.002" and "SMB 2.???" on offer:
+    -> (connection, words, bytes) if the server picks NT LM 0.12; a server that
+    picks SMB 2 (it answers in SMB 2) is not used over SMB 1: Fail, with WHY
+    (what went wrong over SMB 2). c is None then for --probe."""
+    global PROTOCOL
+    c = SMB1(host)
+    c.send(0x72, b'', b''.join(b'\x02' + d + b'\0' for d in (b'NT LM 0.12', b'SMB 2.002', b'SMB 2.???')))
+    try:
+        rsp = c.recv()
+    except (Fail, OSError) as e:
+        c.s.close()
+        raise Fail('%s; no SMB 1 answer either (%s)' % (why, e))
+    if rsp[:4] == b'\xfeSMB':                    # it speaks SMB 2: never SMB 1 then
+        c.s.close()
+        PROTOCOL = 'SMB 2'
+        raise Fail('%s (the server speaks SMB 2 when asked over SMB 1)' % why)
+    st, rsp, w, d = c.parse(rsp)
+    if st != ST_OK:
+        die_status('negotiate', st)
+    if len(w) < 2 or struct.unpack('<H', w[:2])[0] != 0 or len(w) < 34:
+        raise Fail('the server speaks neither SMB 2 nor SMB 1 (NT LM 0.12)')
+    PROTOCOL = 'SMB 1'
+    return c, w, d
+
+
+def ntlmv2_plain(challenge, user, domain, password):
+    """The LMv2 and NTLMv2 answers to the 8-byte challenge of an SMB 1 negotiate
+    without SPNEGO (servers older than NTLMSSP)"""
+    nt_hash = md4(password.encode('utf-16-le'))
+    ntowf = hmac.new(nt_hash, (user.upper() + domain).encode('utf-16-le'), 'md5').digest()
+    cc = os.urandom(8)
+    lm = hmac.new(ntowf, challenge + cc, 'md5').digest() + cc
+    stamp = struct.pack('<Q', int((time.time() + 11644473600) * 10000000))
+    temp = b'\x01\x01' + b'\0' * 6 + stamp + os.urandom(8) + b'\0' * 4 + b'\0' * 4
+    return lm, hmac.new(ntowf, challenge + temp, 'md5').digest() + temp
+
+
+def smb1_list(host, user, domain, password, why):
+    c, w, d = smb1_negotiate(host, why)
+    sec_mode = w[2]
+    session_key, caps = struct.unpack('<II', w[15:23])
+    if sec_mode & 0x08 and user:
+        raise Fail('the server wants signed SMB 1 messages, which the list can\'t do: '
+                   'type the share\'s name after the address')
+    if caps & CAP_EXT_SEC:
+        # NTLM inside SPNEGO, two rounds, as over SMB 2
+        def setup(blob):
+            words = struct.pack('<BBHHHHIHII', 0xff, 0, 0, 16644, 2, 0, session_key, len(blob), 0,
+                                SMB1_CAPS | CAP_EXT_SEC)
+            pad = b'\0' * ((32 + 1 + 24 + 2 + len(blob)) % 2)
+            return c.call(0x73, words, blob + pad + b'\0\0' * 2)    # (no OS names)
+        st, r, w, d = setup(spnego_init(ntlm_negotiate()))
+        if st != ST_MORE or len(w) < 8:
+            die_status('sign-in', st)
+        c.uid, = struct.unpack('<H', r[28:30])
+        challenge = ntlm_in(d[:struct.unpack('<H', w[6:8])[0]])
+        if not challenge:
+            raise Fail('the server sent no NTLM challenge')
+        auth, _ = ntlm_authenticate(challenge, user, domain, password)
+        st, r, w, d = setup(spnego_resp(auth))
+    else:
+        # the challenge came with the negotiate answer (and the server's domain)
+        c.flags2 &= ~FLAGS2_EXT_SEC
+        challenge = d[:w[33]]
+        if len(challenge) != 8:
+            raise Fail('the server sent no challenge')
+        if not domain:
+            domain = d[8:].decode('utf-16-le', 'replace').split('\0')[0]
+        lm, nt = ntlmv2_plain(challenge, user, domain, password) if user else (b'', b'')
+        words = struct.pack('<BBHHHHIHHII', 0xff, 0, 0, 16644, 2, 0, session_key, len(lm), len(nt), 0, SMB1_CAPS)
+        pad = b'\0' * ((32 + 1 + 26 + 2 + len(lm) + len(nt)) % 2)
+        names = b''.join((s + '\0').encode('utf-16-le') for s in (user, domain if user else '', '', ''))
+        st, r, w, d = c.call(0x73, words, lm + nt + pad + names)
+    if st != ST_OK:
+        die_status('sign-in', st)
+    c.uid, = struct.unpack('<H', r[28:30])
+    # the IPC$ share
+    path = ('\\\\%s\\IPC$\0' % host).encode('utf-16-le')
+    st, r, w, d = c.call(0x75, struct.pack('<BBHHH', 0xff, 0, 0, 0, 1), b'\0' + path + b'?????\0')
+    if st != ST_OK:
+        die_status('IPC$', st)
+    c.tid, = struct.unpack('<H', r[24:26])
+    try:
+        return srvsvc_enum(smb1_pipe(c), host)
+    except NoPipe:
+        return rap_enum(c)                       # (servers older than srvsvc)
+
+
+def smb1_trans(c, name, setup, params, data, max_params, max_data):
+    """SMB_COM_TRANSACTION: -> (status, parameters, data) of the answer, put
+    together from as many messages as the server sends"""
+    name_b = (name + '\0').encode('utf-16-le')
+    start = 32 + 1 + 2 * (14 + len(setup)) + 2
+    p_off = start + start % 2 + len(name_b)
+    p_off += -p_off % 4
+    d_off = p_off + len(params)
+    d_off += -d_off % 4
+    words = struct.pack('<HHHHBBHIHHHHHBB', len(params), len(data), max_params, max_data, 0, 0, 0, 0, 0,
+                        len(params), p_off, len(data), d_off, len(setup), 0)
+    words += b''.join(struct.pack('<H', s) for s in setup)
+    body = b'\0' * (start % 2) + name_b
+    body += b'\0' * (p_off - start - len(body)) + params
+    body += b'\0' * (d_off - start - len(body)) + data
+    c.send(0x25, words, body)
+    rp, rd, got_p, got_d = bytearray(), bytearray(), 0, 0
+    while True:
+        st, r, w, d = c.parse(c.recv())
+        if st not in (ST_OK, ST_OVERFLOW) or len(w) < 18:
+            return st, b'', b''
+        tp, td, _, pc, po, pd, dc, do, dd = struct.unpack('<9H', w[:18])
+        for buf, cnt, off, disp in ((rp, pc, po, pd), (rd, dc, do, dd)):
+            if len(buf) < disp + cnt:
+                buf.extend(b'\0' * (disp + cnt - len(buf)))
+            buf[disp:disp + cnt] = r[off:off + cnt]
+        got_p, got_d = got_p + pc, got_d + dc
+        if (got_p >= tp and got_d >= td) or not (pc or dc):
+            return st, bytes(rp), bytes(rd)
+
+
+def smb1_pipe(c):
+    """The srvsvc pipe over SMB 1: transceive(pdu) -> the whole answer; NoPipe
+    if the server has none"""
+    name = '\\srvsvc'.encode('utf-16-le')
+    words = struct.pack('<BBHBHIIIQIIIIIB', 0xff, 0, 0, 0, len(name), 0, 0, 0x0002019f, 0, 0, 3, 1, 0, 2, 0)
+    st, r, w, d = c.call(0xa2, words, b'\0' + name + b'\0\0')
+    if st != ST_OK or len(w) < 7:
+        raise NoPipe('no srvsvc (status 0x%08x)' % st)
+    fid, = struct.unpack('<H', w[5:7])
+
+    def transceive(pdu):
+        st, _, data = smb1_trans(c, '\\PIPE\\', [0x26, fid], b'', pdu, 0, SMB1_FRAG)
+        if st not in (ST_OK, ST_OVERFLOW):
+            die_status('srvsvc call', st)
+        while not rpc_done(data):                # the rest of a long answer
+            words = struct.pack('<BBHHIHHIHI', 0xff, 0, 0, fid, 0, SMB1_FRAG, 0, 0, 0, 0)
+            st, r, w, d = c.call(0x2e, words, b'')
+            if st not in (ST_OK, ST_OVERFLOW) or len(w) < 14:
+                die_status('srvsvc read', st)
+            n, off = struct.unpack('<HH', w[10:14])
+            if not n:
+                raise Fail('srvsvc: the answer stopped short')
+            data += r[off:off + n]
+        return data
+    return transceive
+
+
+def rap_enum(c):
+    """NetShareEnum (RAP, \\PIPE\\LANMAN), level 1: names of up to 12 characters"""
+    params = struct.pack('<H', 0) + b'WrLeh\0B13BWz\0' + struct.pack('<HH', 1, 0x1000)
+    st, p, d = smb1_trans(c, '\\PIPE\\LANMAN', [], params, b'', 8, 0x1000)
+    if st not in (ST_OK, ST_OVERFLOW) or len(p) < 8:
+        die_status('share list', st or 0xC0000001)
+    status, _, count, _ = struct.unpack('<4H', p[:8])
+    if status not in (0, 234):                   # (234: more than fit, the first ones are there)
+        raise Fail('the server refused the share list (error %d)' % status, 2 if status == 5 else 1)
+    out = []
+    for i in range(count):
+        e = d[20 * i:20 * i + 20]
+        if len(e) < 20:
+            break
+        try:
+            name = e[:13].split(b'\0')[0].decode('cp850')
+        except (LookupError, UnicodeDecodeError):
+            name = e[:13].split(b'\0')[0].decode('latin-1')
+        stype, = struct.unpack('<H', e[14:16])
+        if stype == 0 and name and not name.endswith('$'):
+            out.append(name)
+    return out
+
+
+def probe(host):
+    """1.16.0: which protocol the server is listed and mounted with"""
+    try:
+        c, _ = smb2_negotiate(host)
+    except NoSMB2 as why:
+        try:
+            c, _, _ = smb1_negotiate(host, why)
+        except Fail:
+            if PROTOCOL == 'SMB 2':              # (it picked SMB 2 when offered both)
+                return PROTOCOL
+            raise
+    c.s.close()
+    return PROTOCOL
 
 
 def parse_shares(b):
@@ -355,25 +651,44 @@ def parse_shares(b):
 
 
 def main():
-    if len(sys.argv) < 2:
+    global TIMEOUT
+    opts = [a for a in sys.argv[1:] if a in ('--with-protocol', '--probe')]
+    args = [a for a in sys.argv[1:] if a not in opts]
+    if not args:
         print(__doc__.split('\n\n')[1], file=sys.stderr)
         return 1
-    host = sys.argv[1].strip('\\/')
-    user = sys.argv[2] if len(sys.argv) > 2 else ''
+    host = args[0].strip('\\/')
+    if '--probe' in opts:                        # (1.16.0: Network share, before it mounts)
+        TIMEOUT = 4
+        try:
+            print(probe(host))
+            return 0
+        except (Fail, OSError, struct.error, IndexError, ValueError) as e:
+            print('list-shares: %s: %s' % (host, e), file=sys.stderr)
+            return 1
+    user = args[1] if len(args) > 1 else ''
     domain = ''
     if '\\' in user:
         domain, user = user.split('\\', 1)
     password = ''
     if user and not sys.stdin.isatty():
         password = sys.stdin.readline().rstrip('\n')
+
+    def tell():
+        if '--with-protocol' in opts and PROTOCOL:
+            print('protocol: ' + PROTOCOL)
     try:
-        for name in sorted(list_shares(host, user, domain, password), key=str.lower):
+        names = sorted(list_shares(host, user, domain, password), key=str.lower)
+        tell()
+        for name in names:
             print(name)
         return 0
     except Fail as e:
+        tell()
         print('list-shares: %s' % e, file=sys.stderr)
         return e.code
     except (OSError, struct.error, IndexError, ValueError) as e:
+        tell()
         print('list-shares: %s: %s' % (host, e), file=sys.stderr)
         return 1
 
