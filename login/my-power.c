@@ -353,6 +353,10 @@ static int mount_one(const char *unc, const char *opts, const char *pass, uid_t 
 			_exit(1);
 		execle("/usr/sbin/mount.cifs", "mount.cifs", unc, dir, "-o", opts,
 		       (char *)NULL, envp);
+		/* 1.16.0: cifs-utils installs it in /sbin (the image has no /usr/sbin/mount.cifs) */
+		execle("/sbin/mount.cifs", "mount.cifs", unc, dir, "-o", opts,
+		       (char *)NULL, envp);
+		fprintf(stderr, "my-power: mount.cifs: %s\n", strerror(errno));
 		_exit(127);
 	}
 	close(fds[1]);

@@ -2310,7 +2310,8 @@ vm.run(kill_f('/home/dominic/a11y-tool') + '; ' + kill_f('./a11y-rel') + '; slee
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)
 # (1.5.0: and an old server that only speaks NetBIOS, tests/nbns_fake.py)
-for fake in ('wsd_fake', 'nbns_fake'):
+# (1.16.0: and one that only speaks SMB 1, tests/smb1_fake.py, below)
+for fake in ('wsd_fake', 'nbns_fake', 'smb1_fake'):
     FAKE = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), fake + '.py'),
                                  'rb').read()).decode()
     vm.run('rm -f /tmp/fake.b64', 30)
@@ -2386,6 +2387,68 @@ check('the lock file names the session walk', as_user('cat ~/.cache/my-distro/sc
 check('the window\'s walk takes over from it and finds the server', as_user(
       SESSION_HOOKS + '/usr/lib/my-distro/find-servers --background | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
 vm.run(kill_f('find-servers --session'), 30)
+# (1.16.0) A network bigger than /16 is walked in /16 pieces, the one around
+# this computer first (a pretend /8: 10.0.2.201 is about the 713th address
+# of 10.0.0.0/16), then outward; the session walk stays off by default.
+# A fresh NetBIOS-only server (the first one's 120 s may be over).
+vm.run(kill_f('nbns_fake') + '; sleep 1; (python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 3', 30)
+check('(1.16.0) find-servers --background on a pretend /8 finds the NetBIOS-only server in the own /16', as_user(
+      CLEAN_WALK + 'MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
+      '/usr/lib/my-distro/find-servers --background | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
+check('(1.16.0) ... the own /16 piece keeps its place', as_user('cat ~/.cache/my-distro/scan-progress; echo'),
+      '"10.0.0.0/16": {"done": 800')
+check('(1.16.0) ... the own /16 piece first, then the next one outward', as_user(
+      CLEAN_WALK + 'rm -f /tmp/bg8.log; MY_FIND_BG_LOG=/tmp/bg8.log MY_FIND_IFACE=10.77.5.9/8 MY_FIND_BG_RATE=50000 '
+      'MY_FIND_BG_LIMIT=65600 /usr/lib/my-distro/find-servers --background; '
+      'echo FIRST=$(head -1 /tmp/bg8.log) NEXT=$(sed -n 65536p /tmp/bg8.log) N=$(wc -l < /tmp/bg8.log)'),
+      'FIRST=10.77.0.0 NEXT=10.78.0.0 N=65600', 120)
+check('(1.16.0) ... the session walk on a /8 is still off by default (asks nothing)', as_user(
+      CLEAN_WALK + 'rm -f /tmp/bg8.log; MY_FIND_SETTINGS=/dev/null MY_FIND_BG_LOG=/tmp/bg8.log MY_FIND_IFACE=10.0.2.15/8 '
+      'MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 /usr/lib/my-distro/find-servers --session; '
+      'echo N=$(cat /tmp/bg8.log 2>/dev/null | wc -l)'), 'N=0')
+check('(1.16.0) ... switched on, the session walk on a /8 finds the server too', as_user(
+      CLEAN_WALK + 'MY_FIND_AUTO=1 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
+      '/usr/lib/my-distro/find-servers --session; echo $(cat ~/.cache/my-distro/servers | tr "\\t" "=")'),
+      'OLDNAS=10.0.2.201', 120)
+vm.run(as_user(CLEAN_WALK + 'rm -f /tmp/bg8.log'), 30)
+# (1.16.0) A server that speaks only SMB 1 (tests/smb1_fake.py on
+# 10.0.2.202:445; it closes the connection on an SMB 2 question, like an old
+# Samba): list-shares lists it over SMB 1 and says so, Network share says
+# "Old protocol, SMB 1", and a share of it is mounted with --smb1 (vers=1.0)
+# after the first try fails (the fake has no files: the mount itself fails
+# at the share, after the kernel spoke SMB 1 with it).
+vm.run('ip addr add 10.0.2.202/24 dev eth0; (python3 /tmp/smb1_fake.py 10.0.2.202 445 300 >/tmp/smb1.log 2>&1 &); '
+       'sleep 3', 30)
+check('(1.16.0) list-shares lists an SMB 1-only server over SMB 1, and says so', as_user(
+      'L=$(/usr/lib/my-distro/list-shares --with-protocol 10.0.2.202); R=$?; echo $L RC=$R'),
+      'protocol: SMB 1 files Public Docs RC=0', 60)
+check('(1.16.0) ... list-shares --probe says SMB 1', as_user(
+      'echo P=$(/usr/lib/my-distro/list-shares --probe 10.0.2.202)'), 'P=SMB 1', 60)
+check('(1.16.0) ... both times it was asked over SMB 2, then over SMB 1', 'echo Q2=$(grep -c "SMB 2 question" /tmp/smb1.log) '
+      'Q1=$(grep -c "dialects" /tmp/smb1.log)', 'Q2=2 Q1=2')
+vm.run(as_user('rm -f /tmp/share-dump; (MY_SHARE_DUMP=/tmp/share-dump my-share smb://10.0.2.202 >/dev/null 2>&1 &); '
+               'sleep 15'), 60)
+vm.shot(SHOTS + '/08e-share-smb1.png')
+check('(1.16.0) Network share lists the SMB 1-only server\'s folders', 'echo $(cat /tmp/share-dump)',
+      'rc=0 protocol=SMB 1 files Public Docs')
+check('(1.16.0) ... and says "old protocol, SMB 1" under them', 'echo $(cat /tmp/share-dump)',
+      'Old protocol, SMB 1: this server speaks nothing newer')
+vm.run('killall my-share; true', 30)
+# a link to a share of it (not listed first): the first mount fails, the
+# probe says SMB 1, the second try has --smb1 (the window stays: the fake
+# has no files); the user name in the link puts the focus on the password,
+# where Enter connects
+vm.run(as_user('rm -f /tmp/mount.log; (MY_SHARE_MOUNT_LOG=/tmp/mount.log my-share smb://x@10.0.2.202/files '
+               '>/dev/null 2>&1 &); sleep 10'), 60)
+vm.keys('ret'); time.sleep(30)
+vm.shot(SHOTS + '/08f-share-smb1-mount.png')
+check('(1.16.0) a share of an SMB 1-only server: mounted again with --smb1 after the first try',
+      'echo $(cat /tmp/mount.log)', 'mount-share //10.0.2.202/files x mount-share --smb1 //10.0.2.202/files x')
+check('(1.16.0) ... the kernel spoke SMB 1 (vers=1.0) with it', 'echo $(dmesg | grep -o "less secure dialect vers=1.0" | head -1)',
+      'less secure dialect vers=1.0')
+check('(1.16.0) ... and nothing is mounted from it', 'echo N=$(grep -c 10.0.2.202 /proc/mounts)', 'N=0')
+vm.run('killall my-share mount.cifs; ' + kill_f('smb1_fake') + '; ip addr del 10.0.2.202/24 dev eth0; '
+       'rm -f /tmp/share-dump /tmp/mount.log; true', 30)
 vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
