@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Host-level test of find-servers' choice of addresses (1.8.0): no VM needed.
+The background walk (1.9.0), the session walk (1.10.0), and (1.16.0) the
+walk of a network bigger than /16 in /16 pieces, on pretend networks.
 python3 tests/t_findservers.py"""
 import fcntl, importlib.machinery, importlib.util, ipaddress, json, os, struct, subprocess, sys, tempfile, time
 
@@ -80,8 +82,8 @@ with tempfile.TemporaryDirectory() as d:
     fs.CACHE = os.path.join(d, 'c', 'servers')
     fs.found.clear()
     big, mid = [I('10.1.77.9/16')], [I('10.2.0.9/20')]
-    t = fs.background_targets(big + [I('192.168.1.5/24'), I('10.0.0.1/8')])
-    check('background: only /16 up to /22 (not /24, not /8)', [str(n) for n, _ in t] == ['10.1.0.0/16'])
+    t = fs.background_targets(big + [I('192.168.1.5/24'), I('10.0.0.1/7')])
+    check('background: only /8 up to /22 (not /24, not /7)', [str(n) for n, _ in t] == ['10.1.0.0/16'])
     addrs = t[0][1]
     check('background: all 65533 other hosts, ascending, none own',
           len(addrs) == 65533 and addrs == sorted(addrs) and A('10.1.77.9') not in addrs)
@@ -151,6 +153,86 @@ with tempfile.TemporaryDirectory() as d:
           and fs.addresses_to_ask(big, fs.remembered())[0] == A('10.1.200.7'))
     fs.found.clear()
 
+# 1.16.0: a network bigger than /16 (up to /8) is walked in /16 pieces: the one
+# around this computer first, then outward; each piece keeps its own place
+with tempfile.TemporaryDirectory() as d:
+    fs.CACHE = os.path.join(d, 'c', 'servers')
+    N = ipaddress.ip_network
+    t0 = time.time()
+    t = fs.background_targets([I('10.77.5.9/8')])
+    names = [str(n) for n, _ in t]
+    check('/8: 256 pieces of a /16, each once (in %.2f s)' % (time.time() - t0),
+          len(t) == 256 and set(names) == {str(n) for n in N('10.0.0.0/8').subnets(new_prefix=16)}
+          and time.time() - t0 < 2)
+    check('/8: the /16 around this computer first, then outward (above, below, ...)',
+          names[:5] == ['10.77.0.0/16', '10.78.0.0/16', '10.76.0.0/16', '10.79.0.0/16', '10.75.0.0/16'])
+    check('/8: past the lower end only upward', names[-1] == '10.255.0.0/16' and names.index('10.0.0.0/16') < 160)
+    a = t[0][1]
+    check('/8 piece: all 65536 but the own address, ascending', len(a) == 65535 and a[0] == A('10.77.0.0')
+          and a[-1] == A('10.77.255.255') and A('10.77.5.9') not in a and A('10.77.5.10') in a)
+    check('/8 piece: around the own address', a[5 * 256 + 8] == A('10.77.5.8') and a[5 * 256 + 9] == A('10.77.5.10')
+          and a[5 * 256 + 7:5 * 256 + 11] == [A('10.77.5.7'), A('10.77.5.8'), A('10.77.5.10'), A('10.77.5.11')])
+    check('/8 piece: the list and its slices agree', list(a)[1000:1100] == a[1000:1100] and list(a) == sorted(a))
+    first_piece = dict(t)[N('10.0.0.0/16')]
+    last_piece = dict(t)[N('10.255.0.0/16')]
+    check('/8: not the network\'s own first and last address', first_piece[0] == A('10.0.0.1')
+          and last_piece[-1] == A('10.255.255.254') and len(first_piece) == 65535)
+    t = fs.background_targets([I('172.20.1.1/12')])
+    check('/12: 16 pieces, the own one first', len(t) == 16 and str(t[0][0]) == '172.20.0.0/16'
+          and str(t[1][0]) == '172.21.0.0/16')
+    t = fs.background_targets([I('10.77.5.9/8'), I('10.78.1.1/16')])
+    check('a /16 of its own inside the /8: walked once', len(t) == 256
+          and [str(n) for n, _ in t].count('10.78.0.0/16') == 1)
+    check('nothing bigger than /8', fs.background_targets([I('10.0.0.1/7')]) == [])
+
+    clock, sent = [0.0], []
+
+    def send(a):
+        sent.append(a)
+        return True
+
+    def pause(secs):
+        clock[0] += secs
+
+    wide = [I('10.77.5.9/8')]
+    n = fs.background_walk(send, pause, wide, limit=1000, clock=lambda: clock[0])
+    check('/8 walk: starts at the start of the own /16 piece, 50 per second', n == 1000 and sent[0] == '10.77.0.0'
+          and abs(clock[0] - 20.0) < 0.01 and fs.load_progress()['10.77.0.0/16']['done'] == 1000)
+    sent.clear()
+    fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0])
+    check('/8 walk: goes on where it stopped', sent[0] == str(a[1000]))
+    # the own piece walked to the end: the next one outward
+    fs.save_progress({'10.77.0.0/16': {'done': 65535, 'time': int(clock[0])}})
+    sent.clear()
+    fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0])
+    check('/8 walk: own piece done, the next one outward (10.78)', sent[0] == '10.78.0.0')
+    # half way in the third one: that one goes on
+    fs.save_progress({'10.77.0.0/16': {'done': 65535, 'time': int(clock[0])},
+                      '10.78.0.0/16': {'done': 65536, 'time': int(clock[0])},
+                      '10.76.0.0/16': {'done': 300, 'time': int(clock[0])}})
+    sent.clear()
+    fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0])
+    check('/8 walk: a piece walked in part goes on there', sent[0] == '10.76.1.44')
+    # the own piece walked 8 days ago, the next not at all: the new ground first
+    fs.save_progress({'10.77.0.0/16': {'done': 65535, 'time': int(clock[0]) - 8 * 86400}})
+    sent.clear()
+    fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0])
+    check('/8 walk: pieces not walked yet before one walked 8 days ago', sent[0] == '10.78.0.0')
+    # all walked lately: nothing; all walked 8 days ago: again from the own piece
+    every = {str(n): {'done': len(x), 'time': int(clock[0])} for n, x in fs.background_targets(wide)}
+    fs.save_progress(every)
+    sent.clear()
+    check('/8 walk: every piece walked lately: nothing to do',
+          fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0]) == 0 and not sent)
+    fs.background_walk(send, pause, wide, limit=5, clock=lambda: clock[0] + 8 * 86400)
+    check('/8 walk: every piece walked 8 days ago: again, the own one first', sent[0] == '10.77.0.0')
+    # a /16 walked before as a network of its own: the /8 goes on where it stopped
+    fs.save_progress({'10.77.0.0/16': {'done': 40000, 'time': int(clock[0])}})
+    sent.clear()
+    fs.background_walk(send, pause, wide, limit=1, clock=lambda: clock[0])
+    check('/8 walk: the place of the same /16 walked on its own is kept', sent[0] == str(a[40000]))
+    fs.found.clear()
+
 # the real command, with the hooks (the addresses go to a file instead of the network)
 with tempfile.TemporaryDirectory() as d:
     cache = os.path.join(d, 'sub', 'servers')
@@ -187,6 +269,16 @@ with tempfile.TemporaryDirectory() as d:
     t0 = time.time()
     bg(MY_FIND_BG_RATE='200', MY_FIND_BG_LIMIT='200')
     check('real rate: 200 addresses at 200 per second take 0.8 s or more', time.time() - t0 >= 0.8)
+    # 1.16.0: a pretend /8: the own /16 piece, then the next one outward
+    os.remove(os.path.join(d, 'sub', 'scan-progress'))
+    open(wl, 'w').close()
+    r = bg(MY_FIND_IFACE='10.77.5.9/8', MY_FIND_BG_RATE='50000', MY_FIND_BG_LIMIT='65600')
+    asked = open(wl).read().split()
+    check('--background on a /8: the own /16 (65535 addresses), then 10.78.0.0/16',
+          r.returncode == 0 and len(asked) == 65600 and asked[0] == '10.77.0.0' and asked[65534] == '10.77.255.255'
+          and asked[65535] == '10.78.0.0' and '10.77.5.9' not in asked)
+    prog = json.load(open(os.path.join(d, 'sub', 'scan-progress')))
+    check('... each piece keeps its place', prog['10.77.0.0/16']['done'] == 65535 and prog['10.78.0.0/16']['done'] == 65)
 
 # 1.10.0: the walk from the session (--session): off switch, battery, network change,
 # the low rate, and stepping aside for the window's walk
@@ -278,11 +370,23 @@ with tempfile.TemporaryDirectory() as d:
     check('--session with MY_FIND_AUTO=0: ends at once, asks nothing', p.returncode == 0 and not lines(asked_log))
 
     # a network that is too small or too big: nothing, but it stays (the network may change)
-    for ifc in ('192.168.1.5/24', '10.0.0.1/8'):
+    for ifc in ('192.168.1.5/24', '10.0.0.1/7'):
         p = start(MY_FIND_IFACE=ifc)
         time.sleep(1.5)
         check('--session on %s: asks nothing' % ifc, p.poll() is None and not lines(asked_log))
         stop(p)
+    # 1.16.0: a /8, switched off (the default): still nothing; switched on: the own /16 first
+    p = start(MY_FIND_IFACE='10.0.0.1/8', MY_FIND_AUTO='')
+    p.wait(10)
+    check('--session on a /8 without "on" (the default): ends at once, asks nothing',
+          p.returncode == 0 and not lines(asked_log))
+    p = start(MY_FIND_IFACE='10.0.0.1/8', MY_FIND_BG_RATE='100')
+    check('--session on a /8, switched on: walks the own /16 from its start (not the own address)',
+          until(lambda: len(lines(asked_log)) > 5) and lines(asked_log)[0] == '10.0.0.2')
+    stop(p)
+    open(asked_log, 'w').close()
+    if os.path.exists(os.path.join(state, 'scan-progress')):
+        os.remove(os.path.join(state, 'scan-progress'))
 
     # on the battery: pauses
     os.makedirs(os.path.join(d, 'bp', 'BAT0'))

@@ -653,7 +653,8 @@ static void on_server(GtkListBox *l, GtkListBoxRow *r, gpointer d)
 }
 
 /* 1.9.0: after the quick first pass, find-servers --background walks the rest
- * of a big network (/16 to /22) slowly and prints each server it finds, one
+ * of a big network (/16 to /22; 1.16.0: from /8, the /16 around this
+ * computer first, then outward) slowly and prints each server it finds, one
  * line NAME<tab>ADDRESS as it comes; they are added to the list. It stops
  * with this window (and by itself when its starter is gone). */
 static GSubprocess *bg_proc;

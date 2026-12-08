@@ -23,7 +23,7 @@ four seconds:
   (1.9.0) --background: the rest of a big network, after the quick first
     pass. Network share starts it while its window is open: it walks the
     addresses of each network from /16 up to /22 (exclusive) in ascending
-    order (a network bigger than /16 = 65536 addresses is left alone; the
+    order (a network bigger than /16 = 65536 addresses: see 1.16.0; the
     nearest ones the quick pass asked are asked again, which does no harm),
     50 per second (25 every half second, sent without blocking while the
     answers are read, at low priority: 65534 addresses take about 22
@@ -36,12 +36,23 @@ four seconds:
     program that started it is gone (Network share closed, session over) or
     nothing is left to ask.
 
+  (1.16.0) a network from /8 up to /16 (exclusive) is walked too, in
+    pieces of a /16: first the /16 around this computer's own address,
+    then the next ones outward (the one above, the one below, then two
+    above ...), each with its own place in scan-progress (named like a
+    /16 network, so a /16 walked before as a network of its own goes on
+    where that stopped). Pieces not walked to the end come first, in that
+    order; then the ones walked more than 7 days ago. A network bigger than /8 is left
+    alone. The same holds for --session (switched on only, see below) at
+    its own, lower rate. A /8 has 256 pieces: at 50 a second about 4 days
+    of the window being open, at 10 a second about 19 days of sessions.
+
   (1.10.0) --session: the same walk, started at every login by the desktop's
     autostart, without Network share's window: 10 addresses per second (a
     fifth of the window's speed), only on networks from /16 up to /22
-    (exclusive), at low priority. It pauses while a laptop runs on its
-    battery (/sys/class/power_supply: a battery that is "Discharging"), stops
-    asking when the network changes (another address or network: it goes on
+    (exclusive; 1.16.0: from /8, in /16 pieces as above), at low priority.
+    It pauses while a laptop runs on its battery (/sys/class/power_supply:
+    a battery that is "Discharging"), stops asking when the network changes (another address or network: it goes on
     with the new one; a network walked before goes on where it stopped, the
     place is in scan-progress) and ends when the X server is gone (logout).
     When Network share opens, its own walk (--background, the higher rate)
@@ -84,7 +95,8 @@ CACHE = os.environ.get('MY_FIND_CACHE') or os.path.expanduser('~/.cache/my-distr
 BG_RATE = 50                                 # background: addresses per second
 SESSION_RATE = 10                            # session walk: addresses per second
 BG_CHUNK = 25                                # ... sent together, every CHUNK/RATE seconds
-BG_MIN_PREFIX = 16                           # background: nothing bigger than /16
+BG_MIN_PREFIX = 8                            # background: nothing bigger than /8 (1.16.0; /16 before)
+BG_PIECE = 16                                # 1.16.0: ... and a network bigger than /16 in /16 pieces
 BG_AGAIN = 7 * 86400                         # background: a finished network again after
 ANNOUNCE = False                             # background: print each new server at once
 found = {}                                # address -> name
@@ -421,14 +433,75 @@ def save_progress(d):
         pass
 
 
+class Addresses:
+    """The addresses FIRST..LAST (numbers) but the computer's own, ascending:
+    a list that is never built (1.16.0: a /8 has 16 million), with len(),
+    [i], [a:b], `in` and iteration"""
+
+    def __init__(self, first, last, own):
+        self.first, self.last = first, last
+        self.own = sorted(o for o in set(own) if first <= o <= last)
+
+    def __len__(self):
+        return max(0, self.last - self.first + 1 - len(self.own))
+
+    def at(self, i):
+        v = self.first + i
+        for o in self.own:                   # (skip the own ones below it)
+            if o > v:
+                break
+            v += 1
+        return ipaddress.IPv4Address(v)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self.at(k) for k in range(*i.indices(len(self)))]
+        if i < 0:
+            i += len(self)
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        return self.at(i)
+
+    def __iter__(self):
+        own = set(self.own)
+        return (ipaddress.IPv4Address(v) for v in range(self.first, self.last + 1) if v not in own)
+
+    def __contains__(self, a):
+        v = int(a)
+        return self.first <= v <= self.last and v not in self.own
+
+    def __eq__(self, other):
+        return list(self) == list(other)
+
+
 def background_targets(ifaces):
-    """(network, [addresses, ascending]) for each network from /16 up to /22
-    (exclusive): the ones the quick pass asks only in part. Not the
-    computer's own addresses (so the list stays the same between starts)."""
-    own = {i.ip for i in ifaces}
-    return [(net, [h for h in net.hosts() if h not in own])
-            for net in dict.fromkeys(i.network for i in ifaces)
-            if BG_MIN_PREFIX <= net.prefixlen < 22]
+    """(piece, addresses ascending) for each part of a network that the
+    quick pass asks only in part, in the order they are walked: a network
+    from /16 up to /22 (exclusive) is one piece; (1.16.0) one from /8 up
+    to /16 (exclusive) is cut into /16 pieces, the one around the
+    computer's own address first, then outward (above, below, two above,
+    ...). Not the computer's own addresses (so the list stays the same
+    between starts), nor the network's own first and last address."""
+    own = [int(i.ip) for i in ifaces]
+    out, seen = [], set()
+    for net in dict.fromkeys(i.network for i in ifaces):
+        if not BG_MIN_PREFIX <= net.prefixlen < 22:
+            continue
+        lo, hi = int(net.network_address), int(net.broadcast_address)
+        if net.prefixlen >= BG_PIECE:
+            pieces = [net]
+        else:
+            size, n = 1 << (32 - BG_PIECE), 1 << (BG_PIECE - net.prefixlen)
+            k0 = (next(int(i.ip) for i in ifaces if i.network == net) - lo) // size
+            order = [k0] + [k for d in range(1, n) for k in (k0 + d, k0 - d) if 0 <= k < n]
+            pieces = [ipaddress.IPv4Network((lo + k * size, BG_PIECE)) for k in order]
+        for p in pieces:
+            if p in seen:                    # (a /16 of its own and inside a bigger one)
+                continue
+            seen.add(p)
+            out.append((p, Addresses(max(int(p.network_address), lo + 1),
+                                     min(int(p.broadcast_address), hi - 1), own)))
+    return out
 
 
 def background_walk(send, pause, ifaces, rate=BG_RATE, chunk=BG_CHUNK,
@@ -437,13 +510,23 @@ def background_walk(send, pause, ifaces, rate=BG_RATE, chunk=BG_CHUNK,
     False when the send buffer is full (non-blocking: wait and try again);
     pause(seconds) waits (and handles the answers), len(chunk)/rate seconds
     after each chunk. Progress is stored after each chunk. `limit`: stop
-    after that many addresses (tests). Returns how many were asked."""
+    after that many addresses (tests). Returns how many were asked.
+    1.16.0: the pieces not walked to the end first (in their order), then
+    the ones walked to the end more than 7 days ago."""
     progress, sent = load_progress(), 0
-    for net, addrs in background_targets(ifaces):
-        key = str(net)
-        st = progress.get(key) if isinstance(progress.get(key), dict) else {}
+
+    def where(net, addrs):
+        """(addresses done, finished, finished lately) of a piece"""
+        st = progress.get(str(net)) if isinstance(progress.get(str(net)), dict) else {}
         done = st.get('done', 0) if isinstance(st.get('done', 0), int) else 0
-        if done >= len(addrs) and clock() - st.get('time', 0) < BG_AGAIN:
+        t = st.get('time', 0) if isinstance(st.get('time', 0), (int, float)) else 0
+        return done, done >= len(addrs), done >= len(addrs) and clock() - t < BG_AGAIN
+    targets = background_targets(ifaces)
+    targets = [t for t in targets if not where(*t)[1]] + [t for t in targets if where(*t)[1]]
+    for net, addrs in targets:
+        key = str(net)
+        done, _, lately = where(net, addrs)
+        if lately:
             continue                         # walked lately
         i = done if 0 < done < len(addrs) else 0
         while i < len(addrs):
@@ -690,7 +773,7 @@ def session(limit=None):
         ifaces = networks()
         key = network_key(ifaces)
         if not background_targets(ifaces):
-            nap(60)                          # no net of /16../22 yet (or any): look again
+            nap(60)                          # no net of /8../22 yet (or any): look again
             continue
         s, send, pause = walker_io(log, {str(i.ip) for i in ifaces})
         state = {'next': time.time() + check}
