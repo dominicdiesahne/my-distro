@@ -2405,7 +2405,7 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   installation (a later change in *Users and system* doesn't reach it).
   On the console Shift+AltGr (the fourth level, ẞ on the German layout)
   types nothing, Caps Lock doesn't make capitals of letters beyond Latin-1
-  (č ł ő ş), and the kernel's table takes only 256 dead-key combinations:
+  (č ł ő ş), and the kernel's table takes only 255 dead-key combinations:
   those with the letters of the plain and Shift levels come first, some of
   AltGr's rarer dead keys miss a few (each file in
   `/usr/share/my-distro/keymaps` says which), and a few combinations kbd's

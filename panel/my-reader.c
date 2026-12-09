@@ -2342,7 +2342,9 @@ static void on_changed(AtspiEvent *e, void *d)
  * detail2: how much) say where they carried the caret (burst_lo..burst_hi,
  * caret_text_moved); a caret found there didn't jump (a log appended to at
  * the caret, a typed letter whose key was too long ago), one elsewhere did
- * (caret_program_unit).
+ * (caret_program_unit). (1.16.0) A jump is looked at once more
+ * CARET_QUIET_MS later: the caret the program tells may be newer than its
+ * events read so far (burst_looked).
  * Not in password fields, not in browse mode on a page (the reader has its
  * own reading line there), not in Up / Down of spin buttons and combo
  * boxes (their value or entry is said; nor the line a click put the caret
@@ -2371,6 +2373,7 @@ static int burst_from = -1;          /* the caret before the moves not read yet 
 static int burst_lo = -1, burst_hi = -1; /* (1.13.0) where their text changes carried it, */
 static gint64 burst_when;            /* when they began, */
 static int burst_free, burst_command; /* with no key nor click then / with a command key */
+static int burst_looked;             /* (1.16.0) a jump of the program's looked at once */
 static guint caret_timer;
 
 /* (1.14.0) a Find bar (see "The match a Find bar moves to") */
@@ -2619,8 +2622,25 @@ static gboolean caret_say(gpointer d)
 	if (!a || !(t = atspi_accessible_get_text_iface(a)))
 		return G_SOURCE_REMOVE;
 	at = atspi_text_get_caret_offset(t, NULL);
+	text_selection(t, at, &s, &e);
+	/* (1.16.0) the program's caret off where its text changes carried it:
+	 * the answer may be newer than the events read so far (a log appended
+	 * to again while asked: its insert waits in the queue). Looked at once
+	 * more a little later, the burst kept, with the events that came */
+	if (program && !command && !burst_looked &&
+	    caret_program_unit(0, burst_when - follow_when, from, at, os, oe, s, e, lo, hi) != CARET_NONE) {
+		burst_looked = 1;
+		burst_from = from;
+		burst_lo = lo;
+		burst_hi = hi;
+		caret_timer = g_timeout_add(CARET_QUIET_MS, caret_say, NULL);
+		g_object_unref(t);
+		return G_SOURCE_REMOVE;
+	}
+	burst_looked = 0;
 	caret_at = at;
-	text_selection(t, at, &sel_start, &sel_end);
+	sel_start = s;
+	sel_end = e;
 	if (program)
 		unit = caret_program_unit(command, burst_when - follow_when, from, at, os, oe, sel_start, sel_end,
 		                          lo, hi);
@@ -2708,6 +2728,7 @@ static void caret_event(AtspiAccessible *a)
 		burst_free = program;
 		burst_command = cause == CAUSE_KEY;
 	}
+	burst_looked = 0;                    /* (1.16.0: the next answer is looked at anew) */
 	if (caret_timer)
 		g_source_remove(caret_timer);
 	caret_timer = g_timeout_add(program ? CARET_PROGRAM_QUIET_MS : CARET_QUIET_MS, caret_say, NULL);
@@ -4576,6 +4597,51 @@ static int program_windows(pid_t pid, const char *name, int *dirty)
 	return count;
 }
 
+/* (1.16.0) How many windows on the screen name no PID at all (no
+ * _NET_WM_PID: Xt, so Xaw and Motif programs like xcalc, doesn't set it) and
+ * are named like NAME (WM_CLASS). Only for saying that the reader can't read
+ * such a program: no window of it tells which process it is, so it isn't
+ * restarted by this */
+static int unnamed_windows(const char *name)
+{
+	Atom a_list = XInternAtom(dpy, "_NET_CLIENT_LIST", False), type;
+	int format, count = 0;
+	unsigned long n = 0, left;
+	unsigned char *data = NULL;
+
+	if (XGetWindowProperty(dpy, root, a_list, 0, 4096, False, XA_WINDOW, &type, &format,
+	                       &n, &left, &data) != Success || !data || format != 32) {
+		if (data)
+			XFree(data);
+		return 0;
+	}
+	for (unsigned long i = 0; i < n; i++) {
+		Window w = ((Window *)data)[i];
+		unsigned char *pd = NULL;
+		unsigned long pn = 0, pl;
+		int pf;
+		Atom pt = None;
+		XClassHint ch = { NULL, NULL };
+
+		XGetWindowProperty(dpy, w, a_pid, 0, 1, False, AnyPropertyType, &pt, &pf, &pn, &pl, &pd);
+		if (pd)
+			XFree(pd);
+		if (pt != None)
+			continue;
+		if (XGetClassHint(dpy, w, &ch)) {
+			if ((ch.res_name && !g_ascii_strcasecmp(ch.res_name, name)) ||
+			    (ch.res_class && !g_ascii_strcasecmp(ch.res_class, name)))
+				count++;
+			if (ch.res_name)
+				XFree(ch.res_name);
+			if (ch.res_class)
+				XFree(ch.res_class);
+		}
+	}
+	XFree(data);
+	return count;
+}
+
 /* Has PROGRAM a line in the permissions file (Settings, Permissions)? Only
  * then does my-run put it into a sandbox again (it looks the program up by
  * its name: a program that a script or an interpreter runs has another one,
@@ -5025,6 +5091,11 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		names[nn++] = owner;
 	for (int i = 0; i < nn && !windows; i++)
 		windows = program_windows(pid, names[i], &dirty);
+	/* (1.16.0) one a restart wouldn't help, whose windows name no PID
+	 * (xcalc: Xt sets no _NET_WM_PID): a window named like it counts, as
+	 * it is only said, not restarted */
+	for (int i = 0; i < nn && !windows && !talks && toolkit; i++)
+		windows = unnamed_windows(names[i]);
 	if (!windows)
 		goto out;
 	if (!talks) {

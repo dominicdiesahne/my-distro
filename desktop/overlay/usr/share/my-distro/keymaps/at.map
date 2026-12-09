@@ -3,7 +3,7 @@
 # my-console-keymap loads it after kbd's keymap below (loadkeys -u).
 # base: i386/qwertz/de-latin1
 # kbd's table has these differently: circumflex C, circumflex c, circumflex S, circumflex s, circumflex Z, circumflex z, diaeresis Y, belowdot dead_belowdot
-# Not in the kernel's full table: 31 of dead_belowdot, 1 of dead_cedilla, 7 of dead_diaeresis, 1 of dead_doubleacute
+# Not in the kernel's full table: 32 of dead_belowdot, 1 of dead_cedilla, 7 of dead_diaeresis, 1 of dead_doubleacute
 altgr keycode   2 = U+00B9
 altgr keycode   5 = U+00BC
 altgr keycode   6 = U+00BD
@@ -138,4 +138,3 @@ compose '!' 'K' to U+1E32
 compose '!' 'k' to U+1E33
 compose '!' 'L' to U+1E36
 compose '!' 'l' to U+1E37
-compose '!' 'M' to U+1E42

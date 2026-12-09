@@ -3,7 +3,7 @@
 # my-console-keymap loads it after kbd's keymap below (loadkeys -u).
 # base: i386/qwerty/ro
 # kbd's table has these differently: breve dead_breve, caron dead_caron
-# Not in the kernel's full table: 1 of dead_abovedot, 15 of dead_caron, 1 of dead_cedilla, 16 of dead_circumflex, 2 of dead_diaeresis, 1 of dead_doubleacute, 1 of dead_ogonek, 3 of dead_tilde
+# Not in the kernel's full table: 1 of dead_abovedot, 1 of dead_abovering, 15 of dead_caron, 1 of dead_cedilla, 16 of dead_circumflex, 2 of dead_diaeresis, 1 of dead_doubleacute, 1 of dead_ogonek, 3 of dead_tilde
 altgr keycode   2 = dead_tilde
 altgr keycode   3 = dead_kcaron
 altgr keycode   4 = dead_circumflex
@@ -273,4 +273,3 @@ compose 'c' 'v' to U+01DA
 compose '`' 'V' to U+01DB
 compose '`' 'v' to U+01DC
 compose U+0027 U+0027 to U+00B4
-compose '*' '*' to U+00B0

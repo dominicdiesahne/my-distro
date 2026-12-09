@@ -682,8 +682,8 @@ check('(1.16.0) ... reads the screen\'s line again', said_line(m), 'S=43/')
 vm.run("printf 'path/to-file end\\n' > /home/dominic/cctest; chown dominic /home/dominic/cctest; "
        "printf 'XTerm*charClass: 45-47:48\\n' > /tmp/cc.xres; chmod 644 /tmp/cc.xres", 30)
 vm.run(as_user('xrdb -query > /tmp/xres.saved; xrdb -nocpp -merge /tmp/cc.xres'), 30)
+vm.type('cd\n'); time.sleep(2)           # (before clear: its prompt would be row 1 then)
 vm.type('clear\n'); time.sleep(3)
-vm.type('cd\n'); time.sleep(2)
 vm.type('cat cctest\n'); time.sleep(4)   # (row 0: the command, row 1: path/to-file end)
 m = term_click('5 1 2', '(1.16.0) terminal: a double click with charClass 45-47:48 set by xrdb')
 check('(1.16.0) ... the word by that class (- . / in words)', said_line(m), 'S=path/to-file selected/')
@@ -2261,7 +2261,9 @@ vm.run(kill_f('my-lock --background'), 30)
 # there (still "d, o umlaut, euro sign, e acute", as above). Console 7 back.
 TYPED = 'echo TYPED=$(od -An -tx1 /tmp/vt3.typed 2>/dev/null | tr -d " \\n")'
 def vt3_reader():
-    vm.run('rm -f /tmp/vt3.typed; openvt -c 3 -s -- sh -c "head -n 1 >/tmp/vt3.typed"', 30)
+    # (-f: after the first reader console 3 stays allocated (in front), and
+    # kbd's openvt refuses a VT in use without it: "vt 3 is in use", nothing read)
+    vm.run('rm -f /tmp/vt3.typed; openvt -f -c 3 -s -- sh -c "head -n 1 >/tmp/vt3.typed"', 30)
     time.sleep(3)
 check('(1.16.0) the consoles at the start: console 2 in Unicode mode', 'kbd_mode -C /dev/tty2', 'Unicode')
 check('... the German layout loaded (the euro sign on a key)',
@@ -2280,7 +2282,11 @@ for k in ('semicolon', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(3)
 check('... "my-console-keymap us" (a change of layout): that key types ";"', TYPED, 'TYPED=3b0a')
-vm.run('my-console-keymap', 30)
+# (the whole German layout loads again, its dead keys' table too: with 256
+# combinations the kernel refused that one, "KDSKBDIACRUC: Invalid argument")
+check('... "my-console-keymap" back to the German layout: loaded (0), its dead keys\' table too',
+      'my-console-keymap; echo RC=$? COMPOSE=$(dumpkeys -C /dev/tty2 --compose-only 2>/dev/null | grep -c "^compose")',
+      'RC=0 COMPOSE=255')
 VT2 = ('N=0; for d in /proc/[0-9]*; do [ "$(readlink $d/fd/0 2>/dev/null)" = /dev/tty2 ] && '
        'grep -q "^Uid:[[:space:]]*1000[[:space:]]" $d/status && N=$((N+1)); done; '
        '[ $N -gt 0 ] && echo LOGGEDIN=yes || echo LOGGEDIN=no')
@@ -2457,7 +2463,7 @@ vm.run(as_user('(my-run /home/dominic/a11y-tool >/tmp/a11y-tool.log 2>&1 &); '
 time.sleep(30)
 TOOL_BOX = (procs('MY_RUN_SANDBOX permissions') +
             'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /home/dominic/a11y-tool | head -1')
-TOOL = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+TOOL = ('B=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
         '"/usr/bin/python3 /home/dominic/a11y-tool"*) B=${d#/proc/};; esac; done; echo B=$B; ')
 REL = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
        '"/usr/bin/python3 ./a11y-rel"*) echo ${d#/proc/};; esac; done')
@@ -2480,7 +2486,9 @@ check('... as "/usr/bin/python3 SCRIPT" again (my-run started the script, the ke
       TOOL + '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
 check('... with Qt\'s accessibility in its environment (the reader\'s restart)',
       TOOL + 'tr "\\0" "\\n" < /proc/$B/environ | grep QT_LINUX_ACCESSIBILITY_ALWAYS_ON', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1')
-check('... and says so, by the script\'s name', 'cat /tmp/reader.log', 'Restarting a11y-tool for the screen reader')
+# (1.16.0: in one sentence with a11y-rel, which comes back too)
+check('... and says so, by the script\'s name',
+      'grep -q "Restarting .*a11y-tool.* for the screen reader" /tmp/reader.log && echo SA""ID', 'SAID')
 check('(1.16.0) the script by a relative path is started again too, by its full path, in a sandbox',
       'for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
       '"/usr/bin/python3 /home/dominic/a11y-rel"*) B=${d#/proc/};; esac; done; echo B=$B; '
@@ -2536,8 +2544,10 @@ vm.run('base64 -d /tmp/code.b64 > /home/dominic/a11y-code.py; '
 vm.run(as_user(perms_add('a11y-code camera=no microphone=yes home=read') + '; my-run --sync'), 30)
 vm.run(as_user('(cd /tmp && my-run /home/dominic/a11y-code >/tmp/a11y-code.log 2>&1 &)'), 30)
 time.sleep(30)
-CODE = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
-        '"/usr/bin/python3 -c import ctypes"*) B=${d#/proc/};; esac; done; echo B=$B; ')
+# (the code begins with its "#!" line; B= first: the shell keeps B from
+# the checks before)
+CODE = ('B=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+        '"/usr/bin/python3 -c #!/usr/bin/python3"*) B=${d#/proc/};; esac; done; echo B=$B; ')
 CODE_BOX = (procs('MY_RUN_PROGRAM a11y-code') +
             'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep MY_RUN_SANDBOX | head -1')
 check('(1.16.0) python3 -c CODE runs in a permissions sandbox', CODE +
@@ -2561,7 +2571,7 @@ check('(1.16.0) ... and says so, by the sandbox\'s program', 'cat /tmp/reader.lo
 check('(1.16.0) ... not as one it can\'t start again', 'echo N=$(grep -c "runs under an interpreter" /tmp/reader.log)', 'N=0')
 m = mark(); vm.keys('tab'); time.sleep(5)
 check('(1.16.0) the reader reads the restarted code: Tab reads its button', said_since(m), 'Script button')
-vm.run(kill_f('/usr/bin/python3 -c import ctypes') + '; sleep 2; ' +
+vm.run(kill_f('/usr/bin/python3 -c #!/usr/bin/python3') + '; sleep 2; ' +
        as_user('my-reader --stop; ' + perms_del('a11y-code') + '; my-run --sync') +
        '; rm -f /tmp/code.pid /tmp/code.b64 /home/dominic/a11y-code /home/dominic/a11y-code.py', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
@@ -2664,6 +2674,9 @@ check('(1.16.0) ... the session walk on a /8 is still off by default (asks nothi
       CLEAN_WALK + 'rm -f /tmp/bg8.log; MY_FIND_SETTINGS=/dev/null MY_FIND_BG_LOG=/tmp/bg8.log MY_FIND_IFACE=10.0.2.15/8 '
       'MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 /usr/lib/my-distro/find-servers --session; '
       'echo N=$(cat /tmp/bg8.log 2>/dev/null | wc -l)'), 'N=0')
+# A fresh NetBIOS-only server again: the 65600-address walk above takes about
+# two minutes without KVM, longer than the last one's 120 s.
+vm.run(kill_f('nbns_fake') + '; sleep 1; (python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 3', 30)
 check('(1.16.0) ... switched on, the session walk on a /8 finds the server too', as_user(
       CLEAN_WALK + 'MY_FIND_AUTO=1 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
       '/usr/lib/my-distro/find-servers --session; echo $(cat ~/.cache/my-distro/servers | tr "\\t" "=")'),

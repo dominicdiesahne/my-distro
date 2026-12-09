@@ -68,7 +68,10 @@ DEAD_CHAR = "`'^~\",_U.*=cki#o!?+-)(:n;$@"
 # kbd calls four of them dead_k... (its dead_caron etc. are old aliases)
 KBD_DEAD = {"breve": "dead_kbreve", "doubleacute": "dead_kdoubleacute",
             "caron": "dead_kcaron", "ogonek": "dead_kogonek"}
-MAX_DIACR = 256          # the kernel's table holds this many combinations
+# The kernel's table has room for 256 combinations, but KDSKBDIACRUC takes
+# fewer only (vt_do_diacrit: "ct >= MAX_DIACR" is EINVAL): with 256 loadkeys
+# fails ("KDSKBDIACRUC: Invalid argument") and the table stays the old one
+MAX_DIACR = 255
 NR_TYPES = 15            # key types below this are the kernel's own (KT_*)
 
 
@@ -258,7 +261,7 @@ def make(img, layout, base, ks, seqs):
 
     # The dead keys' combinations, as X makes them, with the characters of
     # this layout's plain and Shift levels, space, and the dead key twice.
-    # The kernel's table holds 256 and kbd's keymap fills part of it, so
+    # The kernel takes 255 (MAX_DIACR) and kbd's keymap fills part of it, so
     # first those of the dead keys without AltGr, and letters before the rest.
     typed = {0x20} | {v for lv in (0, 1) for k in KEYS
                       for v in [final[lv][k]] if isinstance(v, int)}

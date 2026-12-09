@@ -1507,6 +1507,13 @@ int main(int argc, char **argv)
 			XEvent e;
 
 			XNextEvent(dpy, &e);
+			/* (1.16.0) a key is read on the group kept locked: its event
+			 * carries the core keyboard's group, and until the first key
+			 * of a keyboard that one has the X server's default map (one
+			 * group: the lock wraps to the first), so the first key
+			 * would be read on the first group (Y typed z on "de,us") */
+			if ((e.type == KeyPress || e.type == KeyRelease) && want_group >= 0)
+				e.xkey.state = (e.xkey.state & ~(3u << 13)) | ((unsigned)want_group << 13);
 			if (XFilterEvent(&e, None))
 				continue;                        /* (the input method's: a dead key) */
 			if (e.type == MappingNotify) {

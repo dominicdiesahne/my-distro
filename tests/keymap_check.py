@@ -9,7 +9,7 @@ once as C source (-m: the dead keys' table). Checked: loadkeys says nothing
 (no "plus before ... ignored", no unknown names); every character and dead
 key of the X layout's first three levels is what the console types; every
 combination of a dead key the file adds is the kernel's first match; the
-table fits the kernel (256); the German layout's keys by hand (ä ö ü ß,
+table fits the kernel (255); the German layout's keys by hand (ä ö ü ß,
 AltGr+E = €, AltGr+Q = @, the dead keys ´ ` ^ and their é è ê, ´ twice).
 Prints PASS/FAIL lines like the shell tests.
 """

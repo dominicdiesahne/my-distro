@@ -332,6 +332,8 @@ has  "... and locked on the prompt's own X server (XkbLockGroup)" \
 	"$SRC/login/my-perms-prompt.c" 'XkbLockGroup(dpy, XkbUseCoreKbd'
 has  "... again when a new keyboard comes (XkbNewKeyboardNotify)" \
 	"$SRC/login/my-perms-prompt.c" 'x->any.xkb_type == XkbNewKeyboardNotify'
+has  "... and a key is read on that group, the first key too (the core keyboard's map has one group until then)" \
+	"$SRC/login/my-perms-prompt.c" 'e.xkey.state = (e.xkey.state & ~(3u << 13)) | ((unsigned)want_group << 13)'
 hasnt "... never on the session's display (only the query opens it)" \
 	"$SRC/login/my-perms-prompt.c" 'XkbLockGroup(sd'
 # the screen lock runs in the session, on its X server: it never changes the layout or group
