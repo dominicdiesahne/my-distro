@@ -15,13 +15,14 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 INSTALLER=$HERE/../desktop/overlay/usr/sbin/my-install
 W=$(mktemp -d)
-LOOPS=""
 FAILS=0
 ok() { echo "PASS $1"; }
 bad() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
 cleanup() {
 	grep -o " $W[^ ]*" /proc/mounts | sort -r | while read -r m; do umount -l "$m"; done
-	for l in $LOOPS; do losetup -d "$l" 2>/dev/null; done
+	for f in "$W"/*.img; do
+		for l in $(losetup -j "$f" 2>/dev/null | cut -d: -f1); do losetup -d "$l"; done
+	done
 	btrfs device scan --forget >/dev/null 2>&1
 	rm -rf "$W"
 }
@@ -48,16 +49,16 @@ mkfs.btrfs -O list-all 2>&1 | grep -q block-group-tree && MKOPT="-O ^block-group
 mkbtrfs() { btrfs device scan --forget >/dev/null 2>&1; mkfs.btrfs -q -f -K $MKOPT "$@" >/dev/null; }
 newloop() {   # newloop NAME SIZE: a loop device over a new image file
 	truncate -s "$2" "$W/$1.img"
-	l=$(losetup -f --show -P "$W/$1.img") || { echo "FAIL losetup"; exit 1; }
-	LOOPS="$LOOPS $l"
-	echo "$l"
+	losetup -f --show -P "$W/$1.img" || { echo "FAIL losetup" >&2; exit 1; }
 }
 
-A=$(newloop a 8G)
-sfdisk -q "$A" <<EOF >/dev/null
+# (partitioned as a file, then the loop device: no partition table re-read)
+truncate -s 8G "$W/a.img"
+sfdisk -q "$W/a.img" <<EOF >/dev/null
 label: gpt
 start=2048, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 EOF
+A=$(losetup -f --show -P "$W/a.img") || { echo "FAIL losetup"; exit 1; }
 P=${A}p
 for _ in 1 2 3 4 5; do [ -b "${P}1" ] && break; sleep 1; done
 DISK=$A
@@ -68,7 +69,7 @@ mkdir -p "$W/m"
 fill() {   # fill MB: a file of that many MB on the btrfs on A1; prints its checksum
 	mount -t btrfs "${P}1" "$W/m" || return 1
 	head -c "$(($1 * 1048576))" /dev/urandom >"$W/m/file"
-	sync
+	sync -f "$W/m/file"   # (this filesystem only: a global sync can hang on another device)
 	sha256sum "$W/m/file" | cut -c1-16
 	umount "$W/m"
 }
@@ -106,12 +107,12 @@ echo "$show" | sed 's/^/    /'
 btrfs check --readonly "${P}1" >"$W/check" 2>&1 && ok "... btrfs check is clean" || bad "... btrfs check: $(tail -3 "$W/check")"
 
 echo "== B missing: not offered"
-losetup -d "$B"; LOOPS=${LOOPS/ $B/}
+losetup -d "$B"
 btrfs device scan --forget >/dev/null 2>&1
 offer
 [ -z "$CANDS" ] && grep -q "some of them are not here" "$W/out" && ok "it says so, A1 is not offered" ||
 	bad "missing: $(cat "$W/out")"
-B=$(losetup -f --show "$W/b.img"); LOOPS="$LOOPS $B"
+B=$(losetup -f --show "$W/b.img")
 
 echo "== RAID5 over A1, B, C: refused"
 C=$(newloop c 4G)
