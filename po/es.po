@@ -389,6 +389,9 @@ msgstr "Conectado a %s"
 msgid "Connected."
 msgstr "Conectado."
 
+msgid "Connecting (old protocol, SMB 1)…"
+msgstr "Conectando (protocolo antiguo, SMB 1)…"
+
 msgid "Connecting…"
 msgstr "Conectando…"
 
@@ -952,6 +955,12 @@ msgstr "Aceptar"
 
 msgid "Ocean"
 msgstr "Océano"
+
+msgid "Old protocol, SMB 1"
+msgstr "Protocolo antiguo, SMB 1"
+
+msgid "Old protocol, SMB 1: this server speaks nothing newer. It is not encrypted and less safe."
+msgstr "Protocolo antiguo, SMB 1: este servidor no admite nada más reciente. No está cifrado y es menos seguro."
 
 msgid "On"
 msgstr "Activado"

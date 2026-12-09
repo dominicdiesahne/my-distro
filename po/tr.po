@@ -389,6 +389,9 @@ msgstr "%s ağına bağlandı"
 msgid "Connected."
 msgstr "Bağlandı."
 
+msgid "Connecting (old protocol, SMB 1)…"
+msgstr "Bağlanıyor (eski protokol, SMB 1)…"
+
 msgid "Connecting…"
 msgstr "Bağlanıyor…"
 
@@ -952,6 +955,12 @@ msgstr "Tamam"
 
 msgid "Ocean"
 msgstr "Okyanus"
+
+msgid "Old protocol, SMB 1"
+msgstr "Eski protokol, SMB 1"
+
+msgid "Old protocol, SMB 1: this server speaks nothing newer. It is not encrypted and less safe."
+msgstr "Eski protokol, SMB 1: bu sunucu daha yenisini desteklemiyor. Şifrelenmemiştir ve daha az güvenlidir."
 
 msgid "On"
 msgstr "Açık"

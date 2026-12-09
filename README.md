@@ -304,11 +304,20 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   server found is added to the list and remembered for the next time; the
   place reached is kept in `~/.cache/my-distro/scan-progress`, so the next
   start goes on there, and a finished network is searched again after 7
-  days; a network bigger than /16 is not searched in the background,
-  `/usr/lib/my-distro/find-servers`; 1.10.0: switched on (see below), the
+  days, `/usr/lib/my-distro/find-servers`; 1.16.0: a network from /8 up to
+  /16 is searched the same way in pieces of a /16: first the /16 around
+  this computer's own address, then the next ones outward (the one above,
+  the one below, two above, ...), each piece with its own place in
+  `scan-progress`; pieces not searched to the end come first, then the ones
+  searched more than 7 days ago; a /8 has 256 pieces, about 4 days of the
+  window being open; a network bigger than /8 is not searched in the
+  background. This makes no more searching happen by default than before:
+  the window's search still runs only while it is open, the session one
+  below only when switched on; 1.10.0: switched on (see below), the
   same search also runs after login without the window, `find-servers --session`, started by the
   desktop's autostart 45 seconds after login: slower (10 addresses a
-  second), on networks from /16 up to /22 only, paused while a laptop runs
+  second), on networks from /16 up to /22 only (1.16.0: from /8, in /16
+  pieces as above), paused while a laptop runs
   on its battery, stopped when the network changes (it goes on with the new
   network, and a network searched before goes on where it stopped), ended
   at logout; when Network share opens, its own, faster search asks the
@@ -327,7 +336,26 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   (1.6.0) lists its shared folders, as a guest or with the user name and
   password typed below (`/usr/lib/my-distro/list-shares`: SMB 2.1, NTLMv2,
   signed messages, which Windows 11 wants); a click on a folder puts its
-  whole address in. (1.7.0) An address with a server but no share
+  whole address in. (1.16.0) A server that speaks only SMB 1 (an old NAS,
+  Windows XP, an old Samba) is listed too: when a server gives no SMB 2
+  answer, `list-shares` asks again over SMB 1, offering SMB 1 and SMB 2
+  together, and only a server that picks SMB 1 there is listed over it (one
+  that speaks anything newer never is); NTLMv2, the folder list from
+  `srvsvc` over the named pipe, or the older RAP list (`\PIPE\LANMAN`) on
+  servers without it. SMB 1 is old and less safe (no encryption, weakly
+  protected messages), so the window says "Old protocol, SMB 1: this server
+  speaks nothing newer. It is not encrypted and less safe." under its
+  folders, and its shares are mounted with `vers=1.0` (`my-power
+  mount-share --smb1`; without it `mount.cifs` speaks SMB 2.1 or newer, as
+  before). A share of a server that wasn't listed in the window (a link, a
+  typed address) is mounted the usual way first; if that fails and
+  `list-shares --probe` says the server speaks only SMB 1, it is mounted
+  again with `--smb1`, and a notification says so. A server that wants
+  signed SMB 1 messages is not listed (type the share's name; the kernel
+  can sign the mount's messages). Tests: `python3 tests/t_listshares.py`
+  (a pretend SMB 1 server, `tests/smb1_fake.py`). Also (1.16.0) `my-power`
+  finds `mount.cifs` in `/sbin`, where cifs-utils puts it (it looked only
+  in `/usr/sbin`, which the image doesn't have). (1.7.0) An address with a server but no share
   (`smb://SERVER`, `smb://USER@SERVER`, `\\SERVER`), from the file manager
   or a link, lists that server's shared folders at once, as a guest first;
   if the server wants a login, type the user name and password and press
@@ -2038,8 +2066,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/etc/profile.d/prompt.sh`, `desktop/overlay/usr/lib/my-distro/prompt-marks.sh`, `prompt-marks.bash`, `desktop/overlay/etc/bash.bashrc`, `desktop/overlay/etc/zshrc`, `desktop/patches/bash/` | The prompt and its markers for my-term (1.14.0); (1.15.0) put back around a prompt of the user's own in ash (`ENV`), bash (`PROMPT_COMMAND`; bash built to read `/etc/bash.bashrc`) and zsh (`precmd`) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
-| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share |
-| `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2) |
+| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share; the background search of big networks (1.16.0: up to /8, in /16 pieces) |
+| `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2; 1.16.0: SMB 1 for servers that speak nothing newer, `--probe`) |
 | `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter, `chromium-launcher` (image or update, 1.7.0), `install-tree` |
 | `desktop/package/my-sof-firmware/`, `my-alsa-ucm-conf/` | Intel SOF audio firmware and topologies (sof-bin), ALSA's UCM profiles (1.15.0) |
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
@@ -2059,7 +2087,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
 | `desktop/package/my-wireplumber`, `my-lua54`, `tinycc`, `osslsigncode` | WirePlumber with its own Lua, the C compiler package, the signing tool |
-| `tests/` | QEMU tests (live system, installer, packages, Secure Boot, two disks, updates) |
+| `tests/` | QEMU tests (live system, installer, packages, Secure Boot, two disks, updates), host tests, and pretend servers for them (`wsd_fake.py`, `nbns_fake.py`, 1.16.0: `smb1_fake.py`) |
 | `desktop/grub-efi-embedded.cfg`, `grub-iso-efi.cfg`, `grub-bios-iso.cfg` | GRUB's built-in configs (UEFI, the ISO's BIOS one) and the ISO's `EFI/BOOT/grub.cfg` |
 | `desktop/overlay/etc/my-distro/version` | The version number (the welcome text and `my-update` read it) |
 | `panel/` | Taskbar `my-panel` (with volume and battery), `my-screenshot`, `my-clipd` (keeps copied text) |
@@ -2142,7 +2170,8 @@ takes several minutes) and checks it over the serial line, with
 screenshots of the desktop:
 
 ```bash
-python3 tests/t_findservers.py              # find-servers address choice and background walk (host only, no VM)
+python3 tests/t_findservers.py              # find-servers address choice and background walk (1.16.0: networks up to /8 in /16 pieces; host only, no VM)
+python3 tests/t_listshares.py               # (1.16.0) list-shares over SMB 1 against tests/smb1_fake.py: guest, password, no SPNEGO, RAP, long answers, never SMB 1 for a server that speaks SMB 2 (host only, no VM, no root)
 python3 tests/t_live.py /tmp/shots          # the live system: 0.9.6 and 0.9.7 features
 python3 tests/t_install.py plain            # install, boot (BIOS and UEFI), hibernate, resume
 python3 tests/t_install.py crypt            # the same, encrypted
@@ -2166,7 +2195,7 @@ bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); no VM, a few minutes
 bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr; dead keys' table), ä and € as Unicode; no VM, no root, seconds
-bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
+bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths, (1.16.0) --smb1 and vers=1.0; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
 python3 tests/t_secureboot.py out/my-distro.iso   # OVMF with Secure Boot on: enroll the key, boot
@@ -2407,23 +2436,28 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - Docker: for administrators (sudo). Rootless containers: with podman.
 - Shares are mounted with `mount.cifs` (Network share): `smb://` in the
   file manager mounts the whole share in `/media` instead of browsing it
-  the gvfs way (too big); Network share lists a server's shared folders
-  only over SMB 2/3 (not servers with only SMB 1). Its server list asks each address on
-  networks up to /22 (1024 addresses); on bigger ones it asks only about
-  1024 (servers found before, the ARP table, the addresses nearest to this
+  the gvfs way (too big). (1.16.0) A server that speaks only SMB 1 is
+  listed and mounted over SMB 1, which is old and not encrypted (the window
+  says so); one that wants signed SMB 1 messages is not listed (type its
+  share's name), and the SMB 1 listing was tried against Samba (limited to
+  SMB 1) and a pretend server, not against an old Windows or NAS. Its
+  server list asks each address on networks up to /22 (1024 addresses); on
+  bigger ones it asks only about 1024 (servers found before, the ARP table, the addresses nearest to this
   computer's own), so a NetBIOS-only server farther away is found at first
   only if it answers the broadcast or was seen before. (1.9.0) A network
   from /16 up to /22 is then searched on in the background while Network
   share is open (about 22 minutes for a /16, and only as long as the window
   stays open, the place reached is kept), so such a server turns up later
-  and is remembered; on a network bigger than /16 (more than 65536
-  addresses) it is still found only if it answers the broadcast or was seen
-  before. (1.10.0) Switched on (`find_servers = on`; off by default), the same
-  search runs from the session too, without the window, but slowly (10 addresses a second, so about 2 hours for a /16),
+  and is remembered. (1.16.0) A network from /8 up to /16 is searched in
+  /16 pieces, the nearest first, so a server in a far piece of a /8 turns
+  up only after days of the window being open (about 22 minutes a piece,
+  256 pieces); on a network bigger than /8 it is still found only if it
+  answers the broadcast or was seen before. (1.10.0) Switched on
+  (`find_servers = on`; off by default), the same search runs from the session too, without the window, but slowly (10 addresses a second, so about 2 hours for a /16),
   not on battery, and from 45 seconds after login until logout; a laptop
   that is mostly on battery or a network that changes every day may never
-  finish a /16. `smb://` links with a folder or file path open the folder
-  inside the share only (since 1.12.0 a file in it is selected); since
+  finish a /16 (and a /8 takes about 19 days of sessions). `smb://` links
+  with a folder or file path open the folder inside the share only (since 1.12.0 a file in it is selected); since
   1.13.0 they mount only that folder, not the whole share (the whole share
   only if the server refuses the folder, or the link has `..` or odd
   characters in it). (1.15.0) A share or folder with a space, `$` or `%`
