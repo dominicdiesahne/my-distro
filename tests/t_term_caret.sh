@@ -12,6 +12,12 @@
 # with PROMPT_COMMAND as a string and an array, prompt-marks.sh as ash's ENV,
 # /etc/zshrc if there is a zsh); clicks as my-reader hands them to my-term's
 # fifo: the line clicked, a double / triple click, a drag, mouse tracking.
+# (1.16.0) Clicks in xterm's scrollback (the wheel, Shift+Page Up, the scroll
+# bar's buttons, output, ESC [3J, Alt+middle), a scroll bar on the left,
+# another border, the right button, charClass; the prompt without marks
+# found by my-term (Ctrl+L in bash and in ash after a PS1 set at the prompt);
+# bash's DEBUG trap for a PROMPT_COMMAND that drops ours; ash with an ENV of
+# the user's own.
 # The same in xterm with BusyBox ash and the real reader: tests/t_live.py.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -78,6 +84,36 @@ elif mode == 'ashenv':
     # inherited) and ENV as prompt.sh sets it: prompt-marks.sh puts them in
     env['PS1'] = 'mine \\w> '
     env['ENV'] = os.path.join(work, 'prompt-marks.sh')
+    shell = [sys.argv[4], 'ash', '-i']
+elif mode == 'bashpc':
+    # (1.16.0) a PS1 of the user's own and a PROMPT_COMMAND set in ~/.bashrc
+    # without keeping ours: the DEBUG trap of prompt-marks.bash puts it back
+    rc = os.path.join(work, 'rc')
+    with open(rc, 'w') as f:
+        f.write('. "%s"\n' % os.path.join(work, 'prompt-marks.bash'))
+        f.write("PS1='own \\w\\$ '\nPROMPT_COMMAND='true'\n")
+    shell = ['bash', '--rcfile', rc, '--noprofile', '-i']
+elif mode == 'ashps1':
+    # (1.16.0) BusyBox ash with the image's prompt, a PS1 set at the prompt later
+    sh = [sys.argv[4], 'sh']
+    env['PS1'] = subprocess.run(sh + ['-c', '. "$1"; printf %s "$PS1"', 'x', prompt_sh], env=env,
+                                capture_output=True).stdout.decode()
+    env['ENV'] = os.path.join(work, 'prompt-marks.sh')
+    shell = [sys.argv[4], 'ash', '-i']
+elif mode == 'ashuserenv':
+    # (1.16.0) an ENV of the user's own, set before prompt.sh ran: prompt.sh
+    # (its paths to this folder) keeps it in MY_USER_ENV, ours reads it
+    user = os.path.join(work, 'userenv')
+    with open(user, 'w') as f:
+        f.write("PS1='userenv> '\nUSERENV=yes\n")
+    sed = os.path.join(work, 'prompt-here.sh')
+    with open(prompt_sh) as f, open(sed, 'w') as g:
+        g.write(f.read().replace('/usr/lib/my-distro/', work + '/'))
+    env['ENV'] = user
+    out = subprocess.run([sys.argv[4], 'sh', '-c', '. "$1"; printf "%s\\n%s" "$ENV" "$MY_USER_ENV"', 'x', sed],
+                         env=env, capture_output=True).stdout.decode().split('\n')
+    env['ENV'], env['MY_USER_ENV'] = out[0], out[1]
+    env['PS1'] = '$ '
     shell = [sys.argv[4], 'ash', '-i']
 elif mode == 'zsh':
     # (1.15.0) zsh with the image's /etc/zshrc and a PS1 of the user's own
@@ -189,10 +225,12 @@ if mode == 'plain':
     check_in('output after that is said again', key(b'echo done\r'), 'done')
     check('Up after a command: its line', key(UP), ['echo done'])
     key(b'\x15')
-    # no markers, after Ctrl+L: the command line can't be told from the prompt (1.13.0)
+    # no markers, after Ctrl+L: until 1.15.0 the whole row was read, prompt and
+    # all; (1.16.0) my-term kept the prompt it saw when bash waited for a line
     key(b'\x03')                     # (Ctrl+C: the history starts again)
     key(b'\x0c')
-    check('no markers: after Ctrl+L Up reads the whole row, prompt and all', key(UP), ['$ echo done'])
+    check('(1.16.0) no markers: after Ctrl+L the prompt seen before is found again, Up reads only the command',
+          key(UP), ['echo done'])
     key(b'\x15')
     # the alternate screen (1.5.0) as before: a typed letter on the cursor's line
     key(b"printf '\\033[?1049hfull screen\\n'; read -r a; printf '\\033[?1049l'\r")
@@ -206,26 +244,53 @@ elif mode == 'click':
     cfifo = os.path.join(work, 'my-term.42')
     clock = [100000]                 # (the X server's time, ms)
 
-    def click(row, col, n=1, row2=None, col2=None, state=0, w=80 * 9 + 4, wait=0.8):
+    # (1.16.0) the text window as my-reader sees it: its size, where the text
+    # starts (OX, OY), where in a cell the pointer is (DX, DY), xterm's scroll
+    # bar (SBX, SBY, SBW, SBH; 0: none)
+    geo = {}
+    def plain():
+        geo.update(w=80 * 9 + 4, h=24 * 18 + 4, ox=2, oy=2, dx=4, dy=9, sb=(0, 0, 0, 0))
+    plain()
+
+    def line(text):
+        fd = os.open(cfifo, os.O_WRONLY | os.O_NONBLOCK)
+        os.write(fd, (text + '\n').encode())
+        os.close(fd)
+
+    def send(what, r, c, button=1, state=0, x=None, old=False):
+        x = geo['ox'] + c * 9 + geo['dx'] if x is None else x
+        y = geo['oy'] + r * 18 + geo['dy']
+        l = '%s %d %d %d %d %d %d' % (what, x, y, geo['w'], geo['h'], clock[0], state)
+        line(l if old else l + ' %d %d %d %d %d' % ((button,) + geo['sb']))
+
+    def click(row, col, n=1, row2=None, col2=None, state=0, button=1, x=None, old=False, wait=0.8):
         """N clicks at ROW, COL (the last one let go at ROW2, COL2: a drag)"""
-        def send(what, r, c):
-            fd = os.open(cfifo, os.O_WRONLY | os.O_NONBLOCK)
-            os.write(fd, ('%s %d %d %d %d %d %d\n' % (what, 2 + c * 9 + 4, 2 + r * 18 + 9, w,
-                                                     24 * 18 + 4, clock[0], state)).encode())
-            os.close(fd)
         for i in range(n):
             clock[0] += 60
-            send('P', row, col)
+            send('P', row, col, button, state, x, old)
             clock[0] += 60
             last = i == n - 1 and row2 is not None
-            send('R', row2 if last else row, col2 if last else col)
+            send('R', row2 if last else row, col2 if last else col, button, state, x, old)
         clock[0] += 1000             # (the next click is a click of its own)
         return pump(wait)
 
+    def config(border=2, save=1024, tty_output=1, key_=0, multi=250, cc='-'):
+        line('C %d %d %d %d %d %s' % (border, save, tty_output, key_, multi, cc))
+
+    def bar(button, y):
+        """BUTTON pressed and let go on the scroll bar, Y pixels down in it"""
+        for what in 'PR':
+            clock[0] += 60
+            line('%s 5 %d %d %d %d 0 %d %d %d %d %d' % ((what, y, geo['w'], geo['h'], clock[0], button) + geo['sb']))
+        clock[0] += 1000
+        return pump(0.3)
+
     pump(2.5)
     check('the click fifo is there while my-term runs', [stat.S_ISFIFO(os.stat(cfifo).st_mode)], [True])
-    key(b"printf '\\033[H\\033[2J'; printf 'alpha beta_1 gamma\\nsecond line here\\n'\r", 1.5)
+    key(b"printf '\\033[H\\033[2J'; printf 'alpha beta_1 gamma\\nsecond line here\\npath/to-file.txt end\\n'\r", 1.5)
     check('a click reads the line clicked', click(1, 3), ['second line here'])
+    check('(1.16.0) a line of the 1.15.0 reader (7 fields: the left button) is read too',
+          click(1, 3, old=True), ['second line here'])
     check('... the review line went there (Ctrl+Shift+Up: the one above)', key(b'\x1b[1;6A'), ['alpha beta_1 gamma'])
     check('a click past the end of a line reads that line', click(0, 60), ['alpha beta_1 gamma'])
     check('a click on an empty line: an empty text ("blank")', click(10, 5), [''])
@@ -237,18 +302,136 @@ elif mode == 'click':
     check('a double click, dragged: whole words', click(0, 8, n=2, row2=1, col2=8),
           ['s:beta_1 gamma second line'])
     check('a click in another window (narrower than the text: a scroll bar): nothing',
-          click(1, 3, w=14), [])
+          geo.update(w=14) or click(1, 0, x=5), [])
+    plain()
     key(b"printf '\\033[?1000h'\r")
     check('the program takes the mouse (mouse tracking): a click says nothing', click(1, 3), [])
     check('... with Shift (xterm selects then) it is read', click(1, 3, state=1), ['second line here'])
+    click(1, 3, button=4)            # (1.16.0) the wheel goes to the program: no scrolling
+    check('(1.16.0) ... the wheel doesn\'t scroll xterm then', click(1, 3, state=1), ['second line here'])
     key(b"printf '\\033[?1000l'\r")
     check('mouse tracking off again: read', click(1, 3), ['second line here'])
     check('the shell\'s cursor didn\'t move (Ctrl+Shift+End: the prompt line)',
           [g.startswith('$') for g in key(b'\x1b[1;6F')], [True])
+    # (1.16.0) the right button extends xterm's selection
+    click(0, 8, n=2)
+    check('(1.16.0) the right button after a double click: the selection to there, by words',
+          click(0, 15, button=3), ['s:beta_1 gamma'])
+    check('... before the selection: its start goes there', click(0, 1, button=3), ['s:alpha beta_1 gamma'])
+    click(1, 0)
+    check('... after a click: from there, by characters', click(1, 5, button=3), ['s:second'])
+    check('... with Ctrl (xterm\'s menu): nothing', click(1, 9, button=3, state=4), [])
+    # (1.16.0) xterm's character classes: the charClass resource
+    check('(1.16.0) a double click by xterm\'s default classes', click(2, 6, n=2), ['s:to'])
+    config(cc='45-47:48')
+    check('... with charClass 45-47:48 (- . / in words)', click(2, 6, n=2), ['s:path/to-file.txt'])
+    config(cc='0x2d:48,46,47:48')
+    check('... hexadecimal, a class of its own (.)', click(2, 6, n=2), ['s:path/to-file'])
+    config()
+    # (1.16.0) another internalBorder (the pointer late in its cell: a border
+    # off by 4 pixels would be the next cell)
+    geo.update(w=80 * 9 + 10, h=24 * 18 + 10, ox=5, oy=5, dx=7, dy=16)
+    config(border=5)
+    check('(1.16.0) internalBorder 5 (the resource): the line clicked', click(1, 3), ['second line here'])
+    geo.update(w=80 * 9 + 12, h=24 * 18 + 12, ox=6, oy=6)
+    config(border=2)
+    check('... a border of 6 the resource doesn\'t know (xterm -b 6): from the window\'s size',
+          click(1, 3), ['second line here'])
+    geo.update(w=80 * 9 + 4 + 5, h=24 * 18 + 4 + 11, ox=2, oy=2)
+    check('... a window that isn\'t whole cells (5 and 11 pixels over): the border stays 2',
+          click(1, 3), ['second line here'])
+    # (1.16.0) xterm's scroll bar on the left (14 pixels and a border of 1 at x -1)
+    geo.update(w=15 + 80 * 9 + 4, h=24 * 18 + 4, ox=17, oy=2, sb=(-1, 0, 16, 24 * 18 + 4))
+    check('(1.16.0) a scroll bar on the left: the columns are right', click(1, 9), ['second line here'])
+    check('... a double click there', click(0, 8, n=2), ['s:beta_1'])
+    check('... a click on the scroll bar itself says nothing', click(1, 0, x=5), [])
+    plain()
+    # (1.16.0) the scrollback: 60 lines, 37 of them scrolled off
+    key(b"printf '\\033[H\\033[2J'; seq -f 'line %g' 1 60\r", 2)
+    check('(1.16.0) scrollback: at the bottom the screen\'s line', click(0, 2), ['line 38'])
+    click(5, 5, button=4)
+    check('... the wheel up (5 lines): the line xterm shows there', click(0, 2), ['line 33'])
+    line('K U 1')
+    check('... Shift+Page Up (half a screen more)', click(0, 2), ['line 21'])
+    click(5, 5, button=5, state=4)
+    check('... Ctrl+wheel down (half a screen)', click(0, 2), ['line 33'])
+    check('... a double click there', click(0, 1, n=2), ['s:line'])
+    check('... a drag there', click(0, 0, row2=1, col2=6), ['s:line 33 line 34'])
+    check('... the right button there', click(1, 7, button=3), ['s:line 33 line 34'])
+    click(5, 5, button=5)
+    click(5, 5, button=5)
+    check('... the wheel down to the bottom (not past it)', click(0, 2), ['line 38'])
+    click(5, 5, button=4)
+    key(b'\r')
+    check('... output brings xterm to the bottom', click(0, 2), ['line 39'])
+    geo.update(w=15 + 80 * 9 + 4, ox=17, sb=(-1, 0, 16, 24 * 18 + 4))
+    bar(3, 180)
+    check('... the scroll bar\'s right button: 10 lines back (180 pixels, rows of 18)', click(0, 2), ['line 29'])
+    bar(1, 90)
+    check('... its left button: 5 forward', click(0, 2), ['line 34'])
+    bar(2, 0)
+    check('... its middle button at the top: the first line', click(0, 2), ['line 1'])
+    bar(2, 24 * 18 + 4)
+    check('... at the bottom: the screen', click(0, 2), ['line 39'])
+    plain()
+    config(tty_output=0)
+    click(5, 5, button=4)
+    key(b'\r')
+    check('... without scrollTtyOutput, scrolled back and output came: not known, nothing said',
+          click(0, 2), [])
+    config()
+    key(b'\r')
+    check('... output (scrollTtyOutput again): the bottom, read again', click(0, 2), ['line 41'])
+    click(5, 5, button=2, state=8)
+    click(5, 5, button=4)
+    check('... Alt+middle click (clear-saved-lines): no scrollback any more', click(0, 2), ['line 41'])
+    key(b"seq -f 'more %g' 1 30; printf '\\033[3J'\r", 2)
+    click(5, 5, button=4)
+    check('... ESC [3J erases it too: the wheel stays at the bottom',
+          [g.startswith('more') for g in click(0, 2)], [True])
     proc.terminate()
     proc.wait(5)
     check('the fifo goes when my-term ends (SIGTERM, as when xterm closes: SIGHUP)',
           [os.path.exists(cfifo)], [False])
+elif mode in ('bashpc', 'ashps1', 'ashuserenv'):
+    def marked(word):
+        """the last WORD (the prompt) between the last 133;A and 133;B"""
+        a, o, b = raw.rfind(b'\x1b]133;A'), raw.rfind(word), raw.rfind(b'\x1b]133;B')
+        return 0 <= a < o < b
+    pump(2.5)
+    if mode == 'bashpc':
+        check('(1.16.0) bash: PROMPT_COMMAND set in ~/.bashrc without ours: the marks around the own prompt',
+              [marked(b'own ')], [True])
+        key(b'echo one\r')
+        key(b'\x0c')
+        check('... after Ctrl+L Up reads only the command', key(UP), ['echo one'])
+        key(b'\x03')
+        key(b"PROMPT_COMMAND=\"PS1='late> '\"\r")
+        key(b'\r')
+        check('... PROMPT_COMMAND set at the prompt (it sets PS1): marks again from the next prompt on',
+              [marked(b'late> ')], [True])
+        check_in('... the DEBUG trap keeps $?', key(b'false; echo st=$?\r'), 'st=1')
+        check_in('... and $_', key(b'echo a b >/dev/null; echo last=$_\r'), 'last=b')
+        check_in('... a DEBUG trap the user sets after ours (bash-preexec) is the one that stays',
+                 key(b"bash --rcfile rc2 -i\r", 2.5), 'mine')
+        key(b'exit\r')
+    elif mode == 'ashps1':
+        key(b"PS1='late> '\r")
+        key(b'echo one\r')
+        check('(1.16.0) ash: a PS1 set at the prompt is without marks',
+              [raw.rfind(b'late> ') > raw.rfind(b'\x1b]133;B')], [True])
+        key(b'\x0c')
+        check('... after Ctrl+L my-term finds the prompt itself: Up reads only the command', key(UP), ['echo one'])
+        key(b'\x03')
+        key(b'echo two\r')
+        key(b'\x0c')
+        key(b'abc')
+        check('... Home after Ctrl+L: the command line\'s first character', key(HOME), ['c:a'])
+        key(b'\x03')
+    else:
+        check('(1.16.0) ash: an ENV of the user\'s own set before is read from ours (its PS1, with the marks)',
+              [marked(b'userenv> ')], [True])
+        check_in('... its variables are there', key(b'echo got=$USERENV\r'), 'got=yes')
 elif mode == 'zsh':
     first = pump(3)
     key(b'echo one\r')
@@ -308,8 +491,8 @@ EOF
 cp "$SRC/desktop/overlay/etc/profile.d/prompt.sh" "$W/prompt.sh"
 RC=0
 python3 "$W/drive.py" "$W/my-term" "$W" plain || RC=1
-mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z"
-for d in b m a c r y e z; do
+mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z" "$W/p" "$W/l" "$W/u"
+for d in b m a c r y e z p l u; do
 	cp "$W/inputrc" "$W/prompt.sh" "$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.bash" \
 		"$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.sh" "$SRC/desktop/overlay/etc/zshrc" "$W/$d/"
 done
@@ -321,6 +504,12 @@ echo "--- (1.15.0) clicks: the line, a word, lines, a drag"
 python3 "$W/drive.py" "$W/my-term" "$W/c" click || RC=1
 echo "--- (1.15.0) bash with a PS1 of the user's own, PROMPT_COMMAND appended after ours"
 python3 "$W/drive.py" "$W/my-term" "$W/r" bashrc || RC=1
+# (a bash with a DEBUG trap of the user's own after ours, as bash-preexec in
+# ~/.bashrc: the user's is the one that stays)
+printf '. "%s"\ntrap "echo mine >/dev/null" DEBUG\nt=$(trap -p DEBUG)\ncase $t in *mine*) echo "mine kept" ;; esac\n' \
+	"$W/p/prompt-marks.bash" > "$W/p/rc2"
+echo "--- (1.16.0) bash with a PROMPT_COMMAND that doesn't keep ours"
+python3 "$W/drive.py" "$W/my-term" "$W/p" bashpc || RC=1
 if bash -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501))'; then
 	echo "--- (1.15.0) the same with PROMPT_COMMAND as an array (bash 5.1)"
 	python3 "$W/drive.py" "$W/my-term" "$W/y" bashrc-array || RC=1
@@ -342,6 +531,10 @@ if [ -n "$BB" ] && "$BB" ash -c 'exit 0' 2>/dev/null; then
 	python3 "$W/drive.py" "$W/my-term" "$W/a" ash "$BB" || RC=1
 	echo "--- (1.15.0) BusyBox ash with a PS1 without marks and prompt.sh's ENV"
 	python3 "$W/drive.py" "$W/my-term" "$W/e" ashenv "$BB" || RC=1
+	echo "--- (1.16.0) BusyBox ash with a PS1 set at the prompt (no marks: my-term finds the prompt)"
+	python3 "$W/drive.py" "$W/my-term" "$W/l" ashps1 "$BB" || RC=1
+	echo "--- (1.16.0) BusyBox ash with an ENV of the user's own"
+	python3 "$W/drive.py" "$W/my-term" "$W/u" ashuserenv "$BB" || RC=1
 else
 	echo "SKIP BusyBox ash (no busybox: set BUSYBOX=/path/to/busybox)"
 fi

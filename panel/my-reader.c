@@ -18,7 +18,10 @@
  *     active window: the xterm wrapper runs them through my-term. 1.5.0:
  *     review keys there (Ctrl+Shift+Up/Down/End/Home/Page Up), and what a
  *     key changes in full-screen programs (panel/my-term.c). 1.15.0: the
- *     line a click hits, what a drag selects (term_click tells my-term)
+ *     line a click hits, what a drag selects (term_click tells my-term);
+ *     1.16.0: in xterm's scrollback, with its scroll bar, the right button
+ *     (term_click and term_key tell my-term the buttons, the wheel,
+ *     Shift+Page Up / Down and xterm's resources)
  *   - (1.6.0) in Chromium, the links and fields Tab goes to. 1.7.0: the
  *     page's text too, with the same keys as in a terminal, while Chromium
  *     is the active window (see "Web pages" below), and the title of a
@@ -67,6 +70,7 @@
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xresource.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XInput2.h>
 #include <X11/keysym.h>
@@ -3537,6 +3541,7 @@ static void active_window_changed(void)
 }
 
 static void term_click(int button, int down, Time t);
+static void term_key(int keycode);
 
 static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 {
@@ -3556,6 +3561,7 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 
 				key_pressed(r->detail);    /* (1.11.0) */
 				raw_key(r->detail, r->time);
+				term_key(r->detail);       /* (1.16.0) */
 			} else if (e.xcookie.evtype == XI_RawKeyRelease) {
 				key_released(((XIRawEvent *)e.xcookie.data)->detail);
 			} else if (e.xcookie.evtype == XI_RawButtonPress) {
@@ -3657,53 +3663,187 @@ static gboolean on_term(GIOChannel *ch, GIOCondition c, gpointer d)
  * reads the line clicked or what got selected from its copy of the screen
  * (panel/my-term.c, "Clicks"). my-term listens on the fifo
  * $XDG_RUNTIME_DIR/my-term.WINDOWID; it is told
- *     "P|R X Y W H TIME STATE"
- * the pointer at X, Y in the deepest window under it (W x H: xterm's text
- * window), the button event's time and the modifiers held. */
-static void term_click(int button, int down, Time t)
+ *     "P|R X Y W H TIME STATE BUTTON SBX SBY SBW SBH"
+ * the pointer at X, Y in xterm's text window (W x H), the button event's
+ * time and the modifiers held. (1.16.0) All buttons (the right one extends
+ * xterm's selection, the wheel and clicks on the scroll bar scroll its
+ * scrollback), and xterm's scroll bar if it shows one: a window in the
+ * text window, narrow and about as tall (on it the text window is its
+ * parent; SBX, SBW: its left edge and width with its border, SBY, SBH: its
+ * inside's top and height; 0 without one). Before each press, the
+ * resources of that xterm my-term needs (term_config_line: its
+ * internalBorder, saveLines, scrollTtyOutput, scrollKey, multiClickTime,
+ * charClass), as xrdb set them for its name (WM_CLASS); and Shift+Page Up
+ * / Down in the active xterm as "K U|D STATE" (term_key). */
+
+/* the my-term fifo of window W or of a window it is in, open for writing
+ * (-1: none); *WHO the window it is for */
+static int term_fifo(Window w, Window *who)
 {
 	const char *rt = getenv("XDG_RUNTIME_DIR");
-	Window w = root, r, child, parent, *kids;
-	int rx, ry, x = 0, y = 0, gx, gy;
-	unsigned int mask = 0, ww, wh, bw, depth, n;
 
-	if (button != 1 || !say_fifo[0] || !rt || !*rt || !dpy)
+	for (int depth = 0; w && w != root && depth < 16 && rt && *rt; depth++) {
+		char path[300];
+		Window r, parent, *kids = NULL;
+		unsigned int n;
+		struct stat st;
+		int fd;
+
+		snprintf(path, sizeof path, "%s/my-term.%lu", rt, (unsigned long)w);
+		fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+		if (fd >= 0) {
+			if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
+				*who = w;
+				return fd;
+			}
+			close(fd);
+			return -1;
+		}
+		if (!XQueryTree(dpy, w, &r, &parent, &kids, &n))
+			return -1;
+		if (kids)
+			XFree(kids);
+		w = parent;
+	}
+	return -1;
+}
+
+/* resource NAME (class CLASS) of xterm's text widget (INSTANCE.vt100) */
+static const char *term_resource(XrmDatabase db, const char *instance, const char *app_class,
+                                 const char *name, const char *class)
+{
+	char n[200], c[200], *type = NULL;
+	XrmValue v = { 0, NULL };
+
+	if (!db)
+		return NULL;
+	snprintf(n, sizeof n, "%s.vt100.%s", instance, name);
+	snprintf(c, sizeof c, "%s.VT100.%s", app_class, class);
+	if (!XrmGetResource(db, n, c, &type, &v) || !v.addr || (type && strcmp(type, "String")))
+		return NULL;
+	return v.addr;
+}
+
+/* the "C ..." line of xterm W's resources (RESOURCE_MANAGER, what xrdb
+ * loaded; its name and class from WM_CLASS) */
+static void term_config(Window w, char *out, size_t size)
+{
+	XrmDatabase db = NULL;
+	XClassHint h = { NULL, NULL };
+	Atom type;
+	int format;
+	unsigned long n = 0, after;
+	unsigned char *rm = NULL;
+	const char *inst, *cls;
+
+	XrmInitialize();
+	if (XGetWindowProperty(dpy, root, XA_RESOURCE_MANAGER, 0, 1 << 20, False, XA_STRING, &type, &format,
+	                       &n, &after, &rm) == Success && rm && format == 8)
+		db = XrmGetStringDatabase((char *)rm);
+	XGetClassHint(dpy, w, &h);
+	inst = h.res_name && *h.res_name ? h.res_name : "xterm";
+	cls = h.res_class && *h.res_class ? h.res_class : "XTerm";
+	term_config_line(out, size,
+	                 term_resource_int(term_resource(db, inst, cls, "internalBorder", "BorderWidth"), 2, 200),
+	                 term_resource_int(term_resource(db, inst, cls, "saveLines", "SaveLines"), 1024, 1 << 24),
+	                 term_resource_bool(term_resource(db, inst, cls, "scrollTtyOutput", "ScrollCond"), 1),
+	                 term_resource_bool(term_resource(db, inst, cls, "scrollKey", "ScrollCond"), 0),
+	                 term_resource_int(term_resource(db, inst, cls, "multiClickTime", "MultiClickTime"), 250, 9999),
+	                 term_resource(db, inst, cls, "charClass", "CharClass"));
+	if (db)
+		XrmDestroyDatabase(db);
+	if (rm)
+		XFree(rm);
+	if (h.res_name)
+		XFree(h.res_name);
+	if (h.res_class)
+		XFree(h.res_class);
+}
+
+static void term_click(int button, int down, Time t)
+{
+	Window w = root, r, child, path[16], who = None, text, *kids = NULL;
+	int rx = 0, ry = 0, x = 0, y = 0, depth = 0, fd, len = 0, sbx = 0, sby = 0, sbw = 0, sbh = 0, gx, gy;
+	unsigned int mask = 0, ww, wh, bw, d, n;
+	char line[1024];
+
+	if (button < 1 || button > 5 || !say_fifo[0] || !dpy)
 		return;
-	for (int i = 0; i < 16; i++) {       /* the deepest window under the pointer */
+	for (int i = 0; i < 16; i++) {       /* the windows under the pointer, the deepest last */
 		if (!XQueryPointer(dpy, w, &r, &child, &rx, &ry, &x, &y, &mask))
 			return;
 		if (child == None)
 			break;
-		w = child;
+		w = path[depth++] = child;
 	}
-	if (w == root || !XGetGeometry(dpy, w, &r, &gx, &gy, &ww, &wh, &bw, &depth))
+	if (!depth || (fd = term_fifo(w, &who)) < 0)
 		return;
-	for (Window v = w; v && v != root; v = parent) {   /* it, or a window it is in, has a my-term */
-		char path[300];
-		struct stat st;
-		int fd;
+	/* the text window: the deepest, or its parent if it is the scroll bar */
+	text = w;
+	if (depth >= 2 && w != who && XGetGeometry(dpy, w, &r, &gx, &gy, &ww, &wh, &bw, &d)) {
+		unsigned int pw, ph;
 
-		snprintf(path, sizeof path, "%s/my-term.%lu", rt, (unsigned long)v);
-		fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-		if (fd >= 0) {
-			if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
-				char line[128];
-				int len = snprintf(line, sizeof line, "%c %d %d %u %u %lu %u\n", down ? 'P' : 'R',
-				                   x, y, ww, wh, (unsigned long)t, mask);
+		if (XGetGeometry(dpy, path[depth - 2], &r, &gx, &gy, &pw, &ph, &bw, &d) &&
+		    term_is_scroll_bar((int)ww, (int)wh, (int)pw, (int)ph))
+			text = path[depth - 2];
+	}
+	if (!XGetGeometry(dpy, text, &r, &gx, &gy, &ww, &wh, &bw, &d) ||
+	    !XTranslateCoordinates(dpy, root, text, rx, ry, &x, &y, &child)) {
+		close(fd);
+		return;
+	}
+	if (XQueryTree(dpy, text, &r, &child, &kids, &n)) {   /* its scroll bar, if shown */
+		for (unsigned int i = 0; i < n && !sbw; i++) {
+			XWindowAttributes a;
 
-				if (write(fd, line, len) < 0) {
-					/* my-term is busy or gone: never mind */
-				}
+			if (XGetWindowAttributes(dpy, kids[i], &a) && a.map_state == IsViewable &&
+			    term_is_scroll_bar(a.width + 2 * a.border_width, a.height, (int)ww, (int)wh)) {
+				sbx = a.x;
+				sbw = a.width + 2 * a.border_width;
+				sby = a.y + a.border_width;
+				sbh = a.height;
 			}
-			close(fd);
-			return;
 		}
-		kids = NULL;
-		if (!XQueryTree(dpy, v, &r, &parent, &kids, &n))
-			return;
 		if (kids)
 			XFree(kids);
 	}
+	if (down) {
+		term_config(who, line, sizeof line);
+		len = (int)strlen(line);
+	}
+	snprintf(line + len, sizeof line - len, "%c %d %d %u %u %lu %u %d %d %d %d %d\n", down ? 'P' : 'R', x, y, ww,
+	         wh, (unsigned long)t, mask, button, sbx, sby, sbw, sbh);
+	if (write(fd, line, strlen(line)) < 0) {
+		/* my-term is busy or gone: never mind */
+	}
+	close(fd);
+}
+
+/* (1.16.0) Shift+Page Up / Down scroll the active xterm's scrollback:
+ * my-term follows (it is told "K U|D STATE") */
+static void term_key(int keycode)
+{
+	KeySym s;
+	XkbStateRec st;
+	Window f = None, who;
+	int revert, fd;
+	char d, line[64];
+
+	if (!say_fifo[0] || !dpy)
+		return;
+	s = XkbKeycodeToKeysym(dpy, (KeyCode)keycode, 0, 0);
+	if (s != XK_Prior && s != XK_Next)
+		return;
+	if (XkbGetState(dpy, XkbUseCoreKbd, &st) != Success || !(d = term_page_key(s, st.mods)))
+		return;
+	XGetInputFocus(dpy, &f, &revert);
+	if (f == None || f == PointerRoot || (fd = term_fifo(f, &who)) < 0)
+		return;
+	snprintf(line, sizeof line, "K %c %u\n", d, (unsigned int)st.mods);
+	if (write(fd, line, strlen(line)) < 0) {
+		/* never mind */
+	}
+	close(fd);
 }
 
 static void listen_terminals(void)

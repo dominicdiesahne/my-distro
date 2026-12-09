@@ -7,7 +7,9 @@
 # are commands, where text changes carry the caret and what a move of the
 # program's reads, (1.14.0) when and where the match a Find bar moved to
 # in another text is read, (1.15.0) what a field the program fills anew
-# after a key (all of its text deleted and inserted again) says. Needs
+# after a key (all of its text deleted and inserted again) says, (1.16.0)
+# what it tells my-term about xterm (its scroll bar, Shift+Page Up / Down,
+# its resources as a line). Needs
 # gcc and the X11 and GLib headers (and GLib): bash tests/t_reader_caret.sh
 # What AT-SPI programs (GTK, Chromium) report and what the reader then says
 # is checked on the live system (tests/t_live.py).
@@ -325,6 +327,40 @@ int main(void)
 	is("says: keypad Delete too", caret_refill_says(XK_KP_Delete, 1, 0), CARET_REFILL_AT_CARET);
 	is("says: a letter over a selection, the letter", caret_refill_says(XK_x, 5, 1), CARET_REFILL_INSERTED);
 	is("says: Ctrl+X (cut): nothing", caret_refill_says(XK_x, 5, 0), CARET_REFILL_NOTHING);
+
+	/* (1.16.0) what the reader tells my-term about xterm */
+	is("xterm's scroll bar (16 x 436 in 739 x 436)", term_is_scroll_bar(16, 436, 739, 436), 1);
+	is("... not the text window itself", term_is_scroll_bar(724, 436, 739, 436), 0);
+	is("... not a short window (a menu)", term_is_scroll_bar(16, 100, 739, 436), 0);
+	is("... not without a size", term_is_scroll_bar(0, 436, 739, 436), 0);
+	is("Shift+Page Up: back", term_page_key(XK_Prior, ShiftMask), 'U');
+	is("Shift+Page Down: forward", term_page_key(XK_Next, ShiftMask), 'D');
+	is("Ctrl+Shift+Page Up: xterm scrolls too (other modifiers don't matter)",
+	   term_page_key(XK_Prior, ShiftMask | ControlMask), 'U');
+	is("Page Up without Shift: nothing (the program gets it)", term_page_key(XK_Prior, 0), 0);
+	is("Shift+Up: nothing", term_page_key(XK_Up, ShiftMask), 0);
+	is("a boolean resource: true", term_resource_bool("true", 0), 1);
+	is("... On", term_resource_bool("On", 0), 1);
+	is("... FALSE", term_resource_bool("FALSE", 1), 0);
+	is("... not set: the default", term_resource_bool(NULL, 1), 1);
+	is("... nonsense: the default", term_resource_bool("maybe", 0), 0);
+	is("a number resource", term_resource_int("5", 2, 200), 5);
+	is("... with a blank after it", term_resource_int("7 ", 2, 200), 7);
+	is("... not a number: the default", term_resource_int("x5", 2, 200), 2);
+	is("... too big: the default", term_resource_int("500", 2, 200), 2);
+	is("... negative: the default", term_resource_int("-1", 2, 200), 2);
+	{
+		char l[700];
+
+		term_config_line(l, sizeof l, 2, 1024, 1, 0, 250, NULL);
+		str("the config line without charClass", l, "C 2 1024 1 0 250 -\n");
+		term_config_line(l, sizeof l, 5, 0, 0, 1, 400, " 33:48, 37-38 : 48,0x2d:48");
+		str("... with charClass (blanks taken out)", l, "C 5 0 0 1 400 33:48,37-38:48,0x2d:48\n");
+		term_config_line(l, sizeof l, 2, 1024, 1, 0, 250, "33:48;rm");
+		str("... a charClass with other characters: not passed on", l, "C 2 1024 1 0 250 -\n");
+		term_config_line(l, sizeof l, 2, 1024, 1, 0, 250, "");
+		str("... an empty one", l, "C 2 1024 1 0 250 -\n");
+	}
 	return fails != 0;
 }
 EOF
