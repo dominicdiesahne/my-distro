@@ -587,8 +587,11 @@ vm.run('rm -f /home/dominic/ownsh', 30)
 TERMCLICK_TOOL = '''#!/usr/bin/python3
 # termclick.py COL ROW [N [COL2 ROW2]]: N clicks (1) at the cell COL, ROW of
 # the xterm that runs my-term (its window: my-term's fifo), the last one let
-# go at COL2, ROW2 (a drag)
-import ctypes, glob, sys, time
+# go at COL2, ROW2 (a drag). (1.16.0) BUTTON=n another button (3: the right
+# one, 4 / 5: the wheel), L=pixels a scroll bar on the left, B=pixels
+# another internalBorder (2)
+import ctypes, glob, os, sys, time
+btn, L, B = int(os.environ.get("BUTTON", "1")), int(os.environ.get("L", "0")), int(os.environ.get("B", "2"))
 a = [int(v) for v in sys.argv[1:]]
 col, row, n = a[0], a[1], a[2] if len(a) > 2 else 1
 end = (a[3], a[4]) if len(a) > 4 else (col, row)
@@ -618,17 +621,17 @@ win = max([kids[i] for i in range(nk.value)] or [wid], key=lambda k: size(k)[0] 
 w, h = size(win)
 ox, oy, c = I(), I(), U()
 x.XTranslateCoordinates(dpy, win, root, 0, 0, ctypes.byref(ox), ctypes.byref(oy), ctypes.byref(c))
-fw, fh = (w - 4) // 80, (h - 4) // 20
+fw, fh = (w - L - 2 * B) // 80, (h - 2 * B) // 20
 def at(cc, rr):
-    xt.XTestFakeMotionEvent(dpy, -1, ox.value + 2 + cc * fw + fw // 2, oy.value + 2 + rr * fh + fh // 2, 0)
+    xt.XTestFakeMotionEvent(dpy, -1, ox.value + L + B + cc * fw + fw // 2, oy.value + B + rr * fh + fh // 2, 0)
     x.XSync(dpy, 0); time.sleep(0.1)
 at(col, row)
 for i in range(n):
-    xt.XTestFakeButtonEvent(dpy, 1, 1, 0); x.XSync(dpy, 0); time.sleep(0.05)
+    xt.XTestFakeButtonEvent(dpy, btn, 1, 0); x.XSync(dpy, 0); time.sleep(0.05)
     if i == n - 1 and end != (col, row):
         for k in range(1, 6):
             at(col + (end[0] - col) * k // 5, row + (end[1] - row) * k // 5)
-    xt.XTestFakeButtonEvent(dpy, 1, 0, 0); x.XSync(dpy, 0); time.sleep(0.05)
+    xt.XTestFakeButtonEvent(dpy, btn, 0, 0); x.XSync(dpy, 0); time.sleep(0.05)
 print("CLICKED %d %d in %dx%d (cells %dx%d)" % (col, row, w, h, fw, fh))
 '''
 b64 = base64.b64encode(TERMCLICK_TOOL.encode()).decode()
@@ -639,9 +642,9 @@ vm.run('base64 -d /tmp/tool.b64 > /tmp/termclick.py; chmod 755 /tmp/termclick.py
 check('my-term made the click fifo for its window', 'ls /run/user/1000/', 'my-term.')
 vm.type('clear\n'); time.sleep(3)
 vm.type('echo alpha beta gamma\n'); time.sleep(4)   # (row 0: the command, row 1: its output)
-def term_click(args, name):
+def term_click(args, name, env=''):
     m = mark()
-    check(name + ' (the click)', as_user('python3 /tmp/termclick.py ' + args), 'CLICKED')
+    check(name + ' (the click)', as_user(env + 'python3 /tmp/termclick.py ' + args), 'CLICKED')
     time.sleep(4)
     return m
 m = term_click('3 1', 'terminal: a click on a line')
@@ -656,6 +659,70 @@ m = mark(); vm.keys('ctrl-shift-end'); time.sleep(4)
 check('... the shell\'s cursor stayed on the command line (Ctrl+Shift+End: the prompt)',
       said_line(m), 'S=dominic@')
 vm.shot(SHOTS + '/05f-terminal-click.png')
+# (1.16.0) terminal reading: the right button, xterm's scrollback (the wheel,
+# Shift+Page Up), xterm's charClass from xrdb; the prompt without marks
+# found by my-term (ash: a PS1 set at the prompt), bash's DEBUG trap, ash
+# with an ENV of the user's own
+m = term_click('7 1 2', '(1.16.0) terminal: a double click on beta')
+m = term_click('16 1', '(1.16.0) terminal: the right button at gamma', env='BUTTON=3 ')
+check('(1.16.0) ... the right button extends the selection by words', said_line(m), 'S=beta gamma selected/')
+vm.type('clear\n'); time.sleep(3)
+vm.type('seq 1 60\n'); time.sleep(5)    # (20 rows: row 0 shows 42, the prompt is on row 19)
+m = term_click('0 0', '(1.16.0) terminal: a click at the top, at the bottom of the scrollback')
+check('(1.16.0) ... reads the screen\'s line', said_line(m), 'S=42/')
+term_click('5 5', '(1.16.0) terminal: the wheel up (5 lines)', env='BUTTON=4 ')
+m = term_click('0 0', '(1.16.0) terminal: a click at the top, scrolled back')
+check('(1.16.0) ... reads the line xterm shows there, from the scrollback', said_line(m), 'S=37/')
+vm.keys('shift-pgup'); time.sleep(3)
+m = term_click('0 0', '(1.16.0) terminal: a click after Shift+Page Up (half a screen)')
+check('(1.16.0) ... reads the line 10 further back', said_line(m), 'S=27/')
+vm.type('\n'); time.sleep(3)
+m = term_click('0 0', '(1.16.0) terminal: a click after output (xterm is at the bottom again)')
+check('(1.16.0) ... reads the screen\'s line again', said_line(m), 'S=43/')
+vm.run("printf 'path/to-file end\\n' > /home/dominic/cctest; chown dominic /home/dominic/cctest; "
+       "printf 'XTerm*charClass: 45-47:48\\n' > /tmp/cc.xres; chmod 644 /tmp/cc.xres", 30)
+vm.run(as_user('xrdb -query > /tmp/xres.saved; xrdb -nocpp -merge /tmp/cc.xres'), 30)
+vm.type('clear\n'); time.sleep(3)
+vm.type('cd\n'); time.sleep(2)
+vm.type('cat cctest\n'); time.sleep(4)   # (row 0: the command, row 1: path/to-file end)
+m = term_click('5 1 2', '(1.16.0) terminal: a double click with charClass 45-47:48 set by xrdb')
+check('(1.16.0) ... the word by that class (- . / in words)', said_line(m), 'S=path/to-file selected/')
+vm.run(as_user('xrdb -nocpp -load /tmp/xres.saved'), 30)   # (as it was)
+vm.run('rm -f /home/dominic/cctest /tmp/cc.xres /tmp/xres.saved', 30)
+check('(1.16.0) bash: the DEBUG trap that puts the marks back is set',
+      'if [ -x /bin/bash ]; then TERM=xterm bash -i -c "trap -p DEBUG" 2>/dev/null; else echo __my_prompt_marks_trap; fi',
+      '__my_prompt_marks_trap')
+check('(1.16.0) ash: an ENV of the user\'s own set before the login shell is kept and read',
+      "printf 'UENV=yes\\n' > /tmp/uenv; echo 'echo G=$UENV E=$ENV' | "
+      "env -i TERM=xterm HOME=/tmp PATH=/bin:/usr/bin ENV=/tmp/uenv sh -l -i 2>&1; rm -f /tmp/uenv",
+      'G=yes E=/usr/lib/my-distro/prompt-marks.sh')
+# (a PS1 set at the prompt in ash: ". late" in a child shell; no marks then)
+vm.run("printf \"PS1='late> '\\n\" > /home/dominic/late; chown dominic /home/dominic/late", 30)
+vm.type('sh\n'); time.sleep(3)
+vm.type('. late\n'); time.sleep(3)
+vm.type('echo late shell\n'); time.sleep(4)
+vm.keys('ctrl-l'); time.sleep(3)
+m = mark(); vm.keys('up'); time.sleep(4)
+check('(1.16.0) ash: a PS1 set at the prompt (no marks): after Ctrl+L Up says only the command (my-term found the prompt)',
+      said_line(m), 'S=echo late shell/')
+vm.keys('end'); time.sleep(1); vm.keys('ctrl-u'); time.sleep(2)
+vm.type('exit\n'); time.sleep(3)
+vm.run('rm -f /home/dominic/late', 30)
+if 'HAVE' + 'BASH' in vm.run('[ -x /bin/bash ] && echo HAVE""BASH; true', 30):
+    # bash: a PROMPT_COMMAND in ~/.bashrc that doesn't keep ours, and a PS1
+    vm.run("printf 'PS1=\"pc bash> \"\\nPROMPT_COMMAND=true\\n' > /home/dominic/.bashrc; "
+           "chown dominic /home/dominic/.bashrc", 30)
+    vm.type('bash\n'); time.sleep(4)
+    vm.type('echo pc bash\n'); time.sleep(4)
+    vm.keys('ctrl-l'); time.sleep(3)
+    m = mark(); vm.keys('up'); time.sleep(4)
+    check('(1.16.0) bash with PROMPT_COMMAND=true in ~/.bashrc: after Ctrl+L Up says only the command',
+          said_line(m), 'S=echo pc bash/')
+    vm.keys('end'); time.sleep(1); vm.keys('ctrl-u'); time.sleep(2)
+    vm.type('exit\n'); time.sleep(3)
+    vm.run('rm -f /home/dominic/.bashrc', 30)
+else:
+    print('SKIP (1.16.0) bash with a PROMPT_COMMAND of its own (bash is a package, not in this image)', flush=True)
 # no echo (a password): caret keys and Backspace say nothing
 layout = re.findall(r'layout:\s+(\S+)', vm.run(as_user('setxkbmap -query'), 30))
 vm.run(as_user('setxkbmap us'), 30)
@@ -683,6 +750,17 @@ vm.shot(SHOTS + '/05e-terminal-nano.png')
 vm.keys('ctrl-x'); time.sleep(3); vm.type('n'); time.sleep(3)
 vm.type('exit\n'); time.sleep(5)
 vm.run(kill_f('/usr/libexec/xterm -geometry 80x20') + '; rm -f /home/dominic/nanotest', 30)
+# (1.16.0) an xterm with its scroll bar (on the left: 14 pixels and a border
+# of 1) and a border of 6 (-b 6, not in the resources): the columns are right
+vm.run(as_user('xterm -sb -b 6 -geometry 80x20+300+200 >/dev/null 2>&1 &'), 30)
+time.sleep(12)
+vm.type('clear\n'); time.sleep(3)
+vm.type('echo alpha beta gamma\n'); time.sleep(4)
+m = term_click('8 1', '(1.16.0) terminal with a scroll bar and -b 6: a click on beta', env='L=15 B=6 ')
+check('(1.16.0) ... reads the line clicked', said_line(m), 'S=alpha beta gamma/')
+m = term_click('7 1 2', '(1.16.0) terminal with a scroll bar and -b 6: a double click on beta', env='L=15 B=6 ')
+check('(1.16.0) ... says the word (the columns are right)', said_line(m), 'S=beta selected/')
+vm.run(kill_f('/usr/libexec/xterm -sb'), 30)
 vm.run(as_user('my-reader --stop'), 30)
 time.sleep(3)
 vm.run(as_user('xterm -geometry 80x20+300+200 >/dev/null 2>&1 &'), 30)
