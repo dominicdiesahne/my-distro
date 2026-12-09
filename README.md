@@ -125,7 +125,10 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   also on an MBR disk with four primary partitions (the last one becomes a
   logical partition; nothing moves; 1.9.0: the other Linux's device names
   for it get the new number too; 1.14.0: also in its `resume` settings;
-  1.15.0: and its initramfs is made again, in a chroot of that system).
+  1.15.0: and its initramfs is made again, in a chroot of that system;
+  1.16.0: also when that system is encrypted or in LVM (it asks for its
+  passphrase) or keeps its initramfs on the EFI partition). (1.16.0) A
+  btrfs over several disks can be made smaller too.
 - **Sound** (PipeWire with WirePlumber): a speaker in the taskbar shows the
   volume. Scroll on it for louder/quieter, click to mute, right-click for
   the **Sound** window (`settings/my-sound.c`): which output plays
@@ -596,6 +599,32 @@ unmounted, also when it fails. If anything does not work (no tool, its tool
 fails or takes too long, no room, another processor, `/boot` not found),
 the old initramfs stays and the install's end says why, and to run
 `update-initramfs -u`, `dracut -f` or `mkinitcpio -P` in that system once.
+(1.16.0) **Another Linux that is encrypted or in LVM**: for each LUKS
+partition on the disk the installer asks for that system's passphrase
+(Enter skips it, as before; three tries), opens it, switches on LVM inside
+it or on a partition of its own (`lvm vgchange -ay`) and looks in its
+logical volumes for the same files; afterwards everything is closed and
+switched off again, before the partition table changes. The passphrase
+stays in the installer's memory only. The files it found are changed in
+there (opened again for that), and its initramfs is made again the same
+way: its LUKS volume opened under the name its `/etc/crypttab` gives it
+(which `update-initramfs` and `dracut` look for; with `update-initramfs` a
+root whose crypttab doesn't name it is not touched), its volume group
+switched on; a `/usr`, `/var` or `/boot` in another of its LUKS volumes
+(an encrypted `/boot` too) is opened with the key file its crypttab names
+in it, or the same passphrase, or is in LVM. A `/var` that can't be found
+gets an empty one for `dracut` and `mkinitcpio` (`update-initramfs` keeps
+its list of kernels there, so not for it). (1.16.0) **An initramfs on the
+EFI partition** (systemd-boot with `kernel-install`'s
+`MACHINE-ID/VERSION/initrd`, a unified kernel image in `EFI/Linux` from
+`ukify`, `dracut --uefi` or `mkinitcpio`): only then the EFI partition is
+read-write for the run (otherwise read-only, as before), with room checked
+there; those files, and the boot entries and kernels next to them, are
+copied to `FILE.my-distro-bak` first (another system's images are left
+alone), and if anything fails the old ones are put back and the files its
+tool added (a new image or entry) are taken away. `bootctl` is switched off
+with the other boot loader tools, and `noauto,x-systemd.automount` EFI and
+`/boot` entries count as found.
 The old partition table is kept
 as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
@@ -605,8 +634,15 @@ partitions that can give 8 GB or more (their files, 10% and at least 2 GB
 of room stay), asks how much, and makes that one smaller first:
 `ntfsresize` (which refuses a hibernated Windows or one with Fast Startup,
 and one that wants `chkdsk`), `e2fsck` + `resize2fs`, or `btrfs filesystem
-resize` (btrfs on one disk; it moves its data out of the end itself), then
-the partition's end. Windows then checks its disk once at its next start.
+resize` (it moves its data out of the end itself), then the partition's
+end. (1.16.0) A btrfs over several disks: only when all its disks are
+there, and only the device on this partition gets smaller (`btrfs
+filesystem resize DEVID:SIZE`); its minimum is what that device's share of
+each kind of block uses (`btrfs device usage -b`, and how full each kind
+is) and 1 GB. What moves out of its end is written again in its profile:
+for RAID1, RAID1C3, RAID1C4, RAID10 and RAID0 enough of the other disks
+need 1 GB of unallocated room for the copies, or it isn't offered (it says
+why); RAID5 and RAID6 are never made smaller. Windows then checks its disk once at its next start.
 Back up first: if the power fails in the middle, files can be lost.
 **Encrypted next to another system** works on BIOS PCs too (1.6.0): the
 kernel and the start-up system that asks for the passphrase get a 512 MB
@@ -2081,7 +2117,8 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS,
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
-sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; no VM, root, seconds
+sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; (1.16.0) an initramfs and UKI only on the EFI partition (made again, fails: put back); a pretend Linux in LVM in LUKS (passphrase asked, crypttab changed in it, opened by its crypttab name, /var by key file; no passphrase, no crypttab entry); no VM, root, cryptsetup and lvm, a minute
+sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop devices: RAID1 and single offered and made smaller (only this device), a missing disk, RAID5 and RAID1 without room refused; no VM, root, a few minutes
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
@@ -2123,20 +2160,24 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   or in files other than fstab, crypttab, `/etc/default/grub`, the GRUB
   menu and (1.14.0) the `resume` settings of initramfs-tools, uswsusp,
   dracut, `/etc/kernel/cmdline`, systemd-boot and openSUSE (any other
-  `resume` setting; another system's encrypted root), has to be changed by
-  hand. (1.15.0) Its initramfs is made again in a chroot of it only with
-  `update-initramfs`, `mkinitcpio` or `dracut`, an x86-64 system whose `/`
-  is that partition, and initramfs files in its `/boot`: one kept only on
-  the EFI partition (systemd-boot, a unified kernel image) is not, as the
-  EFI partition is read-only for it (its tool then fails and the old files
-  are put back); a separate `/usr` or `/var` that can't be found, an
-  encrypted or LVM `/boot`, a hook that needs the network or the firmware's
-  boot entries: the install's end says to run `update-initramfs -u` or
-  `dracut -f` there. Its hooks run as root with this computer's `/dev`; only
-  its boot loader tools are switched off, so a hook that writes to disks
-  itself could still do that. A second installation overwrites the
-  `.my-distro-bak` copies. btrfs over several disks, XFS (it can't
-  shrink) and BitLocker partitions aren't made smaller. Dual boot
+  `resume` setting), has to be changed by hand. (1.16.0) In an encrypted or
+  LVM system only PARTUUIDs are changed: its device names (`/dev/sda4`) are
+  only shown, since they can't be shown to be this disk's; a LUKS volume
+  that opens only with a key file, a TPM or a FIDO key, a volume group
+  spread over several LUKS volumes, and another system's `/usr` on a
+  network or RAID device are not opened. (1.15.0) Its initramfs is made
+  again in a chroot of it only with `update-initramfs`, `mkinitcpio` or
+  `dracut` and an x86-64 system: one that another tool copies to the EFI
+  partition (openSUSE's `sdbootutil`, Pop!_OS's `kernelstub` without its
+  boot entries) may not be updated there; a separate `/usr` that can't be
+  found, a `/var` that can't be found with `update-initramfs`, a hook that
+  needs the network or the firmware's boot entries: the install's end says
+  to run `update-initramfs -u` or `dracut -f` there. Its hooks run as root
+  with this computer's `/dev`; only its boot loader tools are switched off,
+  so a hook that writes to disks itself could still do that. A second
+  installation overwrites the `.my-distro-bak` copies. btrfs with RAID5 or
+  RAID6 or with a disk missing, XFS (it can't shrink) and BitLocker
+  partitions aren't made smaller. Dual boot
   and shrinking were tested in VMs with pretend Windows and Linux disks,
   not with a real Windows: whether its boot manager starts from my-distro's
   menu is untested.
