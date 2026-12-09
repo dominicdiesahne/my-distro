@@ -167,6 +167,9 @@ msgid ""
 "and lower case:"
 msgstr ""
 
+msgid "A terminal runs in %s: close it when its work is done and open it again, so that the screen reader can read it"
+msgstr ""
+
 msgid "Above the main screen"
 msgstr ""
 
@@ -1661,6 +1664,9 @@ msgstr ""
 
 msgid ""
 "The system settings belong to the administrator: type the root password."
+msgstr ""
+
+msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr ""
 
 msgid "The system's language (Users and system)"

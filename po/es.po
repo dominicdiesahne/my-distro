@@ -137,6 +137,9 @@ msgstr "<span size='x-large' weight='bold' foreground='#e5484d'>%s</span>\n\nSe 
 msgid "A network that doesn't show its name (hidden). Type it exactly, with upper and lower case:"
 msgstr "Una red que no muestra su nombre (oculta). Escríbelo exactamente, con mayúsculas y minúsculas:"
 
+msgid "A terminal runs in %s: close it when its work is done and open it again, so that the screen reader can read it"
+msgstr "En %s se ejecuta un terminal: ciérrelo cuando termine su trabajo y vuelva a abrirlo para que el lector de pantalla pueda leerlo"
+
 msgid "Above the main screen"
 msgstr "Encima de la pantalla principal"
 
@@ -1480,6 +1483,9 @@ msgstr "El escaneo no funcionó."
 
 msgid "The screen can't show that."
 msgstr "La pantalla no puede mostrar eso."
+
+msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
+msgstr "El lector de pantalla no puede leer %s: está dibujado con un toolkit que no le comunica nada"
 
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "No se pudo abrir el recurso compartido (nombre o contraseña incorrectos, o no se puede llegar al servidor)."

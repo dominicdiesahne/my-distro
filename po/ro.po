@@ -139,6 +139,9 @@ msgstr "<span size='x-large' weight='bold' foreground='#e5484d'>%s</span>\n\nTot
 msgid "A network that doesn't show its name (hidden). Type it exactly, with upper and lower case:"
 msgstr "O rețea care nu își arată numele (ascunsă). Scrie-l exact, cu majuscule și minuscule:"
 
+msgid "A terminal runs in %s: close it when its work is done and open it again, so that the screen reader can read it"
+msgstr "În %s rulează un terminal: închideți-l când și-a terminat treaba și deschideți-l din nou, ca cititorul de ecran să-l poată citi"
+
 msgid "Above the main screen"
 msgstr "Deasupra ecranului principal"
 
@@ -1482,6 +1485,9 @@ msgstr "Scanarea nu a mers."
 
 msgid "The screen can't show that."
 msgstr "Ecranul nu poate afișa asta."
+
+msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
+msgstr "Cititorul de ecran nu poate citi %s: desenat cu un set de instrumente care nu îi spune nimic"
 
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "Partajarea nu a putut fi deschisă (nume sau parolă greșite sau serverul nu poate fi accesat)."
