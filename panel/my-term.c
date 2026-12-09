@@ -54,6 +54,16 @@
  *     them, so they pass on unchanged. (1.15.0) Also with a prompt of the
  *     user's own: bash, zsh and BusyBox ash put them back around it
  *     (/usr/lib/my-distro/prompt-marks.bash, prompt-marks.sh, /etc/zshrc).
+ *   - (1.16.0) without the marks (a PS1 set at the prompt in ash, another
+ *     shell, a PROMPT_COMMAND that sets PS1 after ours) my-term finds the
+ *     prompt itself: a shell that waits for a command line has its line
+ *     editing on, so the terminal is out of canonical mode (tcgetattr of
+ *     the pseudo-terminal: ICANON off). When it goes there (and on Enter,
+ *     as before) the cursor once quiet is where the command line starts,
+ *     and the prompt's last line up to there is kept: after the screen was
+ *     cleared (Ctrl+L) the row the command line is on that begins with it
+ *     is the prompt again. A shell without line editing (canonical mode)
+ *     is read as before: the cursor once quiet after Enter.
  *   - (1.15.0) a click in the terminal (the left button): the line clicked;
  *     a drag, a double click (a word) or a triple click (lines) what it
  *     selected, as "WINDOWID:s<tab>TEXT" (my-reader says "TEXT selected";
@@ -74,6 +84,30 @@
  *     review line goes to the line clicked. Not while the program takes the mouse
  *     itself (mouse tracking: mc, htop; it gets the clicks as keys) unless
  *     Shift is held (then xterm selects).
+ *   - (1.16.0) clicks also in xterm's scrollback, with its scroll bar, any
+ *     border, the right button and xterm's character classes:
+ *        "P|R X Y W H TIME STATE BUTTON SBX SBY SBW SBH"
+ *     BUTTON 1 to 5; X, Y in xterm's text window (W x H) and its scroll bar
+ *     in it, if shown (SBX, SBW: its left edge and width with its border;
+ *     SBY, SBH: the top and height inside it; all 0 without one). The
+ *     border is xterm's internalBorder if the window's size agrees (the
+ *     cells, the scroll bar and twice the border, with less than a cell
+ *     over), else what the size leaves. my-term keeps the lines that
+ *     scrolled off the top as xterm does (saveLines of them) and works out
+ *     which xterm shows as xterm moves them: the wheel (5 lines, with Ctrl
+ *     half a screen; not while the program takes the mouse), Shift+Page Up
+ *     / Down (half a screen; my-reader sends "K U|D STATE" for the active
+ *     xterm), clicks on the scroll bar (Xaw's: the left / right button a
+ *     line per text row down to the pointer forward / back, the middle one
+ *     jumps there), Alt+middle click (clear-saved-lines); any output (and,
+ *     with scrollKey, any key) brings it back to the bottom. The right
+ *     button extends the selection as xterm does (the end nearer the
+ *     pointer goes there, by the unit of the selection: characters, words
+ *     or lines) and says what is selected then. Words are xterm's
+ *     character classes (charClass), changed by the resource if it is set.
+ *     my-reader sends xterm's resources before each press:
+ *        "C BORDER SAVELINES SCROLLTTYOUTPUT SCROLLKEY MULTICLICKTIME CHARCLASS"
+ *     (CHARCLASS "-": not set).
  *   - review keys, kept from the program (my-term keeps a copy of the
  *     screen for them):
  *        Ctrl+Shift+Up / Down    the line above / below (the review line)
@@ -130,6 +164,54 @@ static size_t osc_len;
 static int osc_is;                        /* ... of an OSC ("ESC ]"; not DCS and the like) */
 static int mouse_mode;                    /* (1.15.0) the program takes the clicks (mouse tracking) */
 static int px_w, px_h;                    /* (1.15.0) the text's size in pixels (xterm's winsize) */
+static uint32_t prompt_txt[MAXC];         /* (1.16.0) the prompt's last line, up to the command line */
+static int prompt_len;                    /* (0: not known) */
+static int was_editing;                   /* (1.16.0) the terminal was out of canonical mode */
+
+/* (1.16.0) xterm's scrollback: the lines that scrolled off the top of the
+ * normal screen (as xterm saves them: the scrolling region starts at the
+ * top), up to its saveLines. Lines are numbered: screen row R is line
+ * scrolled + R, the scrollback the sb_count lines before. */
+#define SB_MAX 4096
+static uint32_t sb[SB_MAX][MAXC];
+static int sb_next, sb_count;             /* where the next line goes in sb; how many are kept */
+static long long scrolled;                /* the lines that went into it, ever */
+static int save_lines = 1024;             /* xterm's saveLines */
+static int view, view_known = 1;          /* xterm shows the screen VIEW lines back (0: the bottom) */
+static int scroll_tty_output = 1;         /* xterm's scrollTtyOutput: output brings it to the bottom */
+static int scroll_key;                    /* scrollKey: a key does */
+
+static void sb_push(const uint32_t *row)
+{
+	int cap = save_lines < SB_MAX ? save_lines : SB_MAX;
+
+	scrolled++;
+	if (view > 0)
+		view_known = 0;                  /* (output doesn't bring xterm down: its lines moved on) */
+	if (cap <= 0)
+		return;
+	memcpy(sb[sb_next], row, sizeof sb[0]);
+	sb_next = (sb_next + 1) % SB_MAX;
+	if (sb_count < cap)
+		sb_count++;
+}
+
+static void sb_clear(void)
+{
+	sb_count = 0;
+	view = 0;
+	view_known = 1;
+}
+
+/* the cells of line L (screen or scrollback), or NULL (gone, not there) */
+static const uint32_t *line_cells(long long l)
+{
+	if (l >= scrolled && l < scrolled + rows)
+		return scr[l - scrolled];
+	if (l < scrolled && l >= scrolled - sb_count)
+		return sb[(int)((((sb_next - (scrolled - l)) % SB_MAX) + SB_MAX) % SB_MAX)];
+	return NULL;
+}
 
 /* the output's text is said: not of full-screen programs, nor a caret key's echo */
 static int speaking(void)
@@ -146,6 +228,8 @@ static void clear_cells(int r, int c0, int c1)
 static void scroll_up(int t, int b, int n)
 {
 	for (; n > 0; n--) {
+		if (!alt && t == 0)
+			sb_push(scr[0]);             /* (1.16.0) into xterm's scrollback */
 		memmove(scr[t], scr[t + 1], sizeof scr[0] * (b - t));
 		clear_cells(b, 0, cols);
 		if (!alt && in_y >= t && in_y <= b)
@@ -160,6 +244,74 @@ static void scroll_down(int t, int b, int n)
 		clear_cells(t, 0, cols);
 		if (!alt && in_y >= t && in_y <= b)
 			in_y = in_y == b ? -1 : in_y + 1;
+	}
+}
+
+/* (1.16.0) the program waits for a line with its own line editing (a
+ * shell at its prompt): the terminal isn't in canonical mode (the master
+ * side of a pseudo-terminal gives the settings of its other side) */
+static int line_editing(void)
+{
+	struct termios t;
+
+	return master >= 0 && tcgetattr(master, &t) == 0 && !(t.c_lflag & ICANON);
+}
+
+/* (1.16.0) the prompt's last line, up to where the command line starts
+ * (in_y, in_x), to find it again after the screen was cleared */
+static void remember_prompt(void)
+{
+	int seen = 0;
+
+	prompt_len = 0;
+	if (alt || in_y < 0 || in_y >= rows || in_x <= 0 || in_x >= cols)
+		return;
+	for (int c = 0; c < in_x; c++) {
+		prompt_txt[c] = scr[in_y][c] & ~HL;
+		seen |= prompt_txt[c] > ' ';
+	}
+	if (seen)                            /* (blanks alone aren't a prompt) */
+		prompt_len = in_x;
+}
+
+/* (1.16.0) where the command line starts is lost: not known (ESC [2J), below
+ * the cursor or no longer the prompt kept (BusyBox's Ctrl+L: ESC [H ESC [J,
+ * the prompt drawn at the top) */
+static int prompt_lost(void)
+{
+	int c = 0;
+
+	if (in_y < 0 || in_y > cy)
+		return 1;
+	if (prompt_len <= 0 || in_x != prompt_len)
+		return 0;
+	while (c < prompt_len && (scr[in_y][c] & ~HL) == prompt_txt[c])
+		c++;
+	return c < prompt_len;
+}
+
+/* (1.16.0) where the command line starts was lost (the screen was
+ * cleared, Ctrl+L, and the shell drew its prompt again without marks):
+ * the top row of the command line at the cursor (with the rows it wrapped
+ * from) that begins with the prompt seen last */
+static void find_prompt(void)
+{
+	int first = cy;
+
+	if (prompt_len <= 0 || alt)
+		return;
+	while (first > 0 && cy - first < 8 && (scr[first - 1][cols - 1] & ~HL) > ' ')
+		first--;
+	for (int r = first; r <= cy; r++) {
+		int c = 0;
+
+		while (c < prompt_len && (scr[r][c] & ~HL) == prompt_txt[c])
+			c++;
+		if (c == prompt_len && (r < cy || cx >= prompt_len)) {
+			in_y = r;
+			in_x = prompt_len;
+			return;
+		}
 	}
 }
 
@@ -179,6 +331,7 @@ static void osc_end(void)
 			}
 			prompt_pending = 0;
 			mark_b = 1;
+			remember_prompt();
 		}
 	}
 	osc_len = 0;
@@ -208,7 +361,41 @@ static void screen_clear(void)
 
 static void resize(int r, int c)
 {
-	rows = r < 1 ? 24 : r > MAXR ? MAXR : r;
+	int nr = r < 1 ? 24 : r > MAXR ? MAXR : r;
+
+	/* (1.16.0) as xterm does (resizeGravity SouthWest): smaller, the rows
+	 * above the cursor that don't fit go to the scrollback; larger, the
+	 * newest lines of the scrollback come down onto the screen */
+	if (!alt && nr < rows && cy > nr - 1) {
+		int up = cy - (nr - 1);
+
+		for (int i = 0; i < up; i++)
+			sb_push(scr[i]);
+		memmove(scr[0], scr[up], sizeof scr[0] * (rows - up));
+		for (int i = rows - up; i < rows; i++)
+			clear_cells(i, 0, MAXC);
+		cy -= up;
+		in_y = in_y < 0 ? -1 : in_y - up < 0 ? -1 : in_y - up;
+	} else if (!alt && nr > rows && sb_count > 0) {
+		int down = nr - rows < sb_count ? nr - rows : sb_count;
+
+		memmove(scr[down], scr[0], sizeof scr[0] * rows);
+		for (int i = 0; i < down; i++)
+			memcpy(scr[i], line_cells(scrolled - down + i), sizeof scr[0]);
+		for (int i = rows + down; i < nr; i++)
+			clear_cells(i, 0, MAXC);
+		sb_count -= down;
+		scrolled -= down;
+		sb_next = (sb_next - down + SB_MAX) % SB_MAX;
+		cy += down;
+		if (in_y >= 0)
+			in_y += down;
+	} else if (nr > rows) {
+		for (int i = rows; i < nr; i++)
+			clear_cells(i, 0, MAXC);
+	}
+	view = view > sb_count ? sb_count : view;
+	rows = nr;
 	cols = c < 1 ? 80 : c > MAXC ? MAXC : c;
 	top = 0;
 	bot = rows - 1;
@@ -328,6 +515,8 @@ static void do_csi(char final)
 			for (int r = 0; r < cy; r++)
 				clear_cells(r, 0, cols);
 			clear_cells(cy, 0, cx + 1);
+		} else if (p[0] == 3) {
+			sb_clear();                  /* (1.16.0) xterm: erase the saved lines only */
 		} else {
 			for (int r = 0; r < rows; r++)
 				clear_cells(r, 0, cols);
@@ -931,67 +1120,227 @@ static void on_quit(int s)
 
 /* --- (1.15.0) Clicks: the line clicked, what a drag selected ------------------------------- */
 
-#define BORDER 2                          /* xterm's internalBorder */
-#define MULTI_CLICK_MS 250                /* xterm's multiClickTime */
+#define BORDER 2                          /* xterm's internalBorder (by default) */
+#define MULTI_CLICK_MS 250                /* xterm's multiClickTime (by default) */
 
 static char click_path[300];              /* the fifo my-reader writes the clicks to */
 static int click_fd = -1;
-static char click_buf[256];
+static char click_buf[1024];
 static size_t click_len;
-static int press_pos = -1, clicks;        /* where the button went down (row * cols + column), */
-static unsigned long press_time, release_time;   /* how often in a row; when (X's ms) */
+static int border = BORDER, multi_click = MULTI_CLICK_MS;   /* (1.16.0) from xterm's resources */
+static long long press_pos = -1;          /* where the button went down (a cell: line * MAXC + column) */
+static int clicks, rclicks, last_button;  /* left / right presses in a row; the button pressed last */
+static unsigned long press_time, release_time;   /* when (X's ms) */
 static long long click_due;               /* a single click is read then (no double click) */
-static int click_row;
+static long long click_at;                /* ... the line clicked */
+static long long sel_a, sel_b;            /* (1.16.0) xterm's selection (cells, both in), */
+static long long raw_a, raw_b;            /* the cells it was made from (pressed, let go), */
+static int sel_unit = 1, sel_empty = 1;   /* by characters (1), words (2) or lines (3); none */
+static int ext_start;                     /* the right button moves the selection's start */
+static int bar_button;                    /* (1.16.0) a button went down on xterm's scroll bar */
 
-/* the cell at X, Y of a window W x H (xterm's text window); 0: not in it */
-static int cell_at(int x, int y, int w, int h, int *pos)
+/* a line from my-reader: "P|R X Y W H TIME STATE [BUTTON SBX SBY SBW SBH]" */
+struct ptr {
+	char what;
+	int x, y, w, h;
+	unsigned long t;
+	unsigned int state;
+	int button, sbx, sby, sbw, sbh;
+};
+
+/* where xterm's text is in its window W x H: its left and top edge and
+ * the cell size; 0 if that window isn't xterm's text (a menu, a narrow
+ * window). (1.16.0) Beside xterm's scroll bar (on the left by default; on
+ * the right with rightScrollBar). The border: half of what the cells
+ * leave if that is the same across and down (the size xterm made itself:
+ * xterm -b too), else xterm's internalBorder if the size agrees (twice
+ * the border, with less than a cell over: a window manager's size isn't
+ * always a whole number of cells), else half the smaller leftover. */
+static int layout(const struct ptr *p, int *ox, int *oy, int *fw, int *fh)
 {
-	int fw = px_w > 0 ? px_w / cols : (w - 2 * BORDER) / cols;
-	int fh = px_h > 0 ? px_h / rows : (h - 2 * BORDER) / rows;
-	int r, c;
+	int left = 0, right = 0, aw, sw, sh, b = border;
 
-	if (fw <= 0 || fh <= 0 || w < cols * fw || h < rows * fh)
-		return 0;                        /* (another window: a scroll bar, a menu) */
-	c = (x - BORDER) / fw;
-	r = (y - BORDER) / fh;
-	c = c < 0 ? 0 : c >= cols ? cols - 1 : c;
-	r = r < 0 ? 0 : r >= rows ? rows - 1 : r;
-	*pos = r * cols + c;
+	if (p->sbw > 0) {
+		if (p->sbx < p->w / 2)
+			left = p->sbx + p->sbw;
+		else
+			right = p->w - p->sbx;
+	}
+	aw = p->w - left - right;
+	*fw = px_w > 0 ? px_w / cols : (aw - 2 * b) / cols;
+	*fh = px_h > 0 ? px_h / rows : (p->h - 2 * b) / rows;
+	if (*fw <= 0 || *fh <= 0 || aw < cols * *fw || p->h < rows * *fh)
+		return 0;
+	sw = aw - cols * *fw;
+	sh = p->h - rows * *fh;
+	if (sw == sh)                        /* (xterm's own size: the border all round, nothing over) */
+		b = sw / 2;
+	else if (sw < 2 * b || sh < 2 * b || sw - 2 * b >= *fw || sh - 2 * b >= *fh)
+		b = (sw < sh ? sw : sh) / 2;
+	*ox = left + b;
+	*oy = b;
 	return 1;
 }
 
-/* the word class of a cell, as xterm's charClass has them by default:
- * letters, digits and "_" (and characters past ASCII) are a word, blanks
- * are one, any other character is a class of its own */
-static uint32_t cell_class(uint32_t ch)
+/* where the pointer is: 1 in the text (*POS: the cell, of the line xterm
+ * shows there, 1.16.0: also in its scrollback), 2 on the scroll bar, 0
+ * neither; *FH the cell height */
+static int pointer_at(const struct ptr *p, long long *pos, int *fh)
 {
-	ch &= ~HL;
-	if (ch <= ' ')
-		return ' ';
-	if (ch >= 0x80 || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
-	    (ch >= 'A' && ch <= 'Z') || ch == '_')
-		return 'w';
-	return ch;
+	int ox, oy, fw, r, c;
+
+	if (!layout(p, &ox, &oy, &fw, fh))
+		return 0;
+	if (p->sbw > 0 && p->x >= p->sbx && p->x < p->sbx + p->sbw)
+		return 2;
+	c = p->x < ox ? 0 : (p->x - ox) / fw;
+	r = p->y < oy ? 0 : (p->y - oy) / *fh;
+	c = c >= cols ? cols - 1 : c;
+	r = r >= rows ? rows - 1 : r;
+	*pos = (scrolled - (alt ? 0 : view) + r) * MAXC + c;
+	return 1;
 }
 
-/* the cells from position A to B (both in) as text: the rows' parts
- * without trailing blanks, joined by a space (none after a full row: a
- * line that wraps); without the blanks around it */
-static size_t range_text(int a, int b, char *out, size_t size)
+/* the character of a cell (blank where the line is gone) */
+static uint32_t cell_of(long long pos)
+{
+	const uint32_t *l = line_cells(pos / MAXC);
+
+	return l ? l[pos % MAXC] & ~HL : ' ';
+}
+
+/* a cell as xterm counts them (row * columns + column: which end of the
+ * selection is nearer) */
+static long long coord(long long pos)
+{
+	return pos / MAXC * cols + pos % MAXC;
+}
+
+/* (1.16.0) the character classes of a double click's word, as xterm has
+ * them (charclass.c, init_classtab: a later range wins; -1: a class of its
+ * own, the character's code), and the ranges of the charClass resource
+ * after them */
+struct cclass {
+	int lo, hi, cls;
+};
+
+static const struct cclass cc_default[] = {
+	{ 0, 0, 32 }, { 1, 31, 1 }, { '\t', '\t', 32 }, { '0', '9', 48 }, { 'A', 'Z', 48 },
+	{ '_', '_', 48 }, { 'a', 'z', 48 }, { 127, 159, 1 }, { 160, 191, -1 }, { 192, 255, 48 },
+	{ 215, 215, -1 }, { 247, 247, -1 },
+	{ 0x0100, 0xffdf, 48 }, { 0x037e, 0x037e, -1 }, { 0x0387, 0x0387, -1 }, { 0x055a, 0x055f, -1 },
+	{ 0x0589, 0x0589, -1 }, { 0x0700, 0x070d, -1 }, { 0x104a, 0x104f, -1 }, { 0x10fb, 0x10fb, -1 },
+	{ 0x1361, 0x1368, -1 }, { 0x166d, 0x166e, -1 }, { 0x17d4, 0x17dc, -1 }, { 0x1800, 0x180a, -1 },
+	{ 0x2000, 0x200a, 32 }, { 0x200b, 0x200f, 1 }, { 0x2010, 0x27ff, -1 }, { 0x202a, 0x202e, 1 },
+	{ 0x2060, 0x206f, 1 }, { 0x2070, 0x207f, 0x2070 }, { 0x2080, 0x208f, 0x2080 },
+	{ 0x3000, 0x3000, 32 }, { 0x3001, 0x3020, -1 }, { 0x3040, 0x309f, 0x3040 },
+	{ 0x30a0, 0x30ff, 0x30a0 }, { 0x3300, 0x9fff, 0x4e00 }, { 0xac00, 0xd7a3, 0xac00 },
+	{ 0xf900, 0xfaff, 0x4e00 }, { 0xfe30, 0xfe6b, -1 }, { 0xfeff, 0xfeff, 1 }, { 0xff00, 0xff0f, -1 },
+	{ 0xff1a, 0xff20, -1 }, { 0xff3b, 0xff40, -1 }, { 0xff5b, 0xff64, -1 }, { 0xfff9, 0xfffb, 1 },
+};
+#define CC_MAX 64
+static struct cclass cc_user[CC_MAX];
+static int cc_users;
+
+static long char_class(uint32_t ch)
+{
+	long cls = -1;
+
+	ch &= ~HL;
+	for (size_t i = 0; i < sizeof cc_default / sizeof cc_default[0]; i++)
+		if ((long)ch >= cc_default[i].lo && (long)ch <= cc_default[i].hi)
+			cls = cc_default[i].cls;
+	for (int i = 0; i < cc_users; i++)
+		if ((long)ch >= cc_user[i].lo && (long)ch <= cc_user[i].hi)
+			cls = cc_user[i].cls;
+	return cls < 0 ? (long)ch : cls;
+}
+
+/* xterm's charClass: "low[-high][:class][,...]" (numbers as strtol reads
+ * them, blanks anywhere; without a class each character is one of its
+ * own); like xterm, the ranges before a mistake count */
+static void set_char_classes(const char *s)
+{
+	char t[600], *p = t, *e;
+	size_t n = 0;
+
+	for (; *s && n < sizeof t - 1; s++)
+		if (*s != ' ' && *s != '\t')
+			t[n++] = *s;
+	t[n] = '\0';
+	cc_users = 0;
+	while (*p && cc_users < CC_MAX) {
+		long lo, hi, cls = -1;
+
+		if (*p < '0' || *p > '9')
+			break;
+		lo = hi = strtol(p, &e, 0);
+		p = e;
+		if (*p == '-') {
+			if (p[1] < '0' || p[1] > '9')
+				break;
+			hi = strtol(p + 1, &e, 0);
+			p = e;
+		}
+		if (*p == ':') {
+			if (p[1] < '0' || p[1] > '9')
+				break;
+			cls = strtol(p + 1, &e, 0);
+			p = e;
+		}
+		if (lo < 0 || hi < lo || (*p && *p != ','))
+			break;
+		cc_user[cc_users].lo = (int)lo;
+		cc_user[cc_users].hi = (int)hi;
+		cc_user[cc_users++].cls = (int)cls;
+		if (*p == ',')
+			p++;
+	}
+}
+
+/* (1.16.0) "C BORDER SAVELINES SCROLLTTYOUTPUT SCROLLKEY MULTICLICKTIME CHARCLASS" */
+static void config_line(const char *l)
+{
+	int b, s, o, k, m;
+	char cc[600] = "-";
+
+	if (sscanf(l, "C %d %d %d %d %d %599s", &b, &s, &o, &k, &m, cc) < 5)
+		return;
+	border = b >= 0 && b <= 200 ? b : BORDER;
+	save_lines = s >= 0 ? s : 1024;
+	if (sb_count > save_lines)
+		sb_count = save_lines;           /* (xterm keeps no more) */
+	if (view > sb_count)
+		view = sb_count;
+	scroll_tty_output = o != 0;
+	scroll_key = k != 0;
+	multi_click = m > 0 && m < 10000 ? m : MULTI_CLICK_MS;
+	set_char_classes(strcmp(cc, "-") ? cc : "");
+}
+
+/* the cells from A to B (both in) as text: each line's part without its
+ * trailing blanks, joined by a space (none after a full line: a line that
+ * wraps); without the blanks around it */
+static size_t range_text(long long a, long long b, char *out, size_t size)
 {
 	size_t n = 0, s;
 
-	for (int r = a / cols; r <= b / cols && r < rows; r++) {
-		int c0 = r == a / cols ? a % cols : 0, c1 = r == b / cols ? b % cols + 1 : cols;
-		char t[MAXC * 4 + 1];
-		size_t k = row_text(r, c0, c1, t, sizeof t);
+	for (long long l = a / MAXC; l <= b / MAXC && n + 6 < size; l++) {
+		const uint32_t *cells = line_cells(l), *prev = line_cells(l - 1);
+		int c0 = l == a / MAXC ? (int)(a % MAXC) : 0, c1 = l == b / MAXC ? (int)(b % MAXC) + 1 : cols;
+		size_t keep;
 
-		if (r > a / cols && is_blank(scr[r - 1][cols - 1]) && n + 1 < size)
+		if (l > a / MAXC && (!prev || is_blank(prev[cols - 1])))
 			out[n++] = ' ';
-		if (n + k >= size)
-			k = size - n - 1;
-		memcpy(out + n, t, k);
-		n += k;
+		keep = n;
+		for (int c = c0; c < c1 && c < cols && n + 5 < size; c++) {
+			uint32_t ch = cells ? cells[c] & ~HL : ' ';
+
+			n += cell_utf8(ch, out + n);
+			if (ch > ' ')
+				keep = n;
+		}
+		n = keep;
 	}
 	while (n > 0 && out[n - 1] == ' ')
 		n--;
@@ -1001,63 +1350,228 @@ static size_t range_text(int a, int b, char *out, size_t size)
 	return n - s;
 }
 
-/* the button was let go at POS after a drag, a double or a triple click:
- * what is selected now */
-static void say_selection(int pos)
+/* the review line goes to line L, if it is on the screen */
+static void review_to(long long l)
+{
+	if (l >= scrolled && l < scrolled + rows)
+		review = (int)(l - scrolled);
+}
+
+/* xterm's selection from the cells A and B by UNIT: words to where the
+ * class changes, lines whole */
+static void select_cells(long long a, long long b, int unit)
+{
+	raw_a = a < b ? a : b;
+	raw_b = a < b ? b : a;
+	sel_a = raw_a;
+	sel_b = raw_b;
+	sel_unit = unit;
+	sel_empty = 0;
+	if (unit == 3) {
+		sel_a = sel_a / MAXC * MAXC;
+		sel_b = sel_b / MAXC * MAXC + cols - 1;
+	} else if (unit == 2) {
+		long ca = char_class(cell_of(sel_a)), cb = char_class(cell_of(sel_b));
+
+		while (sel_a % MAXC > 0 && char_class(cell_of(sel_a - 1)) == ca)
+			sel_a--;
+		while (sel_b % MAXC < cols - 1 && char_class(cell_of(sel_b + 1)) == cb)
+			sel_b++;
+	}
+}
+
+/* what is selected now */
+static void say_selection(void)
 {
 	char t[MAXC * 4 * 8 + 1];
-	int a = press_pos < pos ? press_pos : pos, b = press_pos < pos ? pos : press_pos;
-	size_t n;
+	size_t n = range_text(sel_a, sel_b, t, sizeof t);
 
-	if (clicks >= 3) {                   /* lines */
-		a = a / cols * cols;
-		b = b / cols * cols + cols - 1;
-	} else if (clicks == 2) {            /* words: to where the class changes */
-		uint32_t ca = cell_class(scr[a / cols][a % cols]), cb = cell_class(scr[b / cols][b % cols]);
-
-		while (a % cols > 0 && cell_class(scr[a / cols][a % cols - 1]) == ca)
-			a--;
-		while (b % cols < cols - 1 && cell_class(scr[b / cols][b % cols + 1]) == cb)
-			b++;
-	}
-	n = range_text(a, b, t, sizeof t);
 	if (n)
 		send_line(":s", t, n);
 	else                                 /* (only blanks) */
-		send_line(":s", clicks >= 3 ? "" : "space", clicks >= 3 ? 0 : 5);
-	review = b / cols;
+		send_line(":s", sel_unit == 3 ? "" : "space", sel_unit == 3 ? 0 : 5);
+	review_to(sel_b / MAXC);
 }
 
-/* a line from my-reader: "P|R X Y W H TIME STATE" */
-static void click_line(const char *l)
+/* line L as it is (an empty text: "blank") */
+static void say_line(long long l)
 {
-	char what;
-	int x, y, w, h, pos;
-	unsigned long t;
-	unsigned int state;
+	const uint32_t *cells = line_cells(l);
+	char t[MAXC * 4 + 1];
+	size_t n = 0, keep = 0, s;
 
-	if (sscanf(l, "%c %d %d %d %d %lu %u", &what, &x, &y, &w, &h, &t, &state) != 7)
+	for (int c = 0; cells && c < cols && n + 5 < sizeof t; c++) {
+		uint32_t ch = cells[c] & ~HL;
+
+		n += cell_utf8(ch, t + n);
+		if (ch > ' ')
+			keep = n;
+	}
+	t[keep] = '\0';
+	s = strspn(t, " ");
+	send_say(t + s, keep - s);
+	review_to(l);
+}
+
+/* the left button: a click (the line, read once no double click can
+ * come), a double / triple click (the word / line), a drag */
+static void left_button(const struct ptr *p, long long pos)
+{
+	if (p->what == 'P') {
+		clicks = last_button == 1 && press_pos >= 0 && p->t - release_time <= (unsigned long)multi_click ?
+		         clicks + 1 : 1;
+		last_button = 1;
+		press_pos = pos;
+		press_time = p->t;
+		click_due = 0;
 		return;
-	if (mouse_mode && !(state & 1))      /* (ShiftMask: xterm selects all the same) */
-		return;                          /* the program gets the click (as keys) */
-	if (!cell_at(x, y, w, h, &pos)) {
+	}
+	if (press_pos < 0)
+		return;
+	release_time = p->t;
+	if (pos == press_pos) {
+		if ((clicks - 1) % 3 == 0) {     /* a click: nothing selected (the 4th: as the 1st) */
+			sel_a = sel_b = raw_a = raw_b = pos;
+			sel_unit = 1;
+			sel_empty = 1;
+		} else {
+			select_cells(pos, pos, (clicks - 1) % 3 + 1);
+		}
+		click_at = pos / MAXC;
+		click_due = now_ms() + multi_click + 50;
+	} else {
+		select_cells(press_pos, pos, (clicks - 1) % 3 + 1);
+		say_selection();                 /* a drag */
+	}
+}
+
+/* (1.16.0) the right button extends the selection, as xterm's
+ * start-extend: the end nearer the pointer goes there (before the
+ * selection: its start), by the selection's unit (pressed again within
+ * the double-click time: the next unit, as xterm counts them) */
+static void right_button(const struct ptr *p, long long pos)
+{
+	if (p->what == 'P') {
+		long long c = coord(pos), s = coord(sel_a), e = sel_empty ? s : coord(sel_b) + 1;
+
+		rclicks = last_button == 3 && press_pos >= 0 && p->t - release_time <= (unsigned long)multi_click ?
+		          rclicks + 1 : 1;
+		if (rclicks > 1)
+			sel_unit = (rclicks - 1) % 3 + 1;
+		last_button = 3;
+		press_pos = pos;
+		click_due = 0;
+		ext_start = llabs(c - s) < llabs(c - e) || c < s;
+		return;
+	}
+	if (press_pos < 0 || last_button != 3)
+		return;
+	release_time = p->t;
+	select_cells(ext_start ? raw_b : raw_a, pos, sel_unit);
+	say_selection();
+}
+
+/* (1.16.0) xterm shows N lines further back (N < 0: forward) */
+static void scroll_view(int n)
+{
+	view += n;
+	view = view < 0 ? 0 : view > sb_count ? sb_count : view;
+}
+
+/* (1.16.0) a button let go after it went down on xterm's scroll bar (Xaw's
+ * Scrollbar: StartScroll on the press, the scroll on the release): the
+ * left button (and the wheel down) a line forward per text row down to
+ * the pointer, the right one (and the wheel up) back; the middle one
+ * moves the thumb there: the top line at that part of all the lines */
+static void scroll_bar(const struct ptr *p, int fh)
+{
+	int b = bar_button, len = p->sbh > 0 ? p->sbh : p->h, y = p->y - p->sby, n;
+
+	bar_button = 0;
+	if (alt || fh <= 0 || len <= 0)
+		return;
+	y = y < 0 ? 0 : y > len ? len : y;
+	if (b == 2) {
+		int top = (int)((float)y / (float)len * (float)(sb_count + rows));
+
+		view = sb_count - top;
+		view = view < 0 ? 0 : view > sb_count ? sb_count : view;
+		view_known = 1;                  /* (a place of its own, not a step from the last) */
+		return;
+	}
+	n = y / fh;
+	if (n == 0 && y > 0)
+		n = 1;
+	scroll_view(b == 1 || b == 5 ? -n : n);
+}
+
+/* a line from my-reader: "P|R X Y W H TIME STATE [BUTTON SBX SBY SBW SBH]" */
+static void pointer_line(const char *l)
+{
+	struct ptr p;
+	long long pos = -1;
+	int fh = 0, in;
+
+	memset(&p, 0, sizeof p);
+	p.button = 1;
+	if (sscanf(l, "%c %d %d %d %d %lu %u %d %d %d %d %d", &p.what, &p.x, &p.y, &p.w, &p.h, &p.t, &p.state,
+	           &p.button, &p.sbx, &p.sby, &p.sbw, &p.sbh) < 7 || (p.what != 'P' && p.what != 'R'))
+		return;
+	in = pointer_at(&p, &pos, &fh);
+	if (bar_button) {                    /* (a press on the scroll bar: until it is let go) */
+		if (p.what == 'R')
+			scroll_bar(&p, fh);
+		return;
+	}
+	if (in == 2) {
+		if (p.what == 'P')
+			bar_button = p.button;
+		return;
+	}
+	if (in == 0) {
 		press_pos = -1;
 		return;
 	}
-	if (what == 'P') {
-		clicks = press_pos >= 0 && t - release_time <= MULTI_CLICK_MS ? clicks + 1 : 1;
-		press_pos = pos;
-		press_time = t;
-		click_due = 0;
-	} else if (what == 'R' && press_pos >= 0) {
-		release_time = t;
-		if (pos == press_pos) {          /* a click (or a double one): read once */
-			click_row = pos / cols;      /* no more clicks can come */
-			click_due = now_ms() + MULTI_CLICK_MS + 50;
-		} else {
-			say_selection(pos);          /* a drag */
-		}
+	if (p.button == 4 || p.button == 5) {   /* the wheel: 5 lines, with Ctrl half a screen */
+		if (p.what == 'P' && !alt && !mouse_mode)
+			scroll_view((p.state & 4 ? rows / 2 : 5) * (p.button == 4 ? 1 : -1));
+		return;
 	}
+	if (mouse_mode && !(p.state & 1))    /* (ShiftMask: xterm selects all the same) */
+		return;                          /* the program gets the click (as keys) */
+	if (p.state & 4)                     /* (Ctrl: xterm's menus) */
+		return;
+	if (!view_known && !alt) {           /* (which lines xterm shows isn't known) */
+		press_pos = -1;
+		return;
+	}
+	if (p.button == 1)
+		left_button(&p, pos);
+	else if (p.button == 3)
+		right_button(&p, pos);
+	else if (p.button == 2 && p.what == 'P' && (p.state & 8))
+		sb_clear();                      /* (Alt: Meta+middle, xterm's clear-saved-lines) */
+}
+
+/* (1.16.0) "K U|D STATE": Shift+Page Up / Down in this xterm (half a screen) */
+static void page_key(const char *l)
+{
+	char d;
+	unsigned int state;
+
+	if (sscanf(l, "K %c %u", &d, &state) == 2 && !alt)
+		scroll_view((d == 'U' ? 1 : -1) * (rows / 2));
+}
+
+/* a line from my-reader */
+static void click_line(const char *l)
+{
+	if (l[0] == 'C')
+		config_line(l);
+	else if (l[0] == 'K')
+		page_key(l);
+	else
+		pointer_line(l);
 }
 
 static void click_read(void)
@@ -1082,12 +1596,10 @@ static void click_read(void)
 static void click_say_due(void)
 {
 	click_due = 0;
-	if (clicks > 1 && press_pos >= 0 && press_pos < rows * cols)
-		say_selection(press_pos);        /* the word, the line */
-	else if (click_row < rows) {
-		review = click_row;
-		say_row(click_row);
-	}
+	if (!sel_empty && sel_unit > 1)
+		say_selection();                 /* the word, the line */
+	else if (line_cells(click_at))
+		say_line(click_at);
 }
 
 /* the fifo $XDG_RUNTIME_DIR/my-term.WINDOWID (only for a window id of digits) */
@@ -1207,6 +1719,8 @@ int main(int argc, char **argv)
 			long long t = now_ms();
 
 			flush_say();             /* quiet for a moment, or a second of output */
+			if (!alt && !prompt_pending && t - last_out >= 150 && prompt_lost() && line_editing())
+				find_prompt();       /* (1.16.0) the prompt drawn again, without marks */
 			if (key_at && key_alt && t - last_out >= 150) {
 				if (alt)
 					after_key();     /* the full-screen program is quiet again */
@@ -1224,6 +1738,8 @@ int main(int argc, char **argv)
 				in_y = pos / cols;   /* (1.13.0) the prompt is there: the */
 				in_x = pos % cols;   /* command line starts at the cursor */
 				prompt_pending = 0;
+				if (line_editing())
+					remember_prompt();   /* (1.16.0) a shell at its prompt */
 			}
 			if (n == 0)
 				continue;
@@ -1233,6 +1749,10 @@ int main(int argc, char **argv)
 			if (n <= 0)
 				break;
 			n = take_review_keys(buf, n);
+			if (n > 0 && scroll_key) {
+				view = 0;            /* (1.16.0) xterm's scrollKey: back to the bottom */
+				view_known = 1;
+			}
 			if (n > 0) {
 				review = -1;
 				if (!key_at) {
@@ -1267,6 +1787,10 @@ int main(int argc, char **argv)
 			if (!say_len)
 				first = now_ms();
 			last_out = now_ms();
+			if (scroll_tty_output) {
+				view = 0;            /* (1.16.0) xterm shows the bottom again */
+				view_known = 1;
+			}
 			if (key_at) {
 				out_since_key = 1;
 				if (mute && last_out - key_at > 1000) {
@@ -1284,6 +1808,16 @@ int main(int argc, char **argv)
 				 * (not if the shell marked where it ends: 133;B, 1.14.0) */
 				if (!key_at && !alt && !mark_b && (col0 || out_newline))
 					prompt_pending = 1;
+			}
+			{
+				/* (1.16.0) the program began to wait for a line with its line
+				 * editing (a shell drawing its prompt): the command line starts
+				 * at the cursor once quiet, unless 133;B said where */
+				int ed = line_editing();
+
+				if (ed && !was_editing && !alt && !mark_b)
+					prompt_pending = 1;
+				was_editing = ed;
 			}
 		} else if (p[1].revents & (POLLHUP | POLLERR)) {
 			break;                   /* the program ended */

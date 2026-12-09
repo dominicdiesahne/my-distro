@@ -45,6 +45,9 @@
  * (1.15.0) A field the program fills anew after each key (the whole text
  * deleted and inserted again): what changed is said as for typing
  * (caret_refill, caret_refill_says).
+ *
+ * (1.16.0) Not the caret, but what the reader tells my-term about xterm:
+ * its scroll bar, Shift+Page Up / Down, its resources (term_*).
  */
 #ifndef MY_READER_CARET_H
 #define MY_READER_CARET_H
@@ -52,6 +55,8 @@
 #include <X11/X.h>
 #include <X11/keysym.h>
 #include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef N_
@@ -414,6 +419,78 @@ static inline const char *caret_char_name(const char *c)
 	if (!strcmp(c, "\t"))
 		return N_("tab");
 	return NULL;
+}
+
+/* --- (1.16.0) Clicks and scrolling in xterm, for my-term (term_click) --------------------- */
+
+/* Is a window W x H inside a window PW x PH xterm's scroll bar (narrow,
+ * about as tall)? The pointer on it: the text window is its parent. */
+static inline int term_is_scroll_bar(int w, int h, int pw, int ph)
+{
+	return w > 0 && h > 0 && pw > 0 && w * 4 < pw && h * 2 >= ph;
+}
+
+/* Shift+Page Up / Down: xterm scrolls back / forward half a screen
+ * (its translations "Shift <KeyPress> Prior: scroll-back(1,halfpage)":
+ * other modifiers don't matter); 'U', 'D' or 0 */
+static inline char term_page_key(KeySym sym, unsigned int mods)
+{
+	if (!(mods & ShiftMask))
+		return 0;
+	return sym == XK_Prior ? 'U' : sym == XK_Next ? 'D' : 0;
+}
+
+/* An Xt boolean resource ("true", "on", "yes", "1"; "false", "off",
+ * "no", "0", any case); DEF when not set or not one of them */
+static inline int term_resource_bool(const char *v, int def)
+{
+	static const char *const yes[] = { "true", "on", "yes", "1" }, *const no[] = { "false", "off", "no", "0" };
+
+	for (int i = 0; v && i < 4; i++) {
+		if (!g_ascii_strcasecmp(v, yes[i]))
+			return 1;
+		if (!g_ascii_strcasecmp(v, no[i]))
+			return 0;
+	}
+	return def;
+}
+
+/* An integer resource (DEF when not set or not a number from 0 to MAX) */
+static inline int term_resource_int(const char *v, int def, int max)
+{
+	char *end;
+	long n;
+
+	if (!v || !*v)
+		return def;
+	n = strtol(v, &end, 10);
+	while (*end == ' ' || *end == '\t')
+		end++;
+	return *end || n < 0 || n > max ? def : (int)n;
+}
+
+/* The line my-term is told xterm's resources by:
+ * "C BORDER SAVELINES SCROLLTTYOUTPUT SCROLLKEY MULTICLICKTIME CHARCLASS"
+ * (CHARCLASS without blanks; "-" when not set or with other characters
+ * than xterm's "low-high:class," and numbers have); its length */
+static inline int term_config_line(char *out, size_t size, int border, int save_lines, int tty_output,
+                                   int key, int multi_click, const char *char_class)
+{
+	char cc[512];
+	size_t n = 0;
+	int ok = char_class != NULL;
+
+	for (const char *c = char_class; ok && *c; c++) {
+		if (*c == ' ' || *c == '\t')
+			continue;
+		if (!strchr("0123456789abcdefABCDEFxX-:,", *c) || n == sizeof cc - 1)
+			ok = 0;
+		else
+			cc[n++] = *c;
+	}
+	cc[n] = '\0';
+	return snprintf(out, size, "C %d %d %d %d %d %s\n", border, save_lines, tty_output ? 1 : 0, key ? 1 : 0,
+	                multi_click, ok && n ? cc : "-");
 }
 
 #endif
