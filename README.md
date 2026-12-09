@@ -239,8 +239,11 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   bigger mouse pointer, a magnifier (Super+Z, `panel/my-zoom.c`), reading
   the selected text aloud (Super+R, eSpeak, `panel/my-speak.c`), a
   **screen reader** (Super+Alt+S, `panel/my-reader.c`, see
-  [Screen reader](#screen-reader)) and an on-screen keyboard (Super+K,
-  Start menu, and the *Keyboard* button on the login screen).
+  [Screen reader](#screen-reader); (1.16.0) switched on, it also starts
+  sandboxed scripts given as code or by a relative path again, and names
+  once the programs it can't read with their toolkit) and an on-screen
+  keyboard (Super+K, Start menu, and the *Keyboard* button on the login
+  screen).
 - **Scheduled tasks**: BusyBox `crond` runs under `my-keepalive`; every user
   edits their own timetable with `crontab -e` (nano). The timetables are in
   `/etc/cron/crontabs` and system updates keep them.
@@ -1250,6 +1253,53 @@ can't start again (code given with `-c`, `-m`, a relative path, a script
 that doesn't name its interpreter) is left, and the reader says so ("tool
 runs under an interpreter, which the screen reader can't start again:
 close it and open it again ...").
+(1.16.0) A relative path (`my-run ./tool`, or one with `..`) is made full
+with the folder the process is in (`/proc/PID/cwd`, as its sandbox names
+it), and taken only if that is the same file (the same device and inode as
+the path from there: not through a link before a `..`, not from a deleted
+folder). And the rest comes back as it was: code given with `-c` (`-e`,
+`-m`, PHP's `-r`), a script that names another interpreter, a relative path
+that isn't the same file are started with the same command line (the code
+is in `/proc/PID/cmdline`), the same folder and the same environment
+(`/proc/PID/environ`, without what the sandbox put there), with the
+permissions of the program the sandbox was made for: `my-run` now names it
+in bubblewrap's command line (`--setenv MY_RUN_PROGRAM NAME`) and takes it
+back with `my-run --as NAME --cwd FOLDER COMMAND...` (a shell script with a
+permissions line that runs `exec python3 -c "..."` comes back in its
+sandbox). `--as` gives nothing away: a name without a permissions line
+starts the command as it is, which anyone may do anyway. Every restarted
+script gets its own environment back, the folder only inside a sandbox
+that has it (else the home folder).
+(1.16.0) The running program's libraries decide, not what its file names:
+`/proc/PID/maps`, which also has the libraries a program opened by a name
+it put together itself. A guarded program's maps (and `/proc/PID/fd`) are
+root's, so the reader asks `my-power libs PID` (setuid root): only for the
+caller's own processes (all user and group ids the caller's: no setuid or
+setgid one), read through one open `/proc/PID`, and it prints only library
+names from a fixed list ("/libgtk-3.so.0", never folders or addresses) and
+"pty" if the process holds a terminal. `my-guard`'s list is what is left
+when neither answers. Which toolkits talk to the accessibility bus: GTK 3
+and 4 and Qt 5 and 6 as before; also EFL (Elementary has a bridge of its
+own), Java with java-atk-wrapper and Chromium-based programs such as
+Electron (the at-spi bridge is among their libraries), and GTK 2 when its
+at-spi module is there (`/usr/lib/gtk-2.0/modules/libatk-bridge.so`:
+at-spi2-core builds it and the image has it; GTK 2 itself isn't in the
+image, a program may bring its own). GTK 2 loads it only when told, so the
+reader's restart and `my-run` (while the reader runs) set
+`GTK2_MODULES=gail:atk-bridge`, which GTK 3 and 4 don't read. wxWidgets
+draws with GTK there, so it counts as GTK. A program that needs a terminal's
+library (VTE, qtermwidget) didn't count until 1.16.0, to keep a terminal's
+shell from being ended by a restart; but a program can have VTE without a
+terminal open, and a terminal is what holds a terminal's master side
+(`/dev/ptmx`). Now such a program counts, and the reader leaves only one
+that holds `/dev/ptmx` (or has the library and the reader can't see), and
+says so ("A terminal runs in geany: close it when its work is done ...").
+Programs drawn with a toolkit that has nothing for a screen reader (SDL:
+the Software app's games; FLTK: Dillo; Tk, Motif, Xaw: xcalc; Java without
+the wrapper; plain X11; GTK 2 without the module) aren't helped by a
+restart: the reader names each one in a sandbox once, when it is switched
+on, with its toolkit ("The screen reader can't read dillo (FLTK): drawn
+with a toolkit that tells it nothing").
 While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
@@ -1531,6 +1581,12 @@ broken files) and libraries that can't be found are skipped. Without python3
 `my-guard` uses the old rule only. It runs again after every update (the list
 is made anew each time), so no migration is needed. Tested without a VM:
 `tests/t_guard_libs.sh`.
+(1.16.0) GTK 2 (`libgtk-x11-2.0`) counts too when the image has GTK 2's
+at-spi module, by its libraries and by name, and a program that needs a
+terminal's library counts now, as a line "PATH terminal" (guard-libs prints
+"libgtk-3.so.0 terminal"): the reader starts it again only if it holds no
+terminal. The reader goes by this list only when the running program can't
+be asked (`my-power libs`, see [Screen reader](#screen-reader)).
 
 Sound without the microphone (1.3.0): PipeWire listens on a third socket,
 `pipewire-0-play` (`/usr/share/pipewire/pipewire.conf.d/50-my-play.conf`),
@@ -1939,7 +1995,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 |---|---|
 | `Makefile` | `make desktop` (ISO and update package), `make release-files` (signature), `make packages` / `make release-packages` (Software app), `make run-iso`; `make` / `make run` for the minimal version |
 | `init/init.c` | PID 1 |
-| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0), `my-perms-prompt` (their password screen, 1.14.0) |
+| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users; (1.16.0) `libs PID`: the toolkit libraries one of the caller's own programs loaded, for the screen reader), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0), `my-perms-prompt` (their password screen, 1.14.0) |
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
@@ -1975,10 +2031,10 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
 | `login/my-guard-exe.c` | `libmy-guard-exe.so` (1.8.0): a program my-guard closed (`chromium.bin`) finds its files next to its old place and starts itself again |
 | `desktop/overlay/usr/sbin/my-guard` | Guards at the Start menu programs' paths, so their permissions apply by full path too |
-| `desktop/overlay/usr/lib/my-distro/guard-libs` | (1.12.0) A program's ELF dependencies through the image's libraries: GTK or Qt among them? (for my-guard's `accessible` list) |
+| `desktop/overlay/usr/lib/my-distro/guard-libs` | (1.12.0) A program's ELF dependencies through the image's libraries: GTK or Qt among them? (for my-guard's `accessible` list; 1.16.0: GTK 2 with its at-spi module, a terminal's library marked) |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
-| `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin` |
+| `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin`; (1.16.0) `--as NAME [--cwd DIR]` with another program's permissions (the screen reader's restart of a script given as code) |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
 | `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
@@ -2083,11 +2139,11 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  #
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds
 sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; no VM, root, seconds
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
-bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; no VM, no root
-bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; no VM, no root
+bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; no VM, no root
+bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
-bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; no VM, no root
+bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says; no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); no VM, a few minutes
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths; gcc and GLib, no VM, no root
@@ -2220,11 +2276,28 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
   lost, unless the program shows it with a "*" in its title: then it is
   left, and you are asked to close and open it); (1.11.0) Qt programs and
-  scripts (Python and other interpreters) too. Programs in a sandbox that
-  are neither GTK nor Qt programs (other toolkits: SDL, Tk, plain X11 have
-  nothing for a screen reader anyway), and scripts that can't be started
-  again by themselves (a relative path, code given with `-c`; the reader
-  says so) are read only if they were started while the reader runs. (1.12.0)
+  scripts (Python and other interpreters) too; (1.16.0) also a script by
+  a relative path (only if the folder it runs in now names the same file:
+  one that changed its folder and finds another script of that name there
+  is started as it was, by the same command line in the same folder) and
+  code given with `-c` (the same command line, folder and environment, with
+  the permissions of the sandbox's program). Still not: code read from
+  standard input or from an open file, an interpreter's code in a
+  my-sandbox sandbox (only a guarded program comes back there, by its
+  guard), and a sandbox of my-run's from before 1.16.0 (it doesn't name its
+  program): the reader says so. A sandbox keeps the folder only if it has
+  it; in any other the script starts in the home folder. Programs drawn
+  with a toolkit that has nothing for a screen reader (SDL, FLTK, Tk, Xaw,
+  Motif, plain X11, Java without java-atk-wrapper, GTK 2 without its at-spi
+  module) can't be read at all; the reader names those in a sandbox once
+  when it is switched on, but not ones outside a sandbox, and not one whose
+  toolkit it doesn't know (it says nothing then). Electron programs count
+  by their at-spi bridge, but their pages need Chromium's accessibility
+  switch, which the reader adds only for Chromium itself; Java, EFL,
+  wxWidgets, Electron and GTK 2 programs aren't in the image or the
+  Software app, so that part is tested only on the host. A program that
+  holds a terminal (`/dev/ptmx`) is left, also one that only runs some
+  other program on a terminal of its own. (1.12.0)
   A guarded program counts as a GTK or Qt program by its real libraries:
   `my-guard` follows its ELF dependencies through the image's libraries
   (`/var/lib/my-guard/accessible`). One that loads GTK or Qt only with
@@ -2233,8 +2306,10 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   depends on (the same walk) are searched for their names as text
   (`libgtk-3.so`, `libgtk-4.so`, `libQt5Gui.so`, `libQt5Widgets.so`, ...;
   `usr/lib/my-distro/guard-libs`, read in chunks, at most 64 MiB of a file).
-  A name that is only built at run time, or one of GTK 2, doesn't count, and
-  neither does a program that needs a terminal library. The Software app has
+  A name that is only built at run time doesn't count there; (1.16.0) the
+  running program's libraries (`/proc/PID/maps`, through `my-power libs` for a
+  guarded one) decide first, and they have it, so the list matters only when
+  `my-power` can't answer. The Software app has
   one Qt program per Qt version (1.12.0: Pixeltool, Qt 5; 1.14.0: the D-Bus
   Viewer, Qt 6), and those are the only ones the Qt part is tested with in a
   VM (`tests/t_pkg.py`); the rest of the detection only on the host

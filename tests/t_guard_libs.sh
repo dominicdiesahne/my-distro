@@ -11,6 +11,9 @@
 # it on that tree (var/lib/my-guard/accessible: a program through two
 # libraries, a script by the programs it names, a closed one, the old rule
 # of naming the libraries itself). Needs gcc, python3.
+# 1.16.0: a program with a terminal's library counts, marked "terminal" (in
+# my-guard's list "PATH terminal"); GTK 2 (by its libraries or by name) only
+# once the tree has GTK 2's at-spi module (gtk-2.0/modules/libatk-bridge.so).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$HERE/..
@@ -46,6 +49,7 @@ so g4 libgtk-4.so.1 "$R/opt/app/lib"
 so q5 libQt5Gui.so.5 "$R/usr/lib"
 so vte libvte-2.91.so.0 "$R/usr/lib"
 so plain libplain.so.1 "$R/usr/lib"
+so g2 libgtk-x11-2.0.so.0 "$R/usr/lib"
 # through an intermediate library
 so mid libmid.so.1 "$R/usr/lib" "$R/usr/lib/libgtk-3.so.0"
 # libreal.so.1 behind an absolute link inside the tree, needs GTK 3
@@ -72,6 +76,7 @@ prog "$R/usr/bin/vialink" "$R/usr/lib/x/libreal.so.1"
 prog "$R/usr/bin/direct" "$R/usr/lib/libgtk-3.so.0"
 prog "$R/usr/bin/viaqt" "$R/usr/lib/libqmid.so.1"
 prog "$R/usr/bin/plain" "$R/usr/lib/libplain.so.1" -lm
+prog "$R/usr/bin/gtk2" "$R/usr/lib/libgtk-x11-2.0.so.0"
 prog "$R/usr/bin/terminal" "$R/usr/lib/libterm.so.1"
 prog "$R/usr/bin/missing" "$R/usr/lib/libplain.so.1"
 # RUNPATH: libhelper.so.1 is only in /opt/app/lib
@@ -147,7 +152,12 @@ t "... by RPATH"                                        "$R/usr/bin/withrpath" y
 t "... by RUNPATH with \$ORIGIN"                        "$R/opt/app/bin/withorigin" yes
 t "the same library without RUNPATH isn't found"        "$R/usr/bin/norunpath" no
 t "a program with no GUI libraries"                     "$R/usr/bin/plain" no
-t "a program that needs a terminal library (libvte)"    "$R/usr/bin/terminal" no
+t "(1.16.0) a program that needs a terminal library (libvte) counts" "$R/usr/bin/terminal" yes
+python3 -I "$GL" "$R" "$R/usr/bin/terminal" > "$W/out" 2>/dev/null
+same "... marked as one with a terminal's library" "$(cat "$W/out")" "libgtk-3.so.0 terminal"
+python3 -I "$GL" "$R" "$R/usr/bin/direct" > "$W/out" 2>/dev/null
+same "... a program without one isn't marked" "$(cat "$W/out")" "libgtk-3.so.0"
+t "GTK 2 without its at-spi module in the tree: not counted" "$R/usr/bin/gtk2" no
 t "a program naming GTK 3 and nothing else" "$R/usr/bin/named-gone" yes
 t "dlopen: a program naming GTK 3 as text"              "$R/usr/bin/dlgtk" yes
 t "dlopen: the name is in a library it needs (Qt 6)"    "$R/usr/bin/dlviamid" yes
@@ -155,7 +165,9 @@ t "the name split over a 1 MiB chunk border"            "$R/usr/bin/bigname" yes
 t "a big file without a name"                           "$R/usr/bin/bigwide" no
 t "the name past the 64 MiB cap isn't looked for"       "$R/usr/bin/pastcap" no
 t "dlopen of GTK 2 only: not counted"                   "$R/usr/bin/dlgtk2" no
-t "dlopen of GTK 3 but needs a terminal library"        "$R/usr/bin/dlterm" no
+t "(1.16.0) dlopen of GTK 3 and a terminal library: counts" "$R/usr/bin/dlterm" yes
+python3 -I "$GL" "$R" "$R/usr/bin/dlterm" > "$W/out" 2>/dev/null
+same "... marked (the name as text)" "$(cat "$W/out")" "libgtk-3.so terminal"
 t "a library that is missing is skipped"                "$R/usr/bin/gone" no
 t "a script (not ELF)"                                  "$R/usr/bin/script" no
 t "a cut file"                                          "$R/usr/bin/cut" no
@@ -183,6 +195,7 @@ Qt|viaqt|x
 Dlopen|dlgtk|x
 Dlviamid|dlviamid|x
 Dlnone|dlgtk2|x
+Gtk2|gtk2|x
 EOF
 mkdir -p "$R/usr/lib/scrapp"
 cp "$R/usr/bin/viamid" "$R/usr/lib/scrapp/gui.bin"
@@ -204,7 +217,9 @@ has "listed: dlopen of GTK by name (1.13.0)"  /usr/bin/dlgtk yes
 has "listed: dlopen in a library it needs (1.13.0)" /usr/bin/dlviamid yes
 has "not listed: dlopen of GTK 2 only"        /usr/bin/dlgtk2 no
 has "not listed: no GUI libraries"            /usr/bin/plain no
-has "not listed: a terminal's libraries"      /usr/bin/terminal no
+has "(1.16.0) listed, marked: a terminal's libraries" "/usr/bin/terminal terminal" yes
+has "... not without the mark"                /usr/bin/terminal no
+has "not listed: GTK 2 without its at-spi module" /usr/bin/gtk2 no
 has "listed: a script by the program it names" /usr/bin/scrgtk yes
 has "not listed: a script naming a plain program" /usr/bin/scrno no
 has "listed: a script naming the libraries (old rule)" /usr/bin/scrown yes
@@ -224,6 +239,16 @@ has "no python3: the one that names GTK itself stays" /usr/bin/named-gone yes
 has "no python3: no list by libraries" /usr/bin/viamid no
 sh "$GUARD" "$R" >/dev/null 2>&1
 has "python3 again: found again" /usr/bin/viamid yes
+
+# (1.16.0) GTK 2's at-spi module in the tree: GTK 2 counts, by its libraries
+# and by name (dlopen)
+mkdir -p "$R/usr/lib/gtk-2.0/modules"
+: > "$R/usr/lib/gtk-2.0/modules/libatk-bridge.so"
+t "GTK 2 with its at-spi module in the tree"            "$R/usr/bin/.my-guard/gtk2" yes
+t "... dlopen of GTK 2 by name too (guarded by now)"   "$R/usr/bin/.my-guard/dlgtk2" yes
+sh "$GUARD" "$R" >/dev/null 2>&1
+has "listed: GTK 2 with its at-spi module"   /usr/bin/gtk2 yes
+has "listed: dlopen of GTK 2 with its module" /usr/bin/dlgtk2 yes
 
 echo
 if [ "$FAILS" = 0 ]; then echo "all passed"; else echo "$FAILS FAILED"; exit 1; fi

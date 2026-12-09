@@ -2225,7 +2225,11 @@ check('... back in a sandbox of its own',
 check('... and says so', 'cat /tmp/reader.log', 'Restarting my-logs for the screen reader')
 check('xcalc (no GTK program) is left as it was (the same process)',
       XCALC + ' > /tmp/xcalc.pid2; [ -s /tmp/xcalc.pid ] && cmp -s /tmp/xcalc.pid /tmp/xcalc.pid2 && echo SAME''PID', 'SAMEPID')
-check('... and isn\'t named', 'echo N=$(grep -c xcalc /tmp/reader.log)', 'N=0')
+# (1.16.0: a restart wouldn't help it: the reader names it once, with its
+# toolkit, which my-power libs tells it, as xcalc is guarded)
+check('(1.16.0) ... and is named once, with its toolkit, as one the reader can\'t read',
+      'echo N=$(grep -c "xcalc (Xaw)" /tmp/reader.log)', 'N=1')
+check('(1.16.0) ... in the sentence for those', 'cat /tmp/reader.log', 'The screen reader can\'t read xcalc (Xaw)')
 # (the window that came back is the active one: Tab goes from its search
 # field to its Refresh button, which the reader now says)
 m = mark(); vm.keys('tab'); time.sleep(5)
@@ -2238,8 +2242,9 @@ vm.run(kill_f('/usr/bin/my-logs') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2
 # starts the script itself again (its full path, its first line names
 # python3), back in its sandbox. The image has no PyGObject: the script
 # draws its GTK 3 window through ctypes (GTK in its maps, like a PyGObject
-# program's). Started by a relative path (./a11y-rel) it can't be: the
-# reader leaves it and says so. (No Qt program in the image: the Qt part of
+# program's). Started by a relative path (./a11y-rel) it couldn't be until
+# 1.16.0 (the reader left it and said so); now the path is made full with
+# the folder it runs in (the same file: the same inode). (No Qt program in the image: the Qt part of
 # the detection is checked on the host, tests/t_reader_restart.sh, and with
 # the Software app's Qt program, Pixeltool, in tests/t_pkg.py (1.12.0: the
 # live system here installs no packages); here that the restarted program
@@ -2297,15 +2302,89 @@ check('... as "/usr/bin/python3 SCRIPT" again (my-run started the script, the ke
 check('... with Qt\'s accessibility in its environment (the reader\'s restart)',
       TOOL + 'tr "\\0" "\\n" < /proc/$B/environ | grep QT_LINUX_ACCESSIBILITY_ALWAYS_ON', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1')
 check('... and says so, by the script\'s name', 'cat /tmp/reader.log', 'Restarting a11y-tool for the screen reader')
-check('the script by a relative path is left as it was (the same process)',
-      REL + ' > /tmp/rel.pid2; [ -s /tmp/rel.pid ] && cmp -s /tmp/rel.pid /tmp/rel.pid2 && echo SAME''PID', 'SAMEPID')
-check('... and the reader says it can\'t start it again', 'cat /tmp/reader.log',
-      'a11y-rel runs under an interpreter, which the screen reader can\'t start again')
+check('(1.16.0) the script by a relative path is started again too, by its full path, in a sandbox',
+      'for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+      '"/usr/bin/python3 /home/dominic/a11y-rel"*) B=${d#/proc/};; esac; done; echo B=$B; '
+      '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+check('(1.16.0) ... the old process is gone', REL + ' | wc -l | sed "s/^ */N=/"', 'N=0')
+check('(1.16.0) ... and said', 'cat /tmp/reader.log', 'a11y-rel')
+check('(1.16.0) ... not as one the reader can\'t start again',
+      'echo N=$(grep -c "runs under an interpreter" /tmp/reader.log)', 'N=0')
+check('(1.16.0) GTK 2\'s modules in the sandbox made while the reader runs (my-run)',
+      TOOL_BOX, 'GTK2_MODULES gail:atk-bridge')
 m = mark(); vm.keys('tab'); time.sleep(5)
 check('the reader reads the restarted script: Tab reads its button', said_since(m), 'Script button')
-vm.run(kill_f('/home/dominic/a11y-tool') + '; ' + kill_f('./a11y-rel') + '; sleep 2; ' +
+vm.run(kill_f('/home/dominic/a11y-tool') + '; ' + kill_f('a11y-rel') + '; sleep 2; ' +
        as_user('my-reader --stop; ' + perms_del('a11y-tool') + '; ' + perms_del('a11y-rel') + '; my-run --sync') +
        '; rm -f /tmp/rel.pid /tmp/rel.pid2 /tmp/tool.b64 /home/dominic/a11y-tool /home/dominic/a11y-rel', 60)
+# 1.16.0: what the reader asks about a program it can't read itself (a
+# guarded one: its /proc/PID/maps and fd are root's): "my-power libs PID"
+# (setuid root) names the toolkit libraries the running process loaded, only
+# for the caller's own processes, only names from its list; the at-spi
+# module GTK 2 needs is in the image (GTK 2 itself isn't)
+check('(1.16.0) GTK 2\'s at-spi module is in the image',
+      '[ -f /usr/lib/gtk-2.0/modules/libatk-bridge.so ] && echo HAS''IT', 'HASIT')
+check('(1.16.0) my-power libs: one of the user\'s own programs (openbox: X11)',
+      as_user('echo L=$(my-power libs $(pidof openbox | cut -d" " -f1))'), '/libX11.so')
+check('(1.16.0) ... not another user\'s (PID 1: exit 1)', as_user('my-power libs 1 >/dev/null 2>&1; echo RC=$?'), 'RC=1')
+check('(1.16.0) ... no folders, no addresses',
+      as_user('echo N=$(my-power libs $(pidof openbox | cut -d" " -f1) | grep -c -v -e "^/lib[A-Za-z0-9._+-]*$" -e "^pty$")'), 'N=0')
+vm.run(as_user('(/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
+time.sleep(10)
+vm.run(XCALC + ' > /tmp/xc.pid', 30)
+check('(1.16.0) a guarded program (xcalc): its user can\'t read its maps',
+      as_user('cat /proc/$(head -1 /tmp/xc.pid)/maps >/dev/null 2>&1; echo RC=$?'), 'RC=1')
+check('(1.16.0) ... my-power libs names its toolkit (Xaw)',
+      as_user('echo L=$(my-power libs $(head -1 /tmp/xc.pid))'), '/libXaw7.so')
+vm.run(kill_f('/usr/bin/xcalc') + '; rm -f /tmp/xc.pid', 30)
+# 1.16.0: a script given as code ("python3 -c CODE") in a sandbox made before
+# the reader ran: a shell script with a permissions line (a11y-code) runs it
+# with exec, so the sandbox's program is python3 with the code in its command
+# line. my-run names the sandbox's program to bubblewrap (MY_RUN_PROGRAM);
+# the reader starts the same command line again with its permissions
+# (my-run --as a11y-code --cwd FOLDER), its folder and its environment
+# (A11Y_MARK, which the script set, comes back)
+CODE_TOOL = A11Y_TOOL.replace('name = os.path.basename(sys.argv[0]).encode()', 'name = b"a11y-code"')
+assert CODE_TOOL != A11Y_TOOL
+CODE_B64 = base64.b64encode(CODE_TOOL.encode()).decode()
+vm.run('rm -f /tmp/code.b64', 30)
+for i in range(0, len(CODE_B64), 600):
+    vm.run('printf %s ' + CODE_B64[i:i + 600] + ' >> /tmp/code.b64', 30)
+vm.run('base64 -d /tmp/code.b64 > /home/dominic/a11y-code.py; '
+       'printf "#!/bin/sh\\nexport A11Y_MARK=kept\\ncd /tmp\\nexec /usr/bin/python3 -c \\"\\$(cat /home/dominic/a11y-code.py)\\"\\n" '
+       '> /home/dominic/a11y-code; chown dominic /home/dominic/a11y-code /home/dominic/a11y-code.py; '
+       'chmod 755 /home/dominic/a11y-code', 30)
+vm.run(as_user(perms_add('a11y-code camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(as_user('(cd /tmp && my-run /home/dominic/a11y-code >/tmp/a11y-code.log 2>&1 &)'), 30)
+time.sleep(30)
+CODE = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+        '"/usr/bin/python3 -c import ctypes"*) B=${d#/proc/};; esac; done; echo B=$B; ')
+CODE_BOX = (procs('MY_RUN_PROGRAM a11y-code') +
+            'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep MY_RUN_SANDBOX | head -1')
+check('(1.16.0) python3 -c CODE runs in a permissions sandbox', CODE +
+      '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS', 'OWN-MOUNTS')
+check('(1.16.0) ... bubblewrap names the sandbox\'s program (MY_RUN_PROGRAM)', CODE_BOX, 'MY_RUN_PROGRAM a11y-code')
+check('(1.16.0) ... made without the reader', CODE_BOX + ' | grep -c MY_READER_RUNS | sed "s/^/N=/"', 'N=0')
+vm.run(CODE + ' echo $B > /tmp/code.pid', 30)
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(40)
+vm.shot(SHOTS + '/11i-sandboxed-code-restarted.png')
+check('(1.16.0) the reader switched on later starts it again, the same command line, in a sandbox',
+      CODE + '[ -n "$B" ] && [ "$B" != "$(cat /tmp/code.pid)" ] && '
+      '[ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo NEW-OWN-MOUNTS', 'NEW-OWN-MOUNTS')
+check('(1.16.0) ... with a11y-code\'s permissions (my-run --as), its sandbox with the accessibility bus',
+      CODE_BOX, 'MY_READER_RUNS 1')
+check('(1.16.0) ... with its environment (A11Y_MARK, which its script set)',
+      CODE + 'tr "\\0" "\\n" < /proc/$B/environ | grep A11Y_MARK', 'A11Y_MARK=kept')
+check('(1.16.0) ... in its folder', CODE + 'readlink /proc/$B/cwd', '/tmp')
+check('(1.16.0) ... and says so, by the sandbox\'s program', 'cat /tmp/reader.log', 'Restarting a11y-code for the screen reader')
+check('(1.16.0) ... not as one it can\'t start again', 'echo N=$(grep -c "runs under an interpreter" /tmp/reader.log)', 'N=0')
+m = mark(); vm.keys('tab'); time.sleep(5)
+check('(1.16.0) the reader reads the restarted code: Tab reads its button', said_since(m), 'Script button')
+vm.run(kill_f('/usr/bin/python3 -c import ctypes') + '; sleep 2; ' +
+       as_user('my-reader --stop; ' + perms_del('a11y-code') + '; my-run --sync') +
+       '; rm -f /tmp/code.pid /tmp/code.b64 /home/dominic/a11y-code /home/dominic/a11y-code.py', 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

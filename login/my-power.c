@@ -12,6 +12,8 @@
  *                               (password on standard input; my-share)
  *     my-power switch-user      a second login screen on another console,
  *                               for another user (Start menu, Switch user)
+ *     my-power libs PID         (1.16.0) the toolkit libraries one of your own
+ *                               programs loaded, for the screen reader
  *
  * Only root may send signals to init (PID 1), suspend the machine or unmount
  * drives, so this program is installed "setuid root" (mode 4755): it always
@@ -654,6 +656,122 @@ static int brightness(const char *how)
 	return 0;
 }
 
+/*
+ * (1.16.0) my-power libs PID: which toolkit libraries the caller's own
+ * process PID has loaded, for the screen reader (panel/my-reader.c,
+ * talks_at_spi). A program my-guard guards can't be read by its user, nor
+ * its /proc/PID/maps or /proc/PID/fd (the kernel makes it "not dumpable"),
+ * so until now the reader went by my-guard's list of what a program names
+ * on disk; the libraries a running program really loaded (also those it
+ * opened by a name it put together itself) are the better answer.
+ * Only for a process whose user and group ids (real, effective, saved, file
+ * system) are all the caller's real ones: no setuid or setgid program, no
+ * other user's. Read through one open /proc/PID, so a PID used again in
+ * between gives nothing. It prints only names from a fixed list, one per
+ * line with a "/" in front ("/libgtk-3.so.0"; never folders or addresses),
+ * and "pty" if the process holds a terminal's master side (/dev/ptmx: a
+ * terminal runs in it). Exit 0, 1 (not the caller's process, gone), 2. */
+static const char *const toolkit_libs[] = {
+	"libgtk-", "libgdk-", "libatk-bridge", "libatspi.so", "libatk-wrapper.so",
+	"libQt5Gui.so", "libQt6Gui.so", "libvte", "libqtermwidget", "libelementary.so",
+	"libSDL", "libtk8", "libfltk", "libXm.so", "libXaw", "libawt_xawt.so", "libX11.so",
+};
+
+/* All four ids on the status line FIELD ("Uid:") equal ID? */
+static int ids_all(const char *status, const char *field, unsigned int id)
+{
+	const char *p = strstr(status, field);
+	unsigned int v[4];
+
+	if (!p || (p != status && p[-1] != '\n'))
+		return 0;
+	if (sscanf(p + strlen(field), "%u %u %u %u", &v[0], &v[1], &v[2], &v[3]) != 4)
+		return 0;
+	return v[0] == id && v[1] == id && v[2] == id && v[3] == id;
+}
+
+static int libs(const char *arg)
+{
+	char status[4096], line[PATH_MAX + 256], seen[2048] = "|", key[80];
+	int dir, fd, pty = 0;
+	ssize_t n;
+	FILE *f;
+	DIR *fds;
+	struct dirent *de;
+	long pid;
+	char *end;
+
+	pid = strtol(arg, &end, 10);
+	if (!*arg || *end || pid <= 0 || pid > 4194304) {
+		fprintf(stderr, "my-power: libs needs a process number\n");
+		return 2;
+	}
+	snprintf(line, sizeof line, "/proc/%ld", pid);
+	if ((dir = open(line, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return 1;
+	if ((fd = openat(dir, "status", O_RDONLY | O_CLOEXEC)) < 0) {
+		close(dir);
+		return 1;
+	}
+	n = read(fd, status, sizeof status - 1);
+	close(fd);
+	status[n > 0 ? n : 0] = '\0';
+	if (!ids_all(status, "Uid:", (unsigned int)getuid()) || !ids_all(status, "Gid:", (unsigned int)getgid())) {
+		close(dir);
+		return 1;
+	}
+	if ((fd = openat(dir, "maps", O_RDONLY | O_CLOEXEC)) < 0 || !(f = fdopen(fd, "r"))) {
+		if (fd >= 0)
+			close(fd);
+		close(dir);
+		return 1;
+	}
+	while (fgets(line, sizeof line, f)) {
+		char *path = strchr(line, '/'), *base;
+		size_t i, len;
+
+		if (!path)
+			continue;
+		path[strcspn(path, "\n")] = '\0';
+		base = strrchr(path, '/') + 1;
+		len = strlen(base);
+		if (!len || len > 64 || strspn(base, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-") != len)
+			continue;
+		for (i = 0; i < sizeof toolkit_libs / sizeof *toolkit_libs; i++)
+			if (!strncmp(base, toolkit_libs[i], strlen(toolkit_libs[i])))
+				break;
+		if (i == sizeof toolkit_libs / sizeof *toolkit_libs)
+			continue;
+		/* (once each) */
+		snprintf(key, sizeof key, "|%s|", base);
+		if (strstr(seen, key) || strlen(seen) + len + 2 >= sizeof seen)
+			continue;
+		strcat(seen, base);
+		strcat(seen, "|");
+		printf("/%s\n", base);
+	}
+	fclose(f);
+	if ((fd = openat(dir, "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 && (fds = fdopendir(fd))) {
+		while (!pty && (de = readdir(fds))) {
+			char target[64];
+
+			if (de->d_name[0] == '.')
+				continue;
+			if ((n = readlinkat(fd, de->d_name, target, sizeof target - 1)) <= 0)
+				continue;
+			target[n] = '\0';
+			pty = !strcmp(target, "/dev/ptmx") || !strcmp(target, "/dev/pts/ptmx");
+		}
+		closedir(fds);
+	} else if (fd >= 0) {
+		close(fd);
+	}
+	close(dir);
+	if (pty)
+		printf("pty\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int sig;
@@ -674,10 +792,12 @@ int main(int argc, char **argv)
 		return mount_share(argv[2], argc == 4 ? argv[3] : NULL);
 	else if (argc == 2 && strcmp(argv[1], "switch-user") == 0)
 		return switch_user();
+	else if (argc == 3 && strcmp(argv[1], "libs") == 0)
+		return libs(argv[2]);
 	else {
 		fprintf(stderr, "usage: my-power reboot|poweroff|suspend|hibernate [--check]|"
 		        "eject /media/NAME|brightness up|down|mount-share //SERVER/SHARE[/FOLDER] [USER]|"
-		        "switch-user\n");
+		        "switch-user|libs PID\n");
 		return 2;
 	}
 	if (kill(1, sig) != 0) {

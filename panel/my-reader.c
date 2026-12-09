@@ -35,7 +35,9 @@
  *     (my-reader-list)
  *   - (1.10.0) other GTK programs in a my-run sandbox that were open before
  *     the reader are started again too (their sandbox lacked the
- *     accessibility bus), see "Programs that were open before the reader"
+ *     accessibility bus), see "Programs that were open before the reader".
+ *     1.16.0: also scripts given as code or by a relative path; one drawn
+ *     with a toolkit that has nothing for a screen reader is named once
  *   - (1.11.0) the text around the caret as it moves in a text field, by
  *     the key that moved it (a character, word, line; what got selected),
  *     see "Reading text as the caret moves"; and focus mode comes also when
@@ -71,6 +73,7 @@
 #include <atspi/atspi.h>
 #include <dbus/dbus.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
 #include <glib.h>
@@ -3890,8 +3893,16 @@ static char *program_name(pid_t pid)
  * command line; the processes of a sandbox are its children, bubblewrap's
  * own init in its PID namespace and the bubblewrap my-run started.
  * (1.10.0) *READS (if not NULL): 1 if the sandbox was made while the reader
- * ran ("--setenv MY_READER_RUNS 1": it has the accessibility bus' socket). */
+ * ran ("--setenv MY_READER_RUNS 1": it has the accessibility bus' socket).
+ * (1.16.0) bwrap_setenv: the same for another KEY (MY_RUN_PROGRAM) */
+static char *bwrap_setenv(pid_t pid, const char *key, int *reads);
+
 static char *sandbox_mark(pid_t pid, int *reads)
+{
+	return bwrap_setenv(pid, "MY_RUN_SANDBOX", reads);
+}
+
+static char *bwrap_setenv(pid_t pid, const char *key, int *reads)
 {
 	char *mark = NULL;
 
@@ -3926,7 +3937,7 @@ static char *sandbox_mark(pid_t pid, int *reads)
 						*reads = 1;
 					continue;
 				}
-				if (strcmp(k, "MY_RUN_SANDBOX"))
+				if (strcmp(k, key))
 					continue;
 				if (vn && !mark)
 					mark = g_strdup(v);
@@ -4035,17 +4046,20 @@ static gboolean restart_step(gpointer data)
  * QT_ACCESSIBILITY for older Qt 5): a Qt program talks to the accessibility
  * bus only so, or when org.a11y.Status says so as it starts. my-run sets the
  * same in the sandboxes it makes while the reader runs; other programs
- * don't mind them */
-static int restart(pid_t pid, char **argv, char *cwd)
+ * don't mind them. (1.16.0) And GTK 2's: GTK2_MODULES=gail:atk-bridge (see
+ * gtk2_bridge). ENVP (taken; NULL: the reader's): the environment to start
+ * it with, the process' own for a script (process_environ) */
+static int restart(pid_t pid, char **argv, char *cwd, char **envp)
 {
 	struct restart *r = g_new0(struct restart, 1);
 
 	r->pid = pid;
 	r->argv = argv;
 	r->cwd = cwd;
-	r->envp = g_environ_unsetenv(g_get_environ(), "ACCESSIBILITY_ENABLED");
+	r->envp = g_environ_unsetenv(envp ? envp : g_get_environ(), "ACCESSIBILITY_ENABLED");
 	r->envp = g_environ_setenv(r->envp, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1", TRUE);
 	r->envp = g_environ_setenv(r->envp, "QT_ACCESSIBILITY", "1", TRUE);
+	r->envp = g_environ_setenv(r->envp, "GTK2_MODULES", "gail:atk-bridge", TRUE);
 	if (kill(pid, SIGTERM) != 0) {
 		free_restart(r);
 		return 0;
@@ -4080,7 +4094,13 @@ static int restart(pid_t pid, char **argv, char *cwd)
  *     1.11.0: a script by its own name, see "Programs under an
  *     interpreter"), for my-sandbox's a guarded one (only those get the mark)
  *   - not a terminal (its shell and what runs in it would be lost; VTE in
- *     its libraries, or a terminal's name), nor Chromium (above)
+ *     its libraries, or a terminal's name), nor Chromium (above). 1.16.0:
+ *     VTE alone no more, but one that holds a terminal's master side
+ *     (holds_pty; my-power libs for a guarded one): left, and said
+ *   - (1.16.0) a program drawn with a toolkit that tells a screen reader
+ *     nothing (SDL, FLTK, Tk, Xaw, Motif, plain X11, GTK 2 without its
+ *     at-spi module) isn't helped by a restart: the reader names it once,
+ *     with its toolkit ("dillo (FLTK)")
  *   - one with a window on the screen, none of whose titles has a "*" (the
  *     usual sign of unsaved changes: "*Untitled 1 - Mousepad"). Such a one
  *     is left, and the reader asks you to save, close and open it again.
@@ -4139,40 +4159,203 @@ static int sandbox_top(pid_t pid)
 	return 0;
 }
 
+/* (1.16.0) Has ROOT ("" for the reader's own, or /proc/PID/root) GTK 2's
+ * module of the at-spi bridge (gtk-2.0/modules/libatk-bridge.so; at-spi2-core
+ * builds it, the image has it)? GTK 2 has no bridge of its own: it loads that
+ * module (and gail) when GTK2_MODULES names them, which restart() and my-run
+ * do while the reader runs. The image has no GTK 2 itself; a program may bring
+ * its own */
+static int gtk2_bridge(const char *root)
+{
+	static const char *const dirs[] = { "/usr/lib", "/lib", "/usr/lib64", "/lib64" };
+
+	for (size_t i = 0; i < G_N_ELEMENTS(dirs); i++) {
+		char *p = g_strconcat(root, dirs[i], "/gtk-2.0/modules/libatk-bridge.so", NULL);
+		int ok = access(p, F_OK) == 0;
+
+		g_free(p);
+		if (ok)
+			return 1;
+	}
+	return 0;
+}
+
 /* (1.11.0) Do the libraries in MAPS (a process' /proc/PID/maps) talk to the
  * accessibility bus? GTK 3 or 4, at-spi; Qt 5 or 6 (QtGui has Qt's AT-SPI
  * part; it talks only when accessibility is on: restart() and my-run switch
- * it on, QT_LINUX_ACCESSIBILITY_ALWAYS_ON). 0 for a terminal (VTE, Qt's
- * qtermwidget) */
-static int maps_talk_at_spi(const char *maps)
+ * it on, QT_LINUX_ACCESSIBILITY_ALWAYS_ON).
+ * 1.16.0: also EFL (Elementary has a bridge of its own and talks when
+ * org.a11y.Status says a reader is on), Java with java-atk-wrapper (it loads
+ * the at-spi bridge too), Chromium-based programs (Electron: the at-spi bridge
+ * is among their libraries) and GTK 2 if ROOT has GTK 2's bridge module
+ * (gtk2_bridge). *TERMINAL: 1 if a terminal's library is there (VTE, Qt's
+ * qtermwidget); until 1.16.0 such a program didn't count at all, now the
+ * reader leaves only one that runs a terminal (holds_pty). For one that
+ * doesn't talk, *TOOLKIT names what it is drawn with, if that is known to
+ * have nothing for a screen reader (GTK 2 without the module, FLTK, SDL, Tk,
+ * Motif, Xaw, Java without the wrapper, plain X11), else NULL */
+static int maps_talk_at_spi(const char *maps, const char *root, const char **toolkit, int *terminal)
 {
-	if (strstr(maps, "/libvte") || strstr(maps, "/libqtermwidget"))
-		return 0;
-	return strstr(maps, "/libgtk-3.so") || strstr(maps, "/libgtk-4.so") ||
-	       strstr(maps, "/libatk-bridge-2.0.so") || strstr(maps, "/libatspi.so") ||
-	       strstr(maps, "/libQt5Gui.so") || strstr(maps, "/libQt6Gui.so");
+	static const struct { const char *lib, *name; } silent[] = {
+		{ "/libgtk-x11-2.0.so", "GTK 2" }, { "/libfltk", "FLTK" }, { "/libSDL", "SDL" },
+		{ "/libtk8", "Tk" }, { "/libXm.so", "Motif" }, { "/libXaw", "Xaw" },
+		{ "/libawt_xawt.so", "Java" }, { "/libX11.so", "X11" },
+	};
+
+	*toolkit = NULL;
+	*terminal = strstr(maps, "/libvte") || strstr(maps, "/libqtermwidget");
+	if (strstr(maps, "/libgtk-3.so") || strstr(maps, "/libgtk-4.so") ||
+	    strstr(maps, "/libatk-bridge") || strstr(maps, "/libatspi.so") ||
+	    strstr(maps, "/libQt5Gui.so") || strstr(maps, "/libQt6Gui.so") ||
+	    strstr(maps, "/libelementary.so") || strstr(maps, "/libatk-wrapper.so"))
+		return 1;
+	if (strstr(maps, "/libgtk-x11-2.0.so") && gtk2_bridge(root))
+		return 1;
+	for (size_t i = 0; i < G_N_ELEMENTS(silent); i++)
+		if (strstr(maps, silent[i].lib)) {
+			*toolkit = silent[i].name;
+			break;
+		}
+	return 0;
 }
 
-/* Does PID (started as ARGV0) talk to the accessibility bus? 1: yes, 0: no
- * (or a terminal) */
-static int talks_at_spi(pid_t pid, const char *argv0)
+/* (1.16.0) Does process PID hold a terminal's master side (/dev/ptmx, or
+ * /dev/pts/ptmx in a sandbox's own /dev)? Then a terminal runs in it, whose
+ * shell and programs a restart would end. 1: yes, 0: no, -1: can't be read */
+static int holds_pty(pid_t pid)
 {
-	char path[64], *maps = NULL, *list = NULL;
+	char path[64];
+	DIR *d;
+	struct dirent *de;
 	int r = 0;
 
+	snprintf(path, sizeof path, "/proc/%d/fd", (int)pid);
+	if (!(d = opendir(path)))
+		return -1;
+	while (!r && (de = readdir(d))) {
+		char p[384], t[64];
+		ssize_t n;
+
+		if (de->d_name[0] == '.')
+			continue;
+		snprintf(p, sizeof p, "%s/%s", path, de->d_name);
+		if ((n = readlink(p, t, sizeof t - 1)) <= 0)
+			continue;
+		t[n] = '\0';
+		r = !strcmp(t, "/dev/ptmx") || !strcmp(t, "/dev/pts/ptmx");
+	}
+	closedir(d);
+	return r;
+}
+
+#ifndef POWER_HELPER
+#define POWER_HELPER "/usr/bin/my-power"
+#endif
+
+/* (1.16.0) What "my-power libs PID" (setuid root) says about process PID,
+ * whose /proc/PID/maps its user can't read (a guarded program): its toolkit
+ * libraries, one "/NAME" per line, which maps_talk_at_spi reads like maps;
+ * *PTY: 1 if it holds a terminal (holds_pty). NULL: no answer. (SIGCHLD is
+ * held meanwhile: reap() would take the helper's exit status) */
+static char *helper_libs(pid_t pid, int *pty)
+{
+	char num[16];
+	int fds[2], status = 0;
+	pid_t child;
+	sigset_t block, old;
+	GString *out;
+	ssize_t n;
+	char buf[1024];
+
+	*pty = -1;
+	if (access(POWER_HELPER, X_OK) != 0 || pipe(fds) != 0)
+		return NULL;
+	snprintf(num, sizeof num, "%d", (int)pid);
+	sigemptyset(&block);
+	sigaddset(&block, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &block, &old);
+	if ((child = fork()) == 0) {
+		int null = open("/dev/null", O_RDWR);
+
+		sigprocmask(SIG_SETMASK, &old, NULL);
+		dup2(fds[1], 1);
+		if (null >= 0) {
+			dup2(null, 0);
+			dup2(null, 2);
+		}
+		close(fds[0]);
+		close(fds[1]);
+		execl(POWER_HELPER, POWER_HELPER, "libs", num, (char *)NULL);
+		_exit(127);
+	}
+	close(fds[1]);
+	out = g_string_new(NULL);
+	while (child > 0 && out->len < 65536 && (n = read(fds[0], buf, sizeof buf)) != 0) {
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		g_string_append_len(out, buf, n);
+	}
+	close(fds[0]);
+	if (child > 0)
+		while (waitpid(child, &status, 0) < 0 && errno == EINTR)
+			;
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	if (child <= 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		g_string_free(out, TRUE);
+		return NULL;
+	}
+	g_string_prepend_c(out, '\n');
+	*pty = strstr(out->str, "\npty\n") != NULL;
+	return g_string_free(out, FALSE);
+}
+
+/* Does PID (started as ARGV0) talk to the accessibility bus? 1: yes, 0: no.
+ * (1.16.0) *TOOLKIT, *TERMINAL as maps_talk_at_spi's; *PTY as holds_pty's.
+ * The running process' libraries count (/proc/PID/maps: also those it opened
+ * by a name it put together at run time); a guarded program's, which its user
+ * can't read, through my-power libs; only without an answer from either
+ * my-guard's list (what the program names on disk; a line "PATH terminal" for
+ * one with a terminal's library) */
+static int talks_at_spi(pid_t pid, const char *argv0, const char **toolkit, int *terminal, int *pty)
+{
+	char path[64], root[64], *maps = NULL, *list = NULL;
+	int r = 0;
+
+	*toolkit = NULL;
+	*terminal = 0;
+	*pty = -1;
 	snprintf(path, sizeof path, "/proc/%d/maps", (int)pid);
+	snprintf(root, sizeof root, "/proc/%d/root", (int)pid);
 	if (g_file_get_contents(path, &maps, NULL, NULL) && *maps) {
-		r = maps_talk_at_spi(maps);
+		r = maps_talk_at_spi(maps, access(root, X_OK) == 0 ? root : "", toolkit, terminal);
+		*pty = holds_pty(pid);
 		g_free(maps);
 		return r;
 	}
 	g_free(maps);
-	/* (not readable: a guarded program; my-guard's list of them) */
+	/* (not readable: a guarded program; 1.16.0: the root helper; the sandbox
+	 * has the system's /usr, so GTK 2's module is looked for here) */
+	if ((maps = helper_libs(pid, pty))) {
+		r = maps_talk_at_spi(maps, "", toolkit, terminal);
+		g_free(maps);
+		return r;
+	}
+	/* (my-guard's list of them) */
 	if (argv0[0] == '/' && g_file_get_contents(GUARD_ACCESSIBLE, &list, NULL, NULL)) {
 		char **lines = g_strsplit(list, "\n", -1);
 
-		for (int i = 0; lines[i] && !r; i++)
-			r = !strcmp(g_strstrip(lines[i]), argv0);
+		for (int i = 0; lines[i] && !r; i++) {
+			char **w = g_strsplit_set(g_strstrip(lines[i]), " \t", -1);
+
+			if (w[0] && !strcmp(w[0], argv0)) {
+				r = 1;
+				*terminal = w[1] && !strcmp(w[1], "terminal");
+			}
+			g_strfreev(w);
+		}
 		g_strfreev(lines);
 	}
 	g_free(list);
@@ -4339,7 +4522,17 @@ static uid_t user_of(pid_t pid)
  * the script's path). Code given on the command line (-c, -e, -m), a
  * relative path or a script that doesn't name its interpreter can't be
  * started again: the reader says so and asks you to close it and open it
- * again. */
+ * again.
+ * 1.16.0: a relative path (or one with "..") is made full with the folder
+ * the process is in, if that names the same file (script_path). And the
+ * others come back as they were: the same command line (the code is in
+ * it), folder and environment (/proc/PID/environ), with the permissions of
+ * the program the sandbox was made for, which my-run now notes in
+ * bubblewrap's command line (--setenv MY_RUN_PROGRAM NAME) and takes with
+ * "my-run --as NAME --cwd DIR". Still left (and said): code read from
+ * standard input or an open file, a my-sandbox sandbox's (only guarded
+ * programs come back there, by their guard), a sandbox of my-run's from
+ * before 1.16.0 (no MY_RUN_PROGRAM). */
 
 static int is_interpreter(const char *name)
 {
@@ -4430,13 +4623,83 @@ static char *bwrap_argv0(pid_t pid)
 	return found;
 }
 
+/* (1.16.0) The full path of script PATH that process PID runs, as its
+ * sandbox sees it, or NULL. A full one without ".." as it is (until 1.16.0
+ * the only kind). A relative one is made full with the folder the process
+ * is in now (/proc/PID/cwd, as the sandbox names it), and ".." taken out by
+ * the words (so is one in a full path); such a path is taken only if it is
+ * the same file as the one PATH names from there (/proc/PID/cwd/PATH, or
+ * /proc/PID/root/PATH: the same device and inode), so a link before a "..",
+ * a folder that was deleted or one outside the sandbox's root doesn't lead
+ * to another file */
+static char *script_path(pid_t pid, const char *path)
+{
+	char link[4096], *joined, *full, *via, *as;
+	char **words;
+	GPtrArray *keep;
+	struct stat a, b;
+	ssize_t n;
+	int ok;
+
+	if (!*path || strchr(path, '\n'))
+		return NULL;
+	if (path[0] == '/' && !strstr(path, "/../") && !g_str_has_suffix(path, "/..") &&
+	    !strstr(path, "/./") && !g_str_has_suffix(path, "/."))
+		return g_strdup(path);
+	if (path[0] == '/') {
+		joined = g_strdup(path);
+		via = g_strdup_printf("/proc/%d/root%s", (int)pid, path);
+	} else {
+		char cwd[64];
+
+		snprintf(cwd, sizeof cwd, "/proc/%d/cwd", (int)pid);
+		if ((n = readlink(cwd, link, sizeof link - 1)) <= 0)
+			return NULL;
+		link[n] = '\0';
+		if (link[0] != '/' || g_str_has_suffix(link, " (deleted)"))
+			return NULL;
+		joined = g_strconcat(link, "/", path, NULL);
+		via = g_strdup_printf("/proc/%d/cwd/%s", (int)pid, path);
+	}
+	words = g_strsplit(joined, "/", -1);
+	keep = g_ptr_array_new();
+	for (int i = 0; words[i]; i++) {
+		if (!*words[i] || !strcmp(words[i], "."))
+			continue;
+		if (!strcmp(words[i], "..")) {
+			if (keep->len)
+				g_ptr_array_remove_index(keep, keep->len - 1);
+			continue;
+		}
+		g_ptr_array_add(keep, words[i]);
+	}
+	g_ptr_array_add(keep, NULL);
+	full = g_strjoinv("/", (char **)keep->pdata);
+	g_ptr_array_free(keep, TRUE);
+	g_strfreev(words);
+	g_free(joined);
+	joined = g_strconcat("/", full, NULL);
+	g_free(full);
+	full = joined;
+	as = g_strdup_printf("/proc/%d/root%s", (int)pid, full);
+	ok = stat(via, &a) == 0 && stat(as, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+	g_free(via);
+	g_free(as);
+	if (!ok) {
+		g_free(full);
+		return NULL;
+	}
+	return full;
+}
+
 /* Interpreter process PID's script (ARGS: its command line, the
  * interpreter first), to start again by itself (see above): its path (or
  * its guard's); *AT: the script's place in ARGS (its arguments follow).
- * NULL: it can't be */
+ * NULL: it can't be. (1.16.0) A relative path or one with "..": made full,
+ * script_path */
 static char *interpreted_script(pid_t pid, char **args, int *at)
 {
-	char *path, line[512] = "", *script = NULL;
+	char *path, line[512] = "", *script = NULL, *full;
 	FILE *f;
 	int k;
 
@@ -4455,35 +4718,114 @@ static char *interpreted_script(pid_t pid, char **args, int *at)
 		g_free(guard);
 		return NULL;
 	}
-	if (args[k][0] != '/' || strstr(args[k], "/..") || strchr(args[k], '\n'))
+	if (!(full = script_path(pid, args[k])))
 		return NULL;
-	/* (the file the sandbox has at that path) */
-	path = g_strdup_printf("/proc/%d/root%s", (int)pid, args[k]);
-	if ((f = fopen(path, "r"))) {
+	/* (the file the sandbox has at that path; 1.16.0: one that may be
+	 * started, as my-run starts it by its path) */
+	path = g_strdup_printf("/proc/%d/root%s", (int)pid, full);
+	if (access(path, X_OK) == 0 && (f = fopen(path, "r"))) {
 		struct stat st;
 
 		if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && fgets(line, sizeof line, f)) {
 			line[strcspn(line, "\r\n")] = '\0';
 			if (shebang_starts(line, base_name(args[0]), args + 1, k - 1))
-				script = g_strdup(args[k]);
+				script = g_strdup(full);
 		}
 		fclose(f);
 	}
 	g_free(path);
+	g_free(full);
 	return script;
 }
 
+/* (1.16.0) An interpreter's command line ARGS that can run again as it is:
+ * the code is in it (-c CODE; -e, -E for Perl, Ruby, Node.js; -r for PHP;
+ * -m MODULE) or it names a script file (by any path: it starts in the same
+ * folder). Not one that read its code from standard input ("-", or nothing
+ * named) or from an open file (/proc/self/fd/N), which are gone. Its option
+ * word, if any, in *CODE ("-c"; NULL else) */
+static int argv_runs_again(char **args, const char **code)
+{
+	int k;
+
+	*code = NULL;
+	for (k = 1; args[k] && args[k][0] == '-' && args[k][1]; k++)
+		if (!strcmp(args[k], "-c") || !strcmp(args[k], "-e") || !strcmp(args[k], "-E") ||
+		    !strcmp(args[k], "-m") || !strcmp(args[k], "-r")) {
+			*code = args[k];
+			return args[k + 1] != NULL;
+		}
+	if (!args[k] || !strcmp(args[k], "-"))
+		return 0;
+	return !g_str_has_prefix(args[k], "/proc/") && !g_str_has_prefix(args[k], "/dev/fd/");
+}
+
+/* (1.16.0) Process PID's environment (/proc/PID/environ) to start it again
+ * with, without what its sandbox put there (my-run sets that again), or
+ * NULL if it can't be read */
+static char **process_environ(pid_t pid)
+{
+	static const char *const drop[] = {
+		"MY_RUN_SANDBOX=", "MY_RUN_PROGRAM=", "MY_READER_RUNS=", "AT_SPI_BUS_ADDRESS=", "MY_GUARD_ALSO=",
+	};
+	char path[64], *data = NULL;
+	gsize len = 0;
+	GPtrArray *a;
+
+	snprintf(path, sizeof path, "/proc/%d/environ", (int)pid);
+	if (!g_file_get_contents(path, &data, &len, NULL) || !len) {
+		g_free(data);
+		return NULL;
+	}
+	a = g_ptr_array_new();
+	for (gsize i = 0; i < len; i += strlen(data + i) + 1) {
+		const char *e = data + i;
+		size_t d;
+
+		if (!strchr(e, '=') || e[0] == '=')
+			continue;
+		for (d = 0; d < G_N_ELEMENTS(drop); d++)
+			if (g_str_has_prefix(e, drop[d]))
+				break;
+		if (d == G_N_ELEMENTS(drop))
+			g_ptr_array_add(a, g_strdup(e));
+	}
+	g_free(data);
+	g_ptr_array_add(a, NULL);
+	return (char **)g_ptr_array_free(a, FALSE);
+}
+
+/* (1.16.0) What restart_browsers says about the other programs: lists of
+ * names, ", " between them */
+struct told {
+	GString *restarted, *unsaved, *refused;
+	GString *silent;                    /* drawn with a toolkit that tells a reader nothing */
+	GString *terminals;                 /* a terminal runs in them */
+};
+
+static void tell(GString *list, const char *name)
+{
+	g_string_append_printf(list, "%s%s", list->len ? ", " : "", name);
+}
+
 /* Process PID (not Chromium; EXE: its program, "" if that can't be read) is
- * started again if it is one of those above: its name is added to RESTARTED
- * (", " between them), or to UNSAVED if it may have unsaved work; (1.11.0)
- * to REFUSED if it runs under an interpreter and can't be started again.
- * MINE: the reader's mount namespace */
-static void restart_other(pid_t pid, const char *exe, const char *mine, GString *restarted, GString *unsaved,
-                          GString *refused)
+ * started again if it is one of those above: its name is added to RESTARTED,
+ * or to UNSAVED if it may have unsaved work; (1.11.0) to REFUSED if it runs
+ * under an interpreter and can't be started again. (1.16.0) To SILENT, with
+ * its toolkit, if a restart wouldn't help: it doesn't talk to the
+ * accessibility bus at all ("dillo (FLTK)"), and to TERMINALS if a terminal
+ * runs in it. A script given as code (python3 -c CODE) or by a path that
+ * can't be made full is started again as it was (the same command line,
+ * folder and environment) with the permissions of the sandbox's program
+ * (my-run --as; bubblewrap's MY_RUN_PROGRAM). MINE: the reader's mount
+ * namespace */
+static void restart_other(pid_t pid, const char *exe, const char *mine, struct told *t)
 {
 	char path[64], link[512], *mark = NULL, *name, **args = NULL, *cwd = NULL, *script = NULL;
-	char *seen = NULL, *shown = NULL;
-	int reads = 0, dirty = 0, my_sandbox, interp, at = 0, back, windows;
+	char *seen = NULL, *shown = NULL, *owner = NULL, **envp = NULL;
+	const char *toolkit = NULL, *code = NULL, *names[4];
+	int reads = 0, dirty = 0, my_sandbox = 0, interp, at = 0, back = 0, windows = 0, again = 0;
+	int talks, terminal = 0, pty = -1, nn = 0;
 	GPtrArray *argv;
 	ssize_t n;
 
@@ -4492,18 +4834,17 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, GString 
 	snprintf(path, sizeof path, "/proc/%d/ns/mnt", (int)pid);
 	if ((n = readlink(path, link, sizeof link - 1)) > 0 && (link[n] = '\0', !strcmp(link, mine)))
 		return;                       /* (not in a sandbox) */
-	if (!sandbox_top(pid) || !(mark = sandbox_mark(pid, &reads)))
+	if (!sandbox_top(pid) || !(args = command_line(pid, 0)))
 		return;
-	my_sandbox = strcmp(mark, "permissions") != 0;
-	if (reads || access(my_sandbox ? SANDBOX_START : RUN_START, X_OK) != 0 ||
-	    !(args = command_line(pid, 0)))
-		goto out;
 	name = strrchr(args[0], '/') ? strrchr(args[0], '/') + 1 : args[0];
 	if (!*name || is_terminal(name) || is_shell(name) || !strcmp(name, "bwrap") ||
 	    !g_ascii_strncasecmp(name, "chromium", 8) || g_str_has_prefix(name, "my-reader") ||
 	    (*exe && is_chromium_exe(exe)))
 		goto out;
-	back = my_sandbox ? is_guard(args[0]) : has_permissions(name);
+	if ((mark = sandbox_mark(pid, &reads))) {
+		my_sandbox = strcmp(mark, "permissions") != 0;
+		back = my_sandbox ? is_guard(args[0]) : has_permissions(name);
+	}
 	/* (1.11.0) a script: started again by itself (unless the interpreter
 	 * has a permissions line of its own: then as before). SEEN: what its
 	 * window is named after (GTK: the script's path as the interpreter
@@ -4512,10 +4853,12 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, GString 
 	if (interp && !back) {
 		int i;
 
+		argv_runs_again(args, &code);
 		for (i = 1; args[i] && args[i][0] == '-'; i++)
 			;
-		if (args[i] && *base_name(args[i]))
+		if (!code && args[i] && *base_name(args[i]))
 			seen = g_strdup(base_name(args[i]));
+		owner = bwrap_setenv(pid, "MY_RUN_PROGRAM", NULL);
 		if ((script = interpreted_script(pid, args, &at))) {
 			GPtrArray *a = g_ptr_array_new();
 
@@ -4526,27 +4869,66 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, GString 
 			g_strfreev(args);
 			args = (char **)g_ptr_array_free(a, FALSE);
 			name = (char *)base_name(args[0]);
-			back = my_sandbox ? is_guard(args[0]) : has_permissions(name);
+			back = mark && (my_sandbox ? is_guard(args[0]) : has_permissions(name));
 		}
 	}
-	shown = g_strdup(script ? name : seen ? seen : name);
-	if (!talks_at_spi(pid, args[0]))
-		goto out;
-	windows = program_windows(pid, name, &dirty);
-	if (!windows && seen && strcmp(seen, name))
-		windows = program_windows(pid, seen, &dirty);
+	shown = g_strdup(script ? name : code && owner ? owner : seen ? seen : name);
+	talks = talks_at_spi(pid, args[0], &toolkit, &terminal, &pty);
+	/* (its windows: named after the program, the script, the option a
+	 * script given as code has as its name, the sandbox's program) */
+	names[nn++] = name;
+	if (seen && strcmp(seen, name))
+		names[nn++] = seen;
+	if (code)
+		names[nn++] = code;
+	if (owner && !script)
+		names[nn++] = owner;
+	for (int i = 0; i < nn && !windows; i++)
+		windows = program_windows(pid, names[i], &dirty);
 	if (!windows)
 		goto out;
+	if (!talks) {
+		/* (1.16.0) a restart wouldn't help: said once, with its toolkit */
+		if (toolkit) {
+			char *s = g_strdup_printf("%s (%s)", shown, toolkit);
+
+			tell(t->silent, s);
+			g_free(s);
+		}
+		goto out;
+	}
+	if (!mark || reads || access(my_sandbox ? SANDBOX_START : RUN_START, X_OK) != 0)
+		goto out;
+	/* (1.16.0) a terminal in it (or a terminal's library, and the reader
+	 * can't see whether one runs): left, and said */
+	if (pty == 1 || (pty < 0 && terminal)) {
+		tell(t->terminals, shown);
+		goto out;
+	}
+	/* (1.16.0) a script that can't be started by itself: as it was, with
+	 * the permissions of the program the sandbox was made for */
+	if (interp && !back && !my_sandbox && owner && has_permissions(owner) &&
+	    (script || argv_runs_again(args, &code)))
+		back = again = 1;
 	if (!back) {
 		/* (an interpreter whose script can't be started again is named,
 		 * not left silently; other programs as before) */
 		if (interp)
-			g_string_append_printf(refused, "%s%s", refused->len ? ", " : "", shown);
+			tell(t->refused, shown);
 		goto out;
 	}
 	if (dirty) {
-		g_string_append_printf(unsaved, "%s%s", unsaved->len ? ", " : "", shown);
+		tell(t->unsaved, shown);
 		goto out;
+	}
+	/* its folder, if it may be read (my-run's sandbox starts in the home
+	 * folder; 1.16.0: my-run --as in this one) */
+	snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
+	if ((n = readlink(path, link, sizeof link - 1)) > 0 && link[0] == '/') {
+		link[n] = '\0';
+		cwd = g_strdup(link);
+	} else {
+		cwd = g_strdup(g_get_home_dir());
 	}
 	/* through my-sandbox with its options, or my-run (the guard's path:
 	 * my-guard-exec; else my-run's permissions for the program) */
@@ -4562,26 +4944,28 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, GString 
 		g_ptr_array_add(argv, g_strdup("--"));
 	} else {
 		g_ptr_array_add(argv, g_strdup(RUN_START));
+		if (again) {
+			g_ptr_array_add(argv, g_strdup("--as"));
+			g_ptr_array_add(argv, g_strdup(owner));
+			g_ptr_array_add(argv, g_strdup("--cwd"));
+			g_ptr_array_add(argv, g_strdup(cwd));
+		}
 	}
 	for (int i = 0; args[i]; i++)
 		g_ptr_array_add(argv, g_strdup(args[i]));
 	g_ptr_array_add(argv, NULL);
-	/* (its folder, if it may be read; my-run's sandbox starts in the home
-	 * folder anyway) */
-	snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
-	if ((n = readlink(path, link, sizeof link - 1)) > 0) {
-		link[n] = '\0';
-		cwd = g_strdup(link);
-	} else {
-		cwd = g_strdup(g_get_home_dir());
-	}
-	if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd))
-		g_string_append_printf(restarted, "%s%s", restarted->len ? ", " : "", shown);
+	/* (1.16.0) a script with the environment it had (its own settings,
+	 * PYTHONPATH, ...) */
+	if (interp)
+		envp = process_environ(pid);
+	if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd, envp))
+		tell(t->restarted, shown);
 out:
 	g_strfreev(args);
 	g_free(mark);
 	g_free(seen);
 	g_free(shown);
+	g_free(owner);
 }
 
 static gboolean restart_browsers(gpointer d)
@@ -4590,17 +4974,18 @@ static gboolean restart_browsers(gpointer d)
 	struct dirent *de;
 	char path[64], link[512], mine[128] = "";
 	int restarted = 0, sandboxed = 0, chromium_ok;
-	GString *others = g_string_new(NULL), *unsaved = g_string_new(NULL), *said;
-	GString *refused = g_string_new(NULL);
+	struct told t;
+	GString *said;
 	ssize_t n;
 
 	(void)d;
-	if (!dir) {
-		g_string_free(others, TRUE);
-		g_string_free(unsaved, TRUE);
-		g_string_free(refused, TRUE);
+	if (!dir)
 		return G_SOURCE_REMOVE;
-	}
+	t.restarted = g_string_new(NULL);
+	t.unsaved = g_string_new(NULL);
+	t.refused = g_string_new(NULL);
+	t.silent = g_string_new(NULL);
+	t.terminals = g_string_new(NULL);
 	/* (nothing to start Chromium again with: it is left; 1.10.0: the
 	 * others not) */
 	chromium_ok = access(CHROMIUM_START, X_OK) == 0;
@@ -4623,7 +5008,7 @@ static gboolean restart_browsers(gpointer d)
 			link[0] = '\0';
 		/* (1.10.0) not Chromium: another program in a sandbox? */
 		if (!link[0] || !is_chromium_exe(link)) {
-			restart_other(pid, link, mine, others, unsaved, refused);
+			restart_other(pid, link, mine, &t);
 			continue;
 		}
 		snprintf(path, sizeof path, "/proc/%d", (int)pid);
@@ -4682,7 +5067,7 @@ static gboolean restart_browsers(gpointer d)
 			link[n] = '\0';
 			cwd = g_strdup(link);
 		}
-		if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd))
+		if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd, NULL))
 			restarted = 1;
 	}
 	closedir(dir);
@@ -4692,33 +5077,51 @@ static gboolean restart_browsers(gpointer d)
 		g_string_append(said, _("Restarting the web browser for the screen reader"));
 	else if (sandboxed)
 		g_string_append(said, _("Close the web browser and open it again, so that the screen reader can read it"));
-	if (others->len) {
-		char *s = g_strdup_printf(_("Restarting %s for the screen reader"), others->str);
+	if (t.restarted->len) {
+		char *s = g_strdup_printf(_("Restarting %s for the screen reader"), t.restarted->str);
 
 		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
 		g_free(s);
 	}
-	if (unsaved->len) {
+	if (t.unsaved->len) {
 		char *s = g_strdup_printf(_("%s may have unsaved work: save it, close it and open it again, "
-		                            "so that the screen reader can read it"), unsaved->str);
+		                            "so that the screen reader can read it"), t.unsaved->str);
 
 		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
 		g_free(s);
 	}
-	if (refused->len) {
+	if (t.refused->len) {
 		/* (1.11.0) */
 		char *s = g_strdup_printf(_("%s runs under an interpreter, which the screen reader can't start again: "
 		                            "close it and open it again, so that the screen reader can read it"),
-		                          refused->str);
+		                          t.refused->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	if (t.terminals->len) {
+		/* (1.16.0) */
+		char *s = g_strdup_printf(_("A terminal runs in %s: close it when its work is done and open it again, "
+		                            "so that the screen reader can read it"), t.terminals->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	if (t.silent->len) {
+		/* (1.16.0) once, at the start: a restart wouldn't help these */
+		char *s = g_strdup_printf(_("The screen reader can't read %s: drawn with a toolkit that tells it nothing"),
+		                          t.silent->str);
 
 		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
 		g_free(s);
 	}
 	say(said->str);
 	g_string_free(said, TRUE);
-	g_string_free(others, TRUE);
-	g_string_free(unsaved, TRUE);
-	g_string_free(refused, TRUE);
+	g_string_free(t.restarted, TRUE);
+	g_string_free(t.unsaved, TRUE);
+	g_string_free(t.refused, TRUE);
+	g_string_free(t.silent, TRUE);
+	g_string_free(t.terminals, TRUE);
 	return G_SOURCE_REMOVE;
 }
 

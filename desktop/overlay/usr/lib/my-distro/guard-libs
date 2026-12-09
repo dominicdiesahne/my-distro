@@ -18,8 +18,8 @@
 # little-endian ELF file (scripts, 32-bit files, broken or cut files).
 #
 # The names are those of maps_talk_at_spi: libgtk-3.so, libgtk-4.so,
-# libatk-bridge-2.0.so, libatspi.so, libQt5Gui.so, libQt6Gui.so. Not counted:
-# a program that needs libvte or libqtermwidget (a terminal).
+# libatk-bridge-2.0.so, libatspi.so, libQt5Gui.so, libQt6Gui.so. Not counted
+# until 1.16.0: a program that needs libvte or libqtermwidget (a terminal).
 #
 # 1.13.0: if the dependencies name none, the program and the libraries the walk
 # visited (the ELF files only) are searched for the library names as text: a
@@ -27,17 +27,31 @@
 # chunks of 1 MiB, at most 64 MiB of a file and 256 MiB for one run (the
 # result per file is kept for the next FILE); a file that can't be read is
 # skipped. Besides the names above, libQt5Widgets.so and libQt6Widgets.so
-# count there (they bring libQt?Gui along). Not counted by string: GTK 2.
+# count there (they bring libQt?Gui along). Not counted by string: GTK 2
+# (1.16.0: only when the image has no GTK 2 bridge, see below).
 #
-# Prints the first library found ("libgtk-3.so.0") and exits 0 if some FILE
-# needs one, 1 if none does, 2 for wrong arguments. Reads only; runs as root
-# on system files.
+# 1.16.0: GTK 2 (libgtk-x11-2.0.so) counts too when the image has GTK 2's
+# module of the at-spi bridge (gtk-2.0/modules/libatk-bridge.so, at-spi2-core
+# builds it; GTK 2 loads it with GTK2_MODULES=gail:atk-bridge, which my-run
+# and the reader set). And a program that needs a terminal's library counts
+# now, marked: "terminal" follows the name ("libgtk-3.so.0 terminal"). It
+# was left out because a terminal's shell and what runs in it would be lost
+# with a restart, but a program can have VTE without a terminal open (an
+# editor's terminal panel, closed), and a terminal is what holds a
+# terminal's master side (/dev/ptmx), which only the running process shows:
+# the reader looks there (my-power libs) and leaves one that holds it.
+#
+# Prints the first library found ("libgtk-3.so.0"; then " terminal" if a
+# terminal's library is needed too) and exits 0 if some FILE needs one, 1 if
+# none does, 2 for wrong arguments. Reads only; runs as root on system files.
 import os
 import struct
 import sys
 
 TALKS = ("libgtk-3.so", "libgtk-4.so", "libatk-bridge-2.0.so", "libatspi.so",
          "libQt5Gui.so", "libQt6Gui.so")
+GTK2 = "libgtk-x11-2.0.so"           # (1.16.0: with GTK 2's bridge module only)
+GTK2_BRIDGE = "gtk-2.0/modules/libatk-bridge.so"
 TERMINAL = ("libvte", "libqtermwidget")
 DIRS = ("/lib", "/usr/lib", "/lib64", "/usr/lib64")
 MAX_FILES = 2000                     # (libraries looked at for one program)
@@ -144,13 +158,18 @@ def read_elf(path):
         return None
 
 
-def names_in_file(path):
+def gtk2_bridge(root):
+    """(1.16.0) has ROOT GTK 2's module of the at-spi bridge?"""
+    return any(os.path.isfile(root + d + "/" + GTK2_BRIDGE) for d in DIRS)
+
+
+def names_in_file(path, strings=STRINGS):
     """the first of STRINGS found as text in the file PATH (as str), or None;
     bounded by MAX_FILE_BYTES and the run's budget"""
-    if path in _names_cache:
-        return _names_cache[path]
+    if (path, strings) in _names_cache:
+        return _names_cache[(path, strings)]
     hit = None
-    keep = max(len(t) for t in STRINGS) - 1
+    keep = max(len(t) for t in strings) - 1
     try:
         with open(path, "rb") as f:
             left = min(MAX_FILE_BYTES, _budget[0])
@@ -162,7 +181,7 @@ def names_in_file(path):
                 left -= len(b)
                 _budget[0] -= len(b)
                 data = tail + b
-                for t in STRINGS:
+                for t in strings:
                     if t in data:
                         hit = t.decode()
                         break
@@ -171,13 +190,16 @@ def names_in_file(path):
                 tail = data[-keep:]
     except OSError:
         hit = None
-    _names_cache[path] = hit
+    _names_cache[(path, strings)] = hit
     return hit
 
 
 def scan(root, start):
     """the name of a library that talks to the accessibility bus among what
-    START needs, or None (also None if it needs a terminal's library)"""
+    START needs, or None; (1.16.0) and whether it needs a terminal's library"""
+    talks = TALKS + ((GTK2,) if gtk2_bridge(root) else ())
+    strings = STRINGS + ((GTK2.encode(),) if GTK2 in talks else ())
+    terminal = False
     seen = set()
     todo = [(start, [])]             # (real file, rpaths it passes on)
     found = None
@@ -207,8 +229,8 @@ def scan(root, start):
         paths = paths + inherited
         for n in needed:
             if n.startswith(TERMINAL):
-                return None
-            if n.startswith(TALKS) and found is None:
+                terminal = True
+            if n.startswith(talks) and found is None:
                 found = n
             if "/" in n:
                 cands = [n]
@@ -223,10 +245,10 @@ def scan(root, start):
                     break
     if found is None:
         for real in elfs:
-            found = names_in_file(real)
+            found = names_in_file(real, strings)
             if found:
                 break
-    return found
+    return found, terminal
 
 
 def main(argv):
@@ -234,15 +256,15 @@ def main(argv):
         sys.stderr.write("usage: guard-libs ROOT FILE...\n")
         return 2
     root = argv[1].rstrip("/")
-    hit = None
+    hit, terminal = None, False
     for f in argv[2:]:
         if not os.path.isfile(f):
             continue
-        hit = scan(root, f)
+        hit, terminal = scan(root, f)
         if hit:
             break
     if hit:
-        print(hit)
+        print(hit + (" terminal" if terminal else ""))
         return 0
     return 1
 
