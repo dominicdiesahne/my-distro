@@ -21,7 +21,14 @@ xterm*)
 esac
 # 1.15.0: BusyBox ash reads ENV as an interactive shell starts, after
 # ~/.profile: it puts the marks around a PS1 set there (in xterm only, see
-# the file). Not if ENV is set already (the user's own).
-if [ -z "${ENV-}" ] && [ -r /usr/lib/my-distro/prompt-marks.sh ]; then
+# the file). (1.16.0) An ENV set already (the user's own, passed on from
+# the session or a parent shell) is read from there first: it goes to
+# MY_USER_ENV (a login shell started from one of ours finds ENV ours
+# already, and MY_USER_ENV as it was).
+if [ -r /usr/lib/my-distro/prompt-marks.sh ]; then
+	case "${ENV-}" in
+	'' | /usr/lib/my-distro/prompt-marks.sh) ;;
+	*) export MY_USER_ENV="$ENV" ;;
+	esac
 	export ENV=/usr/lib/my-distro/prompt-marks.sh
 fi

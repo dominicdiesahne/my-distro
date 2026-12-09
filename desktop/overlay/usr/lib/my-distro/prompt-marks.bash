@@ -11,9 +11,10 @@
 # after the user's own commands there: they are kept (a string: ours comes
 # on a line of its own after them; bash 5.1's array: ours is the last
 # element), and if the user's own come after ours later (appended in
-# ~/.bashrc) ours moves to the end again before the next prompt. A
-# PROMPT_COMMAND set without keeping what it had (PROMPT_COMMAND=cmd)
-# drops it, and the marks are those of the PS1 alone.
+# ~/.bashrc) ours moves to the end again before the next prompt.
+# (1.16.0) A PROMPT_COMMAND set without keeping what it had
+# (PROMPT_COMMAND=cmd, in ~/.bashrc or at the prompt) gets ours back from a
+# DEBUG trap (__my_prompt_marks_trap, see below).
 #
 # Sourced by /etc/profile.d/prompt.sh (login shells) and /etc/bash.bashrc
 # (the others: bash reads it, desktop/patches/bash). Only interactive
@@ -25,12 +26,17 @@ case "${TERM-}" in xterm*) ;; *) return 0 ;; esac
 
 __my_prompt_marks() {
 	local s=$?
+	__my_prompt_marks_ps1
+	__my_prompt_marks_last
+	return "$s"                  # (the prompt's own $? stays the command's)
+}
+
+# the marks around PS1, if it hasn't got them
+__my_prompt_marks_ps1() {
 	case "${PS1-}" in
 	*'133;B'*) ;;
 	*) PS1='\[\e]133;D;$?\a\e]133;A\a\]'"${PS1-}"'\[\e]133;B\a\]' ;;
 	esac
-	__my_prompt_marks_last
-	return "$s"                  # (the prompt's own $? stays the command's)
 }
 
 # __my_prompt_marks is the last thing PROMPT_COMMAND runs (it is put there)
@@ -60,4 +66,26 @@ __my_prompt_marks_last() {
 	return 0
 }
 
+# (1.16.0) A PROMPT_COMMAND set without ours: the DEBUG trap runs before
+# every command, also before the first one PROMPT_COMMAND runs, and puts
+# ours back (at the end) when it is gone, and the marks around PS1 at once
+# (bash read this prompt's PROMPT_COMMAND before: ours runs from the next
+# one on). A PS1 the user's PROMPT_COMMAND sets after that is without them
+# this once; my-term then finds the prompt itself (the cursor where the
+# shell waits for a line). It is set as this file is read, from
+# /etc/bash.bashrc or /etc/profile, before the user's own files (no DEBUG
+# trap can be there yet: traps don't pass to another program, and while a
+# file is sourced bash hides the DEBUG trap, so it couldn't be seen
+# anyway); one the user sets later (bash-preexec in ~/.bashrc) replaces
+# ours. The command's $? stays (bash puts it back after the trap), $_ too
+# (the function's last argument is the old $_), and it returns 0 (with
+# "shopt -s extdebug" anything else would skip the command).
+__my_prompt_marks_trap() {
+	[[ ${PROMPT_COMMAND[*]-} == *__my_prompt_marks* ]] && return 0
+	__my_prompt_marks_ps1
+	__my_prompt_marks_last
+	return 0
+}
+
 __my_prompt_marks_last
+trap '__my_prompt_marks_trap "$_"' DEBUG
