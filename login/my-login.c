@@ -44,9 +44,20 @@
  * passwd in a terminal. Backspace takes away a whole character, the field
  * shows a dot per character. Until 1.14.0 it took plain ASCII only. The
  * user name stays plain ASCII.
+ *
+ * (1.16.0) The keyboard layout is the user's: when a session ends, this
+ * program writes down the layout the user left the X server with (what
+ * "setxkbmap -query" says, and the current group: de,us on "us"), in
+ * /var/lib/my-distro/layouts/NAME (login/xkb-layouts.h says how it is read
+ * back: defensively). When the user name is chosen (the focus goes to the
+ * password, or the name is filled in), the screen sets that layout and
+ * group before the password is typed, shows "Keyboard layout: de" above
+ * the password and says it. An unknown user, or none written down yet: the
+ * system's layout (the one the X server started with).
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
@@ -76,8 +87,11 @@
 #include "i18n.h"
 #include "speech.h"
 #include "utf8-keys.h"
+#include "xkb-layouts.h"
 
 #define LOGIN_READER "/var/lib/my-distro/login-reader"
+#define LAYOUT_DIR   "/var/lib/my-distro/layouts"      /* (1.16.0) NAME: the layout */
+#define SETXKBMAP    "/usr/bin/setxkbmap"
 
 #define CARD_W    380
 #define CARD_H    400
@@ -104,6 +118,12 @@ static pid_t keyboard_pid;      /* the on-screen keyboard, while it is shown */
 
 static char user[USER_MAX + 1], pass[PASS_MAX + 1], error[160];
 static int focus = F_USER;
+/* (1.16.0) the user's keyboard layout, see layout_for_user() */
+static struct kbd sys_kbd;                /* the layout the X server started with */
+static int sys_ok;
+static char kbd_user[USER_MAX + 1];       /* whose layout is set: "" the system's */
+static int kbd_known = 1;                 /* 0: the server has another one's */
+static char kbd_text[KBD_MAX + 40], kbd_hint[KBD_MAX + 64];  /* shown; to be said */
 static struct rect r_user, r_pass, r_login, r_reboot, r_power, r_keyboard, r_back;
 static int once;                  /* --once: a "Switch user" screen, see above */
 static int display_no;            /* N of display :N */
@@ -270,6 +290,9 @@ static void redraw(void)
 	XftDrawRect(draw, &c_button, r_login.x, r_login.y, r_login.w, r_login.h);
 	text(bold, &c_button_text, -cx, r_login.y, r_login.h, _("Log in"));
 
+	if (kbd_text[0])                         /* (1.16.0) the layout, by the password's label */
+		text(small, &c_dim, r_pass.x + r_pass.w - text_width(small, kbd_text), r_pass.y - 24, 20,
+		     kbd_text);
 	if (error[0])
 		text(small, &c_error, -cx, y + 352, 30, error);
 
@@ -584,6 +607,162 @@ static void default_user(void)
 	endpwent();
 }
 
+/* --- The user's keyboard layout (1.16.0) ------------------------------------- */
+
+
+/* setxkbmap with ARGV (3 seconds at most; no shell); its output to OUT_FD
+ * (-1: none); 1: it ended well */
+static int run_setxkbmap(const char **argv, int out_fd)
+{
+	int st;
+	pid_t pid;
+
+	if (access(SETXKBMAP, X_OK) != 0)
+		return 0;
+	pid = fork();
+	if (pid == 0) {
+		int null = open("/dev/null", O_RDWR);
+
+		if (null < 0 || dup2(null, 0) != 0 || dup2(out_fd >= 0 ? out_fd : null, 1) != 1 ||
+		    dup2(null, 2) != 2)
+			_exit(1);
+		signal(SIGALRM, SIG_DFL);
+		alarm(3);
+		execv(SETXKBMAP, (char *const *)argv);
+		_exit(127);
+	}
+	if (pid < 0)
+		return 0;
+	return waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+/* The layout the X server has now (setxkbmap -query, the current group)
+ * into K; 1: usable */
+static int layout_now(struct kbd *k)
+{
+	const char *argv[] = { "setxkbmap", "-query", NULL };
+	char text[KBD_FILE_MAX + 16];
+	XkbStateRec st;
+	int p[2], len = 0, group = 0;
+	ssize_t r;
+
+	if (pipe2(p, O_CLOEXEC) != 0)
+		return 0;
+	if (!run_setxkbmap(argv, p[1])) {
+		close(p[0]);
+		close(p[1]);
+		return 0;
+	}
+	close(p[1]);
+	while (len < KBD_FILE_MAX && (r = read(p[0], text + len, KBD_FILE_MAX - len)) > 0)
+		len += (int)r;
+	close(p[0]);
+	if (XkbGetState(dpy, XkbUseCoreKbd, &st) == Success)
+		group = st.group;
+	snprintf(text + len, sizeof text - len, "\ngroup: %d\n", group);
+	return kbd_parse(k, text);
+}
+
+/* The file of a user name: names as the system's are (no "/", no leading
+ * ".") and an account that exists */
+static int layout_path(const char *name, char *path, size_t len)
+{
+	if (!name[0] || strlen(name) > USER_MAX || name[0] == '.' || !getpwnam(name))
+		return 0;
+	for (const char *c = name; *c; c++)
+		if (!isalnum((unsigned char)*c) && !strchr("_-.", *c))
+			return 0;
+	snprintf(path, len, LAYOUT_DIR "/%s", name);
+	return 1;
+}
+
+/* NAME's layout into K; 1: there is one and it is usable */
+static int load_layout(const char *name, struct kbd *k)
+{
+	char path[PATH_MAX], text[KBD_FILE_MAX + 1];
+	struct stat sb;
+	ssize_t n;
+	int fd;
+
+	if (!layout_path(name, path, sizeof path))
+		return 0;
+	fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	n = fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) ? read(fd, text, KBD_FILE_MAX + 1) : -1;
+	close(fd);
+	if (n < 0 || n > KBD_FILE_MAX)
+		return 0;
+	text[n] = '\0';
+	return kbd_parse(k, text);
+}
+
+/* Writes down the layout the X server has now as NAME's (when their
+ * session ended); not usable now: an old one is taken away */
+static void save_layout(const char *name)
+{
+	char path[PATH_MAX], tmp[PATH_MAX + 8], text[KBD_FILE_MAX];
+	struct kbd k;
+	int fd, ok = 0;
+
+	if (!layout_path(name, path, sizeof path))
+		return;
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	unlink(tmp);
+	if (layout_now(&k) && kbd_format(&k, text, sizeof text) &&
+	    (mkdir("/var/lib/my-distro", 0755) == 0 || errno == EEXIST) &&
+	    (mkdir(LAYOUT_DIR, 0700) == 0 || errno == EEXIST)) {
+		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd >= 0) {
+			ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+			ok = close(fd) == 0 && ok;
+		}
+	}
+	if (ok && rename(tmp, path) == 0)
+		return;
+	unlink(tmp);
+	unlink(path);
+}
+
+/* K on the X server: setxkbmap, then the group */
+static int set_layout(const struct kbd *k)
+{
+	const char *argv[16];
+	char store[KBD_MAX];
+
+	kbd_argv(k, "setxkbmap", argv, store, sizeof store);
+	if (!run_setxkbmap(argv, -1))
+		return 0;
+	XkbLockGroup(dpy, XkbUseCoreKbd, k->group);
+	XSync(dpy, False);
+	return 1;
+}
+
+/* The layout of the user name that is typed: theirs, or the system's (no
+ * user, an unknown one, none written down); a hint of it to say */
+static void layout_for_user(void)
+{
+	struct kbd k;
+	const char *name = "";
+	char label[KBD_MAX + 8];
+
+	if (user[0] && load_layout(user, &k))
+		name = user;
+	else if (!sys_ok)
+		return;                               /* (the system's: not known) */
+	else
+		k = sys_kbd;
+	if (kbd_known && !strcmp(kbd_user, name))
+		return;
+	if (!set_layout(&k))
+		return;
+	snprintf(kbd_user, sizeof kbd_user, "%s", name);
+	kbd_known = 1;
+	kbd_label(&k, label, sizeof label);
+	snprintf(kbd_text, sizeof kbd_text, "%s: %s", _("Keyboard layout"), label);
+	snprintf(kbd_hint, sizeof kbd_hint, "%s", kbd_text);
+}
+
 /*
  * Password check. /etc/shadow holds a hash like "$5$salt$hash" (SHA-256).
  * crypt() hashes what was typed with the same salt; same result = correct.
@@ -684,13 +863,18 @@ static void reader_enable(void)
 /* "User, anna" or "Password", after BEFORE ("Log in. User, anna") */
 static void say_focus(const char *before)
 {
-	char said[256];
+	char said[512];
 
-	if (!reader_on())
+	if (!reader_on()) {
+		kbd_hint[0] = '\0';
 		return;
-	snprintf(said, sizeof said, "%s%s%s%s%s", before ? before : "", before ? ". " : "",
+	}
+	/* (1.16.0) a layout set since the last time: "Keyboard layout: de" */
+	snprintf(said, sizeof said, "%s%s%s%s%s%s%s", before ? before : "", before ? ". " : "",
+	         kbd_hint, kbd_hint[0] ? ". " : "",
 	         focus == F_USER ? _("User") : _("Password"), focus == F_USER ? ", " : "",
 	         focus == F_USER ? (user[0] ? user : _("empty")) : "");
+	kbd_hint[0] = '\0';
 	speech_say(said);
 }
 
@@ -727,6 +911,7 @@ static void reader_toggle(void)
 
 static void show(void)
 {
+	layout_for_user();                       /* (1.16.0) the name filled in: its layout */
 	XMapRaised(dpy, win);
 	XSync(dpy, False);
 	grab_keyboard();
@@ -864,6 +1049,10 @@ static void run_session(struct passwd *pw)
 			waitpid(killer, NULL, 0);
 	}
 	XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
+	/* (1.16.0) the layout they left the X server with: theirs next time; for
+	 * now it is not the system's (the next name chosen sets one) */
+	save_layout(name);
+	kbd_known = 0;
 }
 
 static void submit(void)
@@ -974,6 +1163,8 @@ static void key(XKeyEvent *e)
 		/* the letter, in the user name only */
 		said_letter = typed[0] >= 0x20 && typed[0] != 0x7f;
 	}
+	if (focus == F_PASS && was == F_USER)
+		layout_for_user();                   /* (1.16.0) the user's layout, before the password */
 	redraw();
 	if (error[0] && reader_on())
 		speech_say(error);
@@ -1002,6 +1193,8 @@ static void click(int x, int y)
 		kill(1, SIGUSR2);                    /* our init: USR2 = power off */
 	else if (inside(&r_keyboard, x, y))
 		toggle_keyboard();
+	if (focus == F_PASS && was == F_USER)
+		layout_for_user();                   /* (1.16.0) */
 	redraw();
 	if (error[0] && reader_on())
 		speech_say(error);
@@ -1070,6 +1263,15 @@ int main(int argc, char **argv)
 	reader_setup();
 	if (!once)
 		first_boot_setup();
+	{                                        /* (1.16.0) the system's layout, to come back to */
+		char label[KBD_MAX + 8];
+
+		sys_ok = layout_now(&sys_kbd);
+		if (sys_ok) {
+			kbd_label(&sys_kbd, label, sizeof label);
+			snprintf(kbd_text, sizeof kbd_text, "%s: %s", _("Keyboard layout"), label);
+		}
+	}
 	default_user();
 	load_theme();
 	show();
