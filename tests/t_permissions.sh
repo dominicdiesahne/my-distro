@@ -14,6 +14,9 @@
 # set back by the right one, a count's file that makes no sense; built
 # with a wait unit of 0.1 s instead of 1 s (-DUNIT_MS=100, which only a
 # build with -DOWNER takes).
+# (1.16.0) my-run names the sandbox's program to bubblewrap
+# (MY_RUN_PROGRAM), and "my-run --as NAME [--cwd DIR]" (the screen reader's
+# restart of a script given as code) starts a command with NAME's permissions.
 # That root owns the files, that a user can't write them and the setuid
 # part are only checked on the live system (tests/t_live.py).
 set -u
@@ -233,6 +236,22 @@ else
 fi
 has  "--sync made the starter" "$W/home/.local/share/my-run/bin/fakeprog" "exec /usr/bin/my-run"
 case $(myrun fakeprog) in BWRAP*) ok "my-run: the brought-over line applies" ;; *) bad "my-run: the brought-over line doesn't apply" ;; esac
+
+# (1.16.0) bubblewrap names the program whose permissions the sandbox has
+# (MY_RUN_PROGRAM, for the screen reader), and "my-run --as NAME [--cwd DIR]"
+# starts another command with them (the reader: python3 -c CODE in the
+# sandbox of the script that started it)
+case $(myrun fakeprog) in *"--setenv MY_RUN_PROGRAM fakeprog "*) ok "my-run: the sandbox names its program (MY_RUN_PROGRAM)" ;;
+	*) bad "my-run: no MY_RUN_PROGRAM in bubblewrap's command line" ;; esac
+case $(myrun --as fakeprog /bin/echo hi) in "BWRAP "*"--setenv MY_RUN_PROGRAM fakeprog "*" /bin/echo hi") ok "my-run --as: the command in the sandbox of NAME" ;;
+	*) bad "my-run --as: not in NAME's sandbox ($(myrun --as fakeprog /bin/echo hi))" ;; esac
+case $(myrun --as fakeprog --cwd /some/dir /bin/echo hi) in *" /bin/sh -c "*" /some/dir /bin/echo hi") ok "my-run --as --cwd: started in DIR inside the sandbox" ;;
+	*) bad "my-run --as --cwd: $(myrun --as fakeprog --cwd /some/dir /bin/echo hi)" ;; esac
+mkdir -p "$W/there"
+same "my-run --as a name without a line: as it is, in DIR" "$(myrun --as nolineprog --cwd "$W/there" /bin/sh -c pwd)" "$W/there"
+same "... a DIR that isn't there: the home folder" "$(myrun --as nolineprog --cwd "$W/nothing" /bin/sh -c pwd)" "$W/home"
+same "my-run --as: not a path as the name (2)" "$(HOME=$W/home sh "$W/my-run" --as a/b /bin/true 2>/dev/null; echo $?)" 2
+same "my-run --as: not without a command (2)" "$(HOME=$W/home sh "$W/my-run" --as fakeprog 2>/dev/null; echo $?)" 2
 
 # An old file that would give back what root's file takes: root's counts
 echo "fakeprog camera=yes" >"$W/home/.config/my-distro/permissions"

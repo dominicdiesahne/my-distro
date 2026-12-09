@@ -96,6 +96,32 @@ if [ "$1" = --guarded ]; then
 	guarded=$1
 	prog=$(basename "$1")
 	shift
+elif [ "$1" = --as ]; then
+	# --as NAME [--cwd DIR] PROGRAM ARGS (1.16.0, for the screen reader):
+	# PROGRAM with the permissions of NAME, in DIR (as the sandbox sees it;
+	# the home folder if it isn't there). The reader starts a program again
+	# so that a script running as "python3 -c CODE" comes back in the
+	# sandbox of the program that started it (bubblewrap's MY_RUN_PROGRAM).
+	# It gives nothing away: a name without a permissions line starts
+	# PROGRAM as it is, which anyone may do anyway.
+	case $2 in "" | */* | .*) echo "my-run: --as needs a program's name" >&2; exit 2 ;; esac
+	prog=$2
+	shift 2
+	cwd=""
+	if [ "$1" = --cwd ]; then
+		cwd=$2
+		shift 2
+	fi
+	[ $# -gt 0 ] || { echo "usage: my-run --as NAME [--cwd DIR] PROGRAM [ARGS]" >&2; exit 2; }
+	case $1 in
+	*/*) r=$1 ;;
+	*) r=$(real "$1") || r="" ;;
+	esac
+	case $r in /*) shift; set -- "$r" "$@" ;; esac
+	if [ -n "$cwd" ]; then
+		# shellcheck disable=SC2016 # (the sh -c script's own $0, $@)
+		set -- /bin/sh -c 'cd -- "$0" 2>/dev/null || cd; exec "$@"' "$cwd" "$@"
+	fi
 elif [ "$1" = --menu ]; then
 	cmd=$2
 	# the program: the command's first word ("chromium", "mpv ...")
@@ -216,11 +242,18 @@ if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
 	[ -S "$s" ] && reader="$reader --setenv AT_SPI_BUS_ADDRESS unix:path=$s"
 	reader="$reader --setenv MY_READER_RUNS 1"
 	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
+	# 1.16.0: and GTK 2's (gail and the at-spi bridge's GTK 2 module, which
+	# GTK 2 loads only when told; GTK 3 and 4 don't read GTK2_MODULES)
+	reader="$reader --setenv GTK2_MODULES gail:atk-bridge"
 fi
 # 1.9.0: which sandbox this is, for the screen reader, which starts a
 # Chromium that was open before it again the same way (my-reader.c,
 # sandbox_mark): "permissions", or my-sandbox's options
 mark=${sbox:-permissions}
+# 1.16.0: and whose permissions it has (the reader starts a script that
+# runs as "python3 -c CODE" again with them: my-run --as)
+progmark="--setenv MY_RUN_PROGRAM $prog"
+case $prog in "" | *[!A-Za-z0-9._+-]*) progmark="" ;; esac
 
 # shellcheck disable=SC2086 # the lists above are meant to be split
 exec bwrap \
@@ -234,5 +267,5 @@ exec bwrap \
 	$home_args $guard_args \
 	--unshare-user-try --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
 	$net --die-with-parent \
-	--setenv HOME "$HOME" --setenv MY_RUN_SANDBOX "$mark" --chdir "$HOME" \
+	--setenv HOME "$HOME" --setenv MY_RUN_SANDBOX "$mark" $progmark --chdir "$HOME" \
 	"$@"

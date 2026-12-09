@@ -256,21 +256,34 @@ mkdir -p "${LIST%/*}" &&
 # found. Naming the libraries itself still counts. A guarded script counts
 # by the programs it names (# my-guard-also:; the closed ones, from their
 # place in .my-guard) and by the libraries its text names.
+# 1.16.0: GTK 2 programs too when GTK 2's at-spi module is there, and those
+# that need a terminal's library (VTE) as "PATH terminal": the reader starts
+# such a one again only if it holds no terminal (my-power libs; guard-libs).
+# The reader now asks the running program first (its /proc/PID/maps, through
+# my-power libs for a guarded one); this list is what it goes by when that
+# can't be read.
 ACCESSIBLE=$R/var/lib/my-guard/accessible
 GLIBS=$R/usr/lib/my-distro/guard-libs
 [ -f "$GLIBS" ] || GLIBS=/usr/lib/my-distro/guard-libs
 command -v python3 >/dev/null 2>&1 || GLIBS=""     # (then only the old rule)
 
 # names_talk FILE: does FILE name the libraries of GTK, at-spi or Qt itself?
+# (1.16.0: GTK 2's too, if its at-spi module is there)
+gtk2=""
+for d in lib usr/lib lib64 usr/lib64; do
+	[ -f "$R/$d/gtk-2.0/modules/libatk-bridge.so" ] && gtk2="-e libgtk-x11-2.0.so"
+done
 names_talk() {
+	# shellcheck disable=SC2086 # ($gtk2: one more pattern, or none)
 	grep -qs -e libgtk-3.so -e libgtk-4.so -e libatk-bridge-2.0.so -e libatspi.so \
-		-e libQt5Gui.so -e libQt6Gui.so "$1"
+		-e libQt5Gui.so -e libQt6Gui.so $gtk2 "$1"
 }
 
 # libs_talk FILE...: do the libraries of the programs FILE... (full names)
-# include one that talks to the accessibility bus?
+# include one that talks to the accessibility bus? (1.16.0) Prints guard-libs'
+# answer ("libgtk-3.so.0", "libgtk-3.so.0 terminal")
 libs_talk() {
-	[ -n "$GLIBS" ] && [ $# -gt 0 ] && python3 -I "$GLIBS" "${R:-/}" "$@" >/dev/null 2>&1
+	[ -n "$GLIBS" ] && [ $# -gt 0 ] && python3 -I "$GLIBS" "${R:-/}" "$@" 2>/dev/null
 }
 
 # also_files SCRIPT: the programs the guarded script SCRIPT names
@@ -297,11 +310,15 @@ if [ -d "${ACCESSIBLE%/*}" ]; then
 		[ -L "$s" ] && s=$R$(readlink "$s")      # (a link: its full target, see put)
 		[ -f "$s" ] || continue
 		if [ "$(head -c 2 "$s" 2>/dev/null)" = "#!" ]; then
-			names_talk "$s" || libs_talk $(also_files "$s") || continue
+			# shellcheck disable=SC2046 # (the programs it names, one word each)
+			if names_talk "$s"; then a=yes; else a=$(libs_talk $(also_files "$s")) || continue; fi
 		else
-			names_talk "$s" || libs_talk "$s" || continue
+			if names_talk "$s"; then a=yes; else a=$(libs_talk "$s") || continue; fi
 		fi
-		echo "${g#"$R"}"
+		case $a in
+		*" terminal") echo "${g#"$R"} terminal" ;;
+		*) echo "${g#"$R"}" ;;
+		esac
 	done > "$ACCESSIBLE.new"
 	chmod 644 "$ACCESSIBLE.new" && mv -f "$ACCESSIBLE.new" "$ACCESSIBLE"
 fi
