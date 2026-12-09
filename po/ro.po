@@ -391,6 +391,9 @@ msgstr "Conectat la %s"
 msgid "Connected."
 msgstr "Conectat."
 
+msgid "Connecting (old protocol, SMB 1)…"
+msgstr "Se conectează (protocol vechi, SMB 1)…"
+
 msgid "Connecting…"
 msgstr "Se conectează…"
 
@@ -954,6 +957,12 @@ msgstr "OK"
 
 msgid "Ocean"
 msgstr "Ocean"
+
+msgid "Old protocol, SMB 1"
+msgstr "Protocol vechi, SMB 1"
+
+msgid "Old protocol, SMB 1: this server speaks nothing newer. It is not encrypted and less safe."
+msgstr "Protocol vechi, SMB 1: acest server nu cunoaște nimic mai nou. Nu este criptat și este mai puțin sigur."
 
 msgid "On"
 msgstr "Pornit"
