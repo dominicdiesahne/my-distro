@@ -117,6 +117,7 @@ for i in range(5):
         vm.keys('ctrl-u'); time.sleep(0.5)
         vm.keys('ctrl-d'); time.sleep(5)
     vm.type('root\n'); time.sleep(5); vm.type('root\n'); time.sleep(8)
+    vm.console_us()
     # a root shell on the serial line, with it as its terminal (my-install
     # reads from /dev/tty)
     vm.type("setsid sh -c 'exec sh -i <>/dev/ttyS0 >&0 2>&1' &\n"); time.sleep(5)

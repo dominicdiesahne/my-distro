@@ -123,6 +123,18 @@ class VM:
             self.monitor('sendkey ' + k)
             time.sleep(0.05)
 
+    def console_us(self):
+        """(1.16.0) a text console has the system's layout (German in the
+        tests), and type() sends US keys ("/" would type "-"): after a login
+        on it, "my-console-keymap us", typed as on the German layout (y on
+        z's key, - on /'s), then as on US (where the first was nonsense)"""
+        for k in 'm z slash c o n s o l e slash k e z m a p spc u s ret'.split():
+            self.monitor('sendkey ' + k)
+            time.sleep(0.05)
+        time.sleep(3)
+        self.type('my-console-keymap us\n')
+        time.sleep(3)
+
     def shot(self, png):
         ppm = png + '.ppm'
         self.monitor('screendump ' + ppm); time.sleep(1.5)

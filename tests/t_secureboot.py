@@ -82,6 +82,7 @@ def console_login(tries=4):
             vm.keys('ctrl-d'); time.sleep(5)     # ends it; a failed login waits 3 s
         password = 'wrong' if LOGIN_FAIL_FIRST and i == 0 else 'root'
         vm.type('root\n'); time.sleep(5); vm.type(password + '\n'); time.sleep(8)
+        vm.console_us()
         mark = 'LOGIN-OK-%d' % i
         vm.type('echo %s >/dev/ttyS0\n' % mark)
         try:
