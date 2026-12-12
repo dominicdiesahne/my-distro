@@ -2793,7 +2793,45 @@ time.sleep(90)
 check('... the password typed on it: logged in', 'echo STATE=$(cat /run/my-login/0) WM=$(pidof openbox | wc -w)',
       'STATE=dominic WM=1')
 check('... and his session has his layout', as_user('setxkbmap -query | grep ^layout | tr -s " "'), 'layout: us')
-vm.run(as_user('setxkbmap ' + layout0), 30)
+# (1.17.0) while the session runs, the text consoles follow its layout (my-login
+# loads the current group's with my-console-keymap, only one of the setup's:
+# /run/my-login/kbd-0 is its wish, console-layout what is loaded), and the
+# layout is written down whenever it changes, not only at logout (a crash
+# leaves the last one). "us" since the login (the o umlaut's key types ";" on
+# console 3), then "fr", "de,us" on group 1 ("us"), "se" (no console keymap:
+# the system's). After the logout the consoles have the system's again; the
+# login screen has his "us" for the password, the user name field the system's.
+CON = ('echo K=[$(cat /run/my-login/kbd-0 2>/dev/null)] C=[$(cat /run/my-login/console-layout)] '
+       'F=$(grep -c "^layout: %s$" /var/lib/my-distro/layouts/dominic) '
+       'G=$(grep "^group" /var/lib/my-distro/layouts/dominic | tr -d " ")')
+check('(1.17.0) his session on "us": the consoles have it too', CON % 'us', 'K=[us] C=[us] F=1 G=group:0')
+vt3_reader()
+for k in ('semicolon', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+check('... console 3: the o umlaut\'s key types ";"', TYPED, 'TYPED=3b0a')
+vm.run('rm -f /tmp/vt3.typed; chvt 7; sleep 3', 30)
+vm.run(as_user('setxkbmap fr'), 30)
+time.sleep(4)
+check('... setxkbmap fr in the session: written down at once, the consoles fr', CON % 'fr', 'K=[fr] C=[fr] F=1 G=group:0')
+vm.run(as_user('setxkbmap de,us -option grp:alt_shift_toggle; python3 /tmp/lockgrp.py 1'), 30)
+time.sleep(4)
+check('... "de,us" on group 1: the group written down, the consoles us', CON % 'de,us', 'K=[us] C=[us] F=1 G=group:1')
+vm.run(as_user('setxkbmap -layout se -option ""'), 30)
+time.sleep(4)
+check('... "se" (no console keymap of ours): the consoles the system\'s', CON % 'se', 'K=[] C=[] F=1 G=group:0')
+vm.run(as_user('setxkbmap us'), 30)
+time.sleep(3)
+vm.run(as_user('openbox --exit'), 30)
+time.sleep(25)
+check('... logged out: the consoles the system\'s again, "us" written down', CON % 'us', 'K=[] C=[] F=1 G=group:0')
+check('... the German keymap loaded (the euro sign on a key)',
+      '[ "$(dumpkeys -C /dev/tty2 2>/dev/null | grep -c -i -e euro -e "u+20ac")" -gt 0 ] && echo EURO=yes', 'EURO=yes')
+check('(1.17.0) the login screen: his layout for the password', LAY, 'L=layout: us')
+vm.keys('shift-tab'); time.sleep(3)
+check('... the user name field: the system\'s', LAY, 'L=layout: de')
+vm.keys('tab'); time.sleep(3)
+check('... the password again: his', LAY, 'L=layout: us')
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak /var/lib/my-distro/login-reader '
        '/var/lib/my-distro/layouts/dominic', 30)
 

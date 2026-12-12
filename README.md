@@ -756,6 +756,24 @@ dead keys, so there they make only what the kernel's own table has (é è ê
 ñ ... , the Latin-1 letters). Before 1.16.0 it had kbd's keymap without
 dead keys, in Latin-1.
 
+(1.17.0) **The text console follows your session's layout.** If you
+switch the layout in your session (`setxkbmap us`, or the key that
+switches between the groups of `de,us`), Ctrl+Alt+F1 now has that layout
+too while your session runs, and the system's again when it ends. Until
+1.16.0 it always had the system's. Loading a console keymap needs root, so
+the login screen does it (`my-login`, which runs as root and is connected
+to your X server): once a second it looks whether the layout or the group
+changed, and runs `my-console-keymap` with the current group's layout
+(`de,us` on `us`: `us`; a variant like `nodeadkeys` doesn't count). A
+session can't choose any other keymap: only a name of lower-case letters
+whose file is in `/usr/share/my-distro/keymaps` (the layouts the setup
+offers) is taken, and `my-console-keymap` checks it again. A layout
+without such a file (`se`) gives the console the system's layout. The
+keymap belongs to all consoles at once, so with two sessions (*Switch
+user*) the one whose layout changed last has it; when it ends, the other's
+comes back (`/run/my-login/kbd-N`: what the session on display :N wants,
+`/run/my-login/console-layout`: what is loaded, empty for the system's).
+
 (1.16.0) **The login screen has your keyboard layout.** If you switch the
 layout in a session (`setxkbmap de,us`, or the key that switches between
 the groups of such a layout), the login screen used to have the system's
@@ -775,9 +793,16 @@ and `_-+.,:()`, one word, up to 127 characters), a group from 0 to 3 below
 the number of layouts, no odd line; one odd line and the whole file is
 unused. The options `srvrkeys:` are left out (they could take away
 Ctrl+Alt+F1..F12). `setxkbmap` is started without a shell and for 3 seconds
-at most. The user name field is typed on whichever layout is set at that
-moment. See [Limitations](#limitations) for when it isn't written down.
+at most. See [Limitations](#limitations) for when it isn't written down.
 (`login/xkb-layouts.h`.)
+
+(1.17.0) The layout is also written down when you log in and every time
+it or the group changes in your session (the login screen looks once a
+second), not only when the session ends. So after a crash, a power cut or
+a reboot with the session open, the login screen still has the layout you
+last used. (1.17.0) The user name field has the system's layout: when it
+gets the focus (a click, Tab), the system's is set again, so a name is
+always typed on the same layout, not on the last user's.
 
 (1.16.0) **The password screen's group.** With a layout like `de,us` and a
 switch key, the permissions' password screen used to start on `de` even if
@@ -2184,7 +2209,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-record`, `my-camera` | Screen recording, webcam |
 | `desktop/overlay/usr/sbin/my-install` | Installer (shell script) |
 | `desktop/overlay/usr/sbin/my-mkinitramfs`, `usr/lib/my-distro/initramfs-init` | Start-up system of encrypted installations |
-| `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's) |
+| `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's); (1.17.0) `my-login` runs it with a session's layout while the session runs |
 | `desktop/overlay/usr/lib/my-distro/crash`, `etc/sysctl.d/50-my-distro.conf` | Crash reports, kernel settings (hardening) |
 | `desktop/overlay/usr/bin/my-sandbox`, `my-hibernate`, `my-switch-user` | Sandbox, hibernate, switch user |
 | `desktop/overlay/etc/init.d/S03audit`, `S50crond`, `etc/audit/` | Audit log, scheduled tasks |
@@ -2218,7 +2243,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
-| `login/xkb-layouts.h` | (1.16.0) A user's keyboard layout for the login screen: how `my-login` writes it down (`/var/lib/my-distro/layouts/NAME`) and reads it back (names checked, no `srvrkeys:`), the `setxkbmap` arguments |
+| `login/xkb-layouts.h` | (1.16.0) A user's keyboard layout for the login screen: how `my-login` writes it down (`/var/lib/my-distro/layouts/NAME`) and reads it back (names checked, no `srvrkeys:`), the `setxkbmap` arguments; (1.17.0) the session's layout for the text consoles (one of the setup's only) |
 | `login/utf8-keys.h` | (1.15.0) Passwords typed as UTF-8 on the login screen, the screen lock and the permissions' password screen: Xlib's input method, whole characters, a dot each |
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
@@ -2326,7 +2351,7 @@ bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
-bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; my-login.c builds; no VM, no root
+bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
@@ -2400,8 +2425,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - (1.16.0) Passwords beyond ASCII (ä ö ü ß €) work on the login screen,
   the screen lock, the permissions' password screen, the desktop's windows
   and the text console (Ctrl+Alt+F1, recovery mode, the disk's passphrase
-  prompt). What is left: the console has the system's layout, not one a
-  user switched to in a session with `setxkbmap`; the passphrase prompt keeps the layout chosen at
+  prompt). What is left: (1.17.0) the console follows a session's layout
+  only for the layouts the setup offers (others give it the system's), one
+  layout at a time (the current group's, without its variant), and with
+  two sessions the one whose layout changed last, not the one in front; a
+  console login keeps whatever is loaded when a session starts or ends;
+  the passphrase prompt keeps the layout chosen at
   installation (a later change in *Users and system* doesn't reach it).
   On the console Shift+AltGr (the fourth level, ẞ on the German layout)
   types nothing, Caps Lock doesn't make capitals of letters beyond Latin-1
@@ -2413,16 +2442,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   layout). At the passphrase prompt the dead keys make only Latin-1
   letters. A layout set by hand that the setup doesn't offer gets kbd's
   keymap of that name, or the US layout.
-- (1.16.0) The login screen has a user's layout from the time their
-  session ended normally: it is written down then (a power cut, a crash or
-  a reboot with the session open writes nothing, and the one before stays),
-  and not before the user has logged in once on 1.16.0. A layout changed
+- (1.16.0) The login screen has a user's layout from the last time it was
+  written down: (1.17.0) at login and within a second of a change in the
+  session, so a crash or a power cut loses at most a change made in the
+  last second; nothing before the user has logged in once. A layout changed
   by a program of the session is taken as it is (names checked, nothing
-  else). The user name is typed on the layout that is set when you type it
-  (the system's, or the last user's: it is set again when the focus goes to
-  the password), which only matters for keys that differ between layouts.
-  The same on a *Switch user* screen (its own X server, its own system
-  layout to come back to).
+  else). The same on a *Switch user* screen (its own X server, its own
+  system layout to come back to).
 - (1.15.0) The digital microphones, and often the speakers, of newer Intel
   laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
   SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM

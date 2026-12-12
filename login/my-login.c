@@ -54,6 +54,19 @@
  * group before the password is typed, shows "Keyboard layout: de" above
  * the password and says it. An unknown user, or none written down yet: the
  * system's layout (the one the X server started with).
+ *
+ * (1.17.0) It is written down at login too, and every time the layout or
+ * the group changes during the session (looked at once a second: the root
+ * window's _XKB_RULES_NAMES, which setxkbmap sets, and XkbGetState), so a
+ * crash or a power cut leaves the last one. The text consoles follow it:
+ * the current group's layout, if it is one of the setup's (a keymap in
+ * /usr/share/my-distro/keymaps), is loaded with my-console-keymap while the
+ * session runs, and the system's again when it ends. The keymap belongs to
+ * all consoles at once, so with two sessions (Switch user) the one whose
+ * layout changed last has it: /run/my-login/kbd-N says what display :N's
+ * session wants, /run/my-login/console-layout what is loaded ("": the
+ * system's). Only this program (root) sets it, only with such a name.
+ * The user name field has the system's layout (when it gets the focus).
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -77,6 +90,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -92,6 +106,8 @@
 #define LOGIN_READER "/var/lib/my-distro/login-reader"
 #define LAYOUT_DIR   "/var/lib/my-distro/layouts"      /* (1.16.0) NAME: the layout */
 #define SETXKBMAP    "/usr/bin/setxkbmap"
+#define CONSOLE_KEYMAP "/usr/sbin/my-console-keymap"           /* (1.17.0) */
+#define CONSOLE_MAPS   "/usr/share/my-distro/keymaps"          /* its layouts */
 
 #define CARD_W    380
 #define CARD_H    400
@@ -610,14 +626,14 @@ static void default_user(void)
 /* --- The user's keyboard layout (1.16.0) ------------------------------------- */
 
 
-/* setxkbmap with ARGV (3 seconds at most; no shell); its output to OUT_FD
+/* PATH with ARGV (SECS seconds at most; no shell); its output to OUT_FD
  * (-1: none); 1: it ended well */
-static int run_setxkbmap(const char **argv, int out_fd)
+static int run_prog(const char *path, const char **argv, int out_fd, unsigned secs)
 {
 	int st;
 	pid_t pid;
 
-	if (access(SETXKBMAP, X_OK) != 0)
+	if (access(path, X_OK) != 0)
 		return 0;
 	pid = fork();
 	if (pid == 0) {
@@ -627,13 +643,19 @@ static int run_setxkbmap(const char **argv, int out_fd)
 		    dup2(null, 2) != 2)
 			_exit(1);
 		signal(SIGALRM, SIG_DFL);
-		alarm(3);
-		execv(SETXKBMAP, (char *const *)argv);
+		alarm(secs);
+		execv(path, (char *const *)argv);
 		_exit(127);
 	}
 	if (pid < 0)
 		return 0;
 	return waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+/* setxkbmap (3 seconds at most) */
+static int run_setxkbmap(const char **argv, int out_fd)
+{
+	return run_prog(SETXKBMAP, argv, out_fd, 3);
 }
 
 /* The layout the X server has now (setxkbmap -query, the current group)
@@ -697,19 +719,21 @@ static int load_layout(const char *name, struct kbd *k)
 	return kbd_parse(k, text);
 }
 
-/* Writes down the layout the X server has now as NAME's (when their
- * session ended); not usable now: an old one is taken away */
-static void save_layout(const char *name)
+/* Writes down the layout the X server has now as NAME's (at login, when it
+ * changes in their session and when it ended) and puts it into K; not
+ * usable now: an old one is taken away (0) */
+static int save_layout(const char *name, struct kbd *k)
 {
 	char path[PATH_MAX], tmp[PATH_MAX + 8], text[KBD_FILE_MAX];
-	struct kbd k;
-	int fd, ok = 0;
+	int fd, ok = 0, now;
 
+	kbd_clear(k);
 	if (!layout_path(name, path, sizeof path))
-		return;
+		return 0;
 	snprintf(tmp, sizeof tmp, "%s.new", path);
 	unlink(tmp);
-	if (layout_now(&k) && kbd_format(&k, text, sizeof text) &&
+	now = layout_now(k);
+	if (now && kbd_format(k, text, sizeof text) &&
 	    (mkdir("/var/lib/my-distro", 0755) == 0 || errno == EEXIST) &&
 	    (mkdir(LAYOUT_DIR, 0700) == 0 || errno == EEXIST)) {
 		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -719,9 +743,109 @@ static void save_layout(const char *name)
 		}
 	}
 	if (ok && rename(tmp, path) == 0)
-		return;
+		return 1;
 	unlink(tmp);
 	unlink(path);
+	return now;
+}
+
+/* (1.17.0) The text consoles' layout. LAYOUT: what this display's session
+ * wants now (checked: kbd_console), NULL or "": none (no session, or a
+ * layout the consoles have no keymap for). Then the consoles get the one
+ * of the session whose wish is the newest (/run/my-login/kbd-N), or the
+ * system's; my-console-keymap runs only when that is another one than is
+ * loaded. One my-login at a time (flock). */
+static void console_follow(const char *layout)
+{
+	char path[64], line[64], best[KBD_CON_MAX] = "", now[KBD_CON_MAX + 2];
+	struct timespec bt = { 0, 0 };
+	struct stat sb;
+	FILE *f;
+	int lock;
+
+	mkdir("/run/my-login", 0755);
+	lock = open("/run/my-login/console.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (lock >= 0 && flock(lock, LOCK_EX) != 0) {
+		close(lock);
+		lock = -1;
+	}
+	snprintf(path, sizeof path, "/run/my-login/kbd-%d", display_no);
+	if (layout && layout[0] && kbd_console_ok(layout, CONSOLE_MAPS) && (f = fopen(path, "w"))) {
+		fprintf(f, "%s\n", layout);
+		fclose(f);
+	} else {
+		unlink(path);
+	}
+	for (int n = 0; n <= 9; n++) {
+		snprintf(path, sizeof path, "/run/my-login/kbd-%d", n);
+		if (lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode))
+			continue;
+		read_line(path, line, sizeof line);
+		if (!kbd_console_ok(line, CONSOLE_MAPS))
+			continue;
+		if (best[0] && (sb.st_mtim.tv_sec < bt.tv_sec ||
+		                (sb.st_mtim.tv_sec == bt.tv_sec && sb.st_mtim.tv_nsec < bt.tv_nsec)))
+			continue;
+		snprintf(best, sizeof best, "%.15s", line);   /* (checked: 15 at most) */
+		bt = sb.st_mtim;
+	}
+	read_line("/run/my-login/console-layout", now, sizeof now);
+	if (strcmp(best, now)) {
+		const char *argv[] = { "my-console-keymap", best[0] ? best : NULL, NULL };
+
+		/* (the system's: no argument, it reads 00-keyboard.conf) */
+		run_prog(CONSOLE_KEYMAP, argv, -1, 20);
+		if ((f = fopen("/run/my-login/console-layout", "w"))) {
+			fprintf(f, "%s\n", best);
+			fclose(f);
+		}
+	}
+	if (lock >= 0)
+		close(lock);
+}
+
+/* (1.17.0) While NAME's session runs (once a second; START: at login): if
+ * the layout or the group changed, it is written down and the consoles
+ * follow it */
+static void follow_session(const char *name, int start)
+{
+	static unsigned char names[KBD_FILE_MAX];
+	static unsigned long names_len;
+	static int group = -1;
+	static char con[KBD_CON_MAX];
+	unsigned char *data = NULL;
+	unsigned long n = 0, after = 0;
+	Atom type, rules = XInternAtom(dpy, "_XKB_RULES_NAMES", False);
+	XkbStateRec st;
+	struct kbd k;
+	char want[KBD_CON_MAX];
+	int fmt, g = -1, changed = start;
+
+	if (XkbGetState(dpy, XkbUseCoreKbd, &st) == Success)
+		g = st.group;
+	if (XGetWindowProperty(dpy, root, rules, 0, KBD_FILE_MAX / 4, False, AnyPropertyType, &type,
+	                       &fmt, &n, &after, &data) != Success || fmt != 8)
+		n = 0;
+	if (n > sizeof names)
+		n = sizeof names;
+	if (g != group || n != names_len || (n && memcmp(names, data, n)))
+		changed = 1;
+	group = g;
+	names_len = n;
+	if (n)
+		memcpy(names, data, n);
+	if (data)
+		XFree(data);
+	if (!changed)
+		return;
+	if (save_layout(name, &k))
+		kbd_console(&k, CONSOLE_MAPS, want, sizeof want);
+	else
+		want[0] = '\0';
+	if (start || strcmp(want, con)) {
+		snprintf(con, sizeof con, "%s", want);
+		console_follow(con);
+	}
 }
 
 /* K on the X server: setxkbmap, then the group */
@@ -738,16 +862,16 @@ static int set_layout(const struct kbd *k)
 	return 1;
 }
 
-/* The layout of the user name that is typed: theirs, or the system's (no
- * user, an unknown one, none written down); a hint of it to say */
-static void layout_for_user(void)
+/* The layout of WHO: theirs, or the system's (no user, an unknown one,
+ * none written down); a hint of it to say */
+static void layout_for(const char *who)
 {
 	struct kbd k;
 	const char *name = "";
 	char label[KBD_MAX + 8];
 
-	if (user[0] && load_layout(user, &k))
-		name = user;
+	if (who[0] && load_layout(who, &k))
+		name = who;
 	else if (!sys_ok)
 		return;                               /* (the system's: not known) */
 	else
@@ -761,6 +885,19 @@ static void layout_for_user(void)
 	kbd_label(&k, label, sizeof label);
 	snprintf(kbd_text, sizeof kbd_text, "%s: %s", _("Keyboard layout"), label);
 	snprintf(kbd_hint, sizeof kbd_hint, "%s", kbd_text);
+}
+
+/* The user name's layout (the focus goes to the password) */
+static void layout_for_user(void)
+{
+	layout_for(user);
+}
+
+/* (1.17.0) The system's layout, for typing a user name (the focus goes to
+ * that field): not the last user's */
+static void layout_for_name_field(void)
+{
+	layout_for("");
 }
 
 /*
@@ -1002,11 +1139,14 @@ static void run_session(struct passwd *pw)
 		_exit(127);
 	}
 	set_state(name);
+	if (pid > 0)
+		follow_session(name, 1);  /* (1.17.0) their layout: written down, the consoles' */
 	/* Wait for the logout. Every minute: count the time for parental
 	 * controls; 5 and 1 minutes before the end a notice, then the
 	 * session ends (TERM to all of its programs). */
 	for (int sec = 0; pid > 0 && waitpid(pid, NULL, WNOHANG) == 0; sec++) {
 		sleep(1);
+		follow_session(name, 0);         /* (1.17.0) a change of layout or group */
 		if (notice && notice_until && time(NULL) > notice_until) {
 			XUnmapWindow(dpy, notice);
 			XFlush(dpy);
@@ -1051,8 +1191,13 @@ static void run_session(struct passwd *pw)
 	XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
 	/* (1.16.0) the layout they left the X server with: theirs next time; for
 	 * now it is not the system's (the next name chosen sets one) */
-	save_layout(name);
+	{
+		struct kbd k;
+
+		save_layout(name, &k);
+	}
 	kbd_known = 0;
+	console_follow(NULL);    /* (1.17.0) the consoles: the system's (or another session's) */
 }
 
 static void submit(void)
@@ -1165,6 +1310,8 @@ static void key(XKeyEvent *e)
 	}
 	if (focus == F_PASS && was == F_USER)
 		layout_for_user();                   /* (1.16.0) the user's layout, before the password */
+	else if (focus == F_USER && was == F_PASS)
+		layout_for_name_field();             /* (1.17.0) the name on the system's */
 	redraw();
 	if (error[0] && reader_on())
 		speech_say(error);
@@ -1195,6 +1342,8 @@ static void click(int x, int y)
 		toggle_keyboard();
 	if (focus == F_PASS && was == F_USER)
 		layout_for_user();                   /* (1.16.0) */
+	else if (focus == F_USER && was == F_PASS)
+		layout_for_name_field();             /* (1.17.0) */
 	redraw();
 	if (error[0] && reader_on())
 		speech_say(error);
@@ -1219,6 +1368,7 @@ int main(int argc, char **argv)
 	display_name[strcspn(display_name, ".")] = '\0';
 	display_no = atoi(display_name + 1);
 	set_state("waiting");
+	console_follow(NULL);    /* (1.17.0) a session of ours that crashed: its wish is gone */
 	fd = ConnectionNumber(dpy);
 	fcntl(fd, F_SETFD, FD_CLOEXEC);          /* the session doesn't inherit it */
 	XSetErrorHandler(ignore_x_errors);

@@ -7,6 +7,7 @@
 #   PARSE: the layout it takes ("USABLE", or "none")
 #   ARGV:  the setxkbmap command line that sets it
 #   LABEL: the name shown and said ("de", "de (nodeadkeys)")
+#   CONSOLE: (1.17.0) the text consoles' layout for it, or "none"
 #   FILE:  the text it would write down for it
 # The file is user-written (a session can run setxkbmap with any text), so
 # odd names, extra words, too long values, groups beyond the layouts and
@@ -30,7 +31,7 @@ int main(void)
 	static char in[8192], out[KBD_MAX * 2];
 	struct kbd k;
 	const char *argv[16];
-	char store[KBD_MAX], text[KBD_FILE_MAX];
+	char store[KBD_MAX], text[KBD_FILE_MAX], con[KBD_CON_MAX];
 	size_t n = fread(in, 1, sizeof in - 1, stdin);
 
 	in[n] = '\0';
@@ -46,6 +47,10 @@ int main(void)
 	printf("\nGROUP %d\n", k.group);
 	kbd_label(&k, out, sizeof out);
 	printf("LABEL %s\n", out);
+	if (kbd_console(&k, getenv("MAPS"), con, sizeof con))
+		printf("CONSOLE %s\n", con);
+	else
+		puts("CONSOLE none");
 	if (kbd_format(&k, text, sizeof text))
 		printf("FILE %s", text), puts("END");
 	return 0;
@@ -53,6 +58,12 @@ int main(void)
 EOF
 gcc -Wall -Wextra -Werror -I"$SRC/login" -o "$W/kbd" "$W/kbd.c" || { echo "FAIL xkb-layouts.h doesn't build"; exit 1; }
 k() { printf '%b' "$1" | "$W/kbd"; }
+# (1.17.0) the consoles' keymaps (a pretend /usr/share/my-distro/keymaps):
+# de, us, fr; "dir.map" a folder, "link.map" a link to de.map
+export MAPS=$W/maps
+mkdir -p "$MAPS/dir.map"
+for m in de us fr; do echo "# base: i386/x" >"$MAPS/$m.map"; done
+ln -s de.map "$MAPS/link.map"
 
 # --- a usable file ----------------------------------------------------------
 GOOD='rules:      evdev\nmodel:      pc105\nlayout:     de,us\nvariant:    nodeadkeys,\noptions:    grp:alt_shift_toggle,srvrkeys:none,compose:ralt\ngroup:      1\n'
@@ -109,13 +120,39 @@ same "Windows line ends are fine" "$(k 'layout: de,us\r\ngroup: 1\r\n' | head -1
 same "a layout line indented by tabs after the colon is fine" "$(k 'layout:\t\tus\n' | head -1)" "PARSE usable"
 same "a name that merely starts like a key is not that key (layouts:)" "$(k 'layouts: us\n' | head -1)" "PARSE none"
 
+# --- (1.17.0) the text consoles' layout: one of the setup's, else none ------
+con() { same "$1" "$(k "$2" | sed -n 's/^CONSOLE //p')" "$3"; }
+con "the consoles get the current group's layout (de,us on group 1: us)" 'layout: de,us\ngroup: 1\n' us
+con "... on group 0: de" 'layout: de,us\ngroup: 0\n' de
+con "... a variant doesn't count (de nodeadkeys: de)" 'layout: de\nvariant: nodeadkeys\n' de
+con "... the group's own, not the first (fr,de on group 1: de)" 'layout: fr,de\ngroup: 1\n' de
+con "a layout without a console keymap (se): none (the system's)" 'layout: se\n' none
+con "... also as the current group (de,se on group 1)" 'layout: de,se\ngroup: 1\n' none
+con "a name with capitals (DE): none" 'layout: DE\n' none
+con "a name with a dot (de.map): none" 'layout: de.map\n' none
+con "a name with digits (us2): none" 'layout: us2\n' none
+con "a name with a parenthesis (de(nodeadkeys)): none" 'layout: de(nodeadkeys)\n' none
+con "a keymap that is a folder (dir): none" 'layout: dir\n' none
+con "a keymap that is a link (link): none" 'layout: link\n' none
+con "a name of 16 letters: none" 'layout: abcdefghijklmnop\n' none
+same "an odd file: nothing at all for the consoles either" "$(k 'layout: de;x\n' | grep -c CONSOLE)" 0
+
 # --- the code around it (my-login.c) -----------------------------------------
 L=$SRC/login/my-login.c
 has  "my-login uses the header" "$L" '#include "xkb-layouts.h"'
 has  "the file is opened without following links" "$L" 'O_RDONLY | O_NOFOLLOW'
-has  "setxkbmap is started without a shell (execv)" "$L" 'execv(SETXKBMAP'
-has  "... and bounded (alarm)" "$L" 'alarm(3)'
-has  "the layout is written down when the session ended" "$L" 'save_layout(name);'
+has  "programs are started without a shell (execv)" "$L" 'execv(path, (char \*const \*)argv)'
+has  "... and bounded (alarm)" "$L" 'alarm(secs)'
+has  "... setxkbmap for 3 seconds at most" "$L" 'run_prog(SETXKBMAP, argv, out_fd, 3)'
+has  "the layout is written down when the session ended" "$L" 'save_layout(name, &k);'
+has  "(1.17.0) ... at login" "$L" 'follow_session(name, 1);'
+has  "(1.17.0) ... and when it changes in the session (once a second)" "$L" 'follow_session(name, 0);'
+has  "(1.17.0) ... a change seen in _XKB_RULES_NAMES and the group" "$L" '"_XKB_RULES_NAMES"'
+has  "(1.17.0) the consoles get only a name kbd_console checked" "$L" 'kbd_console(&k, CONSOLE_MAPS, want'
+has  "(1.17.0) ... checked again before my-console-keymap gets it" "$L" 'kbd_console_ok(line, CONSOLE_MAPS)'
+has  "(1.17.0) ... the system's again when the session ends" "$L" 'console_follow(NULL);    /\* (1.17.0) the consoles'
+has  "(1.17.0) ... one my-login at a time" "$L" 'flock(lock, LOCK_EX)'
+has  "(1.17.0) the user name field gets the system's layout" "$L" 'layout_for_name_field();'
 has  "... in a folder of root's only (0700)" "$L" 'mkdir(LAYOUT_DIR, 0700)'
 has  "the group is locked after setxkbmap (XkbLockGroup)" "$L" 'XkbLockGroup(dpy, XkbUseCoreKbd'
 has  "the user's layout is set when the focus goes to the password" "$L" 'layout_for_user();'

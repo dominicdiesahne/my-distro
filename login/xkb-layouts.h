@@ -17,6 +17,8 @@
  *     options:    grp:alt_shift_toggle
  *     group:      1
  *
+ * (1.17.0: also at login and whenever the layout or the group changes during
+ * the session, so a crash or a power cut leaves the last one written down)
  * and when the user name is chosen on the login screen, it sets that
  * layout (setxkbmap, then XkbLockGroup) before the password is typed. No
  * file for the name (unknown user, never logged in, odd content): the
@@ -31,6 +33,9 @@
  * program is started without a shell (an argument vector), so a name could
  * not do more than be a name anyway.
  *
+ * (1.17.0) kbd_console(): the session's layout for the text consoles, only
+ * one of the setup's layouts (see there).
+ *
  * Included by my-login.c only; the test (tests/t_layouts.sh) includes it
  * too, so no X headers here.
  */
@@ -41,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define KBD_MAX 128             /* a name, with the '\0' */
 #define KBD_FILE_MAX 2048       /* a file of names, bytes */
@@ -194,7 +200,43 @@ static void kbd_label(const struct kbd *k, char *out, size_t len)
 
 	kbd_item(k->v[2], k->group, lay, sizeof lay);
 	kbd_item(k->v[3], k->group, var, sizeof var);
-	snprintf(out, len, "%s%s%s%s", lay, var[0] ? " (" : "", var, var[0] ? ")" : "");
+	snprintf(out, len, "%.60s%s%.60s%s", lay, var[0] ? " (" : "", var, var[0] ? ")" : "");
+}
+
+/*
+ * (1.17.0) The text console's layout for a session. my-login (root) runs
+ * my-console-keymap with it while the session runs, so it must be one the
+ * console has a keymap of ours for: lower-case letters only, 15 at most,
+ * and the file DIR/NAME.map (/usr/share/my-distro/keymaps: the setup's
+ * layouts) is there. Anything else: none (the system's layout).
+ */
+#define KBD_CON_MAX 16
+
+static int kbd_console_ok(const char *name, const char *dir)
+{
+	char path[512];
+	struct stat sb;
+	size_t n = strlen(name);
+
+	if (!n || n >= KBD_CON_MAX || strspn(name, "abcdefghijklmnopqrstuvwxyz") != n)
+		return 0;
+	snprintf(path, sizeof path, "%s/%s.map", dir, name);
+	return lstat(path, &sb) == 0 && S_ISREG(sb.st_mode);
+}
+
+/* The current group's layout of K ("de,us" on group 1: "us"; the variant
+ * doesn't count) into OUT if the console has it, else "" and 0 */
+static int kbd_console(const struct kbd *k, const char *dir, char *out, size_t len)
+{
+	char lay[KBD_MAX];
+
+	kbd_item(k->v[2], k->group, lay, sizeof lay);
+	if (!kbd_console_ok(lay, dir)) {
+		out[0] = '\0';
+		return 0;
+	}
+	snprintf(out, len, "%.15s", lay);           /* (checked: 15 at most) */
+	return 1;
 }
 
 #endif
