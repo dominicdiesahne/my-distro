@@ -2718,8 +2718,19 @@ check('(1.16.0) a share of an SMB 1-only server: mounted again with --smb1 after
 check('(1.16.0) ... the kernel spoke SMB 1 (vers=1.0) with it', 'echo $(dmesg | grep -o "less secure dialect vers=1.0" | head -1)',
       'less secure dialect vers=1.0')
 check('(1.16.0) ... and nothing is mounted from it', 'echo N=$(grep -c 10.0.2.202 /proc/mounts)', 'N=0')
+# (1.17.0) One that wants signed SMB 1 messages (smb1_fake.py --sign: it
+# checks the signature of each request after the sign-in and signs its
+# answers): listed as a user, every request signed right (tree connect,
+# open of the pipe, bind, share list: numbers 2, 4, 6, 8)
+vm.run('ip addr add 10.0.2.203/24 dev eth0; (python3 /tmp/smb1_fake.py 10.0.2.203 445 120 --sign --user anna:x '
+       '>/tmp/smb1s.log 2>&1 &); sleep 3', 30)
+check('(1.17.0) list-shares lists an SMB 1-only server that wants signed messages, as a user', as_user(
+      'L=$(echo x | /usr/lib/my-distro/list-shares --with-protocol 10.0.2.203 anna); R=$?; echo $L RC=$R'),
+      'protocol: SMB 1 files Public Docs RC=0', 60)
+check('(1.17.0) ... every request after the sign-in signed right', 'echo S=$(grep -c "signed request [0-9]* ok" '
+      '/tmp/smb1s.log) B=$(grep -c -e "bad signature" -e "unsigned request" /tmp/smb1s.log)', 'S=4 B=0')
 vm.run('killall my-share mount.cifs; ' + kill_f('smb1_fake') + '; ip addr del 10.0.2.202/24 dev eth0; '
-       'rm -f /tmp/share-dump /tmp/mount.log; true', 30)
+       'ip addr del 10.0.2.203/24 dev eth0; rm -f /tmp/share-dump /tmp/mount.log /tmp/smb1s.log; true', 30)
 vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
