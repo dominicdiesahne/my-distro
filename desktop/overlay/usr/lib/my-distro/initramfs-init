@@ -34,7 +34,18 @@ done
 # The desktop's keyboard layout, so the passphrase is typed the same way.
 # (1.16.0) Its keys are Unicode: the kernel starts the console in Unicode
 # mode (vt.default_utf8), which takes them and sends ä and € as UTF-8.
-[ -f /etc/keymap ] && loadkmap </etc/keymap
+# (1.17.0) The dead keys' whole table (kbd's loadkeys: loadkmap's format
+# has none, so they made only Latin-1 letters) and the Caps Lock light of
+# the console's Caps Lock (see my-console-keymap).
+if [ -f /etc/keymap ]; then
+	loadkmap </etc/keymap
+	[ -f /etc/keymap.compose ] && loadkeys -q -u /etc/keymap.compose
+	if [ -f /etc/keymap.led ]; then
+		for l in /sys/class/leds/*::capslock; do
+			[ -f "$l/trigger" ] && cat /etc/keymap.led >"$l/trigger"
+		done
+	fi
+fi
 
 # 1. The partition: its disk may take a few seconds to appear (USB, NVMe)
 dev=""
@@ -52,6 +63,9 @@ done
 # 2. The passphrase (cryptsetup asks 3 times, then we ask again)
 echo
 echo "This computer's disk is encrypted."
+# (1.17.0) The layout follows the system's, which may have changed since
+# the passphrase was chosen
+[ -f /etc/keymap.layout ] && echo "Keyboard layout: $(cat /etc/keymap.layout)"
 until cryptsetup open --tries 3 "$dev" "$NAME"; do
 	echo "Wrong passphrase. Try again."
 done

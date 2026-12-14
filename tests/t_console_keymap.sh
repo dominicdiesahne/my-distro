@@ -9,15 +9,22 @@
 # the first console in Unicode mode; a console an X server has in raw
 # mode is skipped), a layout we have no file for (kbd's keymap of that
 # name, else US), a bad name, a missing kbd keymap, no console, --bkeymap
-# (no console touched). That every layout the setup offers has a file and
-# my-setup, S01keymap and my-mkinitramfs run it; no command the image's
-# BusyBox lacks.
+# (no console touched); (1.17.0) the Caps Lock light's trigger and udev's
+# flag (kbd-shiftllock with our files, kbd-capslock with kbd's), and
+# --initramfs (the binary keymap, the compose lines only, the light). That
+# every layout the setup offers has a file and my-setup, S01keymap and
+# my-mkinitramfs run it (1.17.0: my-setup runs my-mkinitramfs when the
+# layout changes, which takes the system's layout, with loadkeys in the
+# initramfs for the dead keys' table); no command the image's BusyBox
+# lacks.
 # With the build output there (BUILD_OUT, default
 # ~/my-distro-build-hw/desktop-out): the files are what
 # desktop/make-console-keymaps.py makes now, tests/keymap_check.py (each
 # layout through the image's loadkeys: what X types on the first three
-# levels, the dead keys' table, the German keys) and my-console-keymap
-# --bkeymap with the image's loadkeys (ä, € as Unicode).
+# levels, the dead keys' table, the German keys, 1.17.0: Shift+AltGr,
+# Caps Lock's keymaps, the compose lines alone) and my-console-keymap
+# --bkeymap and --initramfs with the image's loadkeys (ä, € as Unicode,
+# ẞ on Shift+AltGr, Caps Lock, the compose lines).
 # What the kernel does with it (typing at the console login, the
 # password) is checked in tests/t_live.py.
 set -u
@@ -58,6 +65,10 @@ for f in qwertz/de-latin1 qwerty/us azerty/fr-latin1; do
 	echo "# kbd $f" | gzip >"$R/usr/share/keymaps/i386/$f.map.gz"
 done
 for n in 1 2 3 4 5 6; do ln -s /dev/null "$R/dev/tty$n"; done
+# a keyboard's Caps Lock light (1.17.0) and /run for udev's flag
+mkdir -p "$R/sys/class/leds/input0::capslock" "$R/run"
+echo kbd-capslock >"$R/sys/class/leds/input0::capslock/trigger"
+LED=$R/sys/class/leds/input0::capslock/trigger
 # fake programs: their arguments into $W/calls; loadkeys fails for
 # the names in $W/no-keymap, kbd_mode for the consoles in $W/raw
 cat >"$B/loadkeys" <<EOF
@@ -65,6 +76,7 @@ cat >"$B/loadkeys" <<EOF
 echo "loadkeys \$*" >>"$W/calls"
 for a; do grep -qx -- "\$a" "$W/no-keymap" 2>/dev/null && exit 1; done
 case " \$* " in *" -b "*) printf 'bkeymap' ;; esac
+case " \$* " in *" -t "*) printf 'keymaps 0-2\\nkeycode 1 = Escape\\ncompose U+0027 U+0065 to U+00E9\\n' ;; esac
 exit 0
 EOF
 cat >"$B/kbd_mode" <<EOF
@@ -94,6 +106,8 @@ same "... kbd's de-latin1, then ours, in Unicode, on the first console" "$(loads
 same "... consoles 1-6 in Unicode mode, UTF-8 line editing" \
 	"$(grep -c '^kbd_mode -u -C ' "$W/calls") $(grep -c '^stty -F .* iutf8$' "$W/calls")" "6 6"
 hasnt "... nothing of 7 and up (the X servers')" "$W/calls" 'tty[7-9]'
+same "... (1.17.0) the Caps Lock light follows our Caps Lock (shiftl's lock), udev's flag" \
+	"$(cat "$LED") $([ -f "$R/run/my-console-capslock" ] && echo flag)" "kbd-shiftllock flag"
 
 conf '# "XkbLayout" "fr"' 'Section "InputClass"' '    Option "XkbLayout" "de,us"' 'EndSection'
 run >/dev/null
@@ -113,6 +127,8 @@ same "a name in capitals (DE): refused (2)" "$(run DE)" 2
 
 same "one we have no file for (se): kbd's keymap of that name (0)" "$(run se)" 0
 same "... loadkeys -u se" "$(loads)" "loadkeys -q -u -C R/dev/tty1 se;"
+same "... kbd's Caps Lock: its light is the kernel's again, no flag for udev" \
+	"$(cat "$LED") $([ -f "$R/run/my-console-capslock" ] && echo flag)" "kbd-capslock "
 echo se >"$W/no-keymap"
 same "... and kbd has none either: failed (1)" "$(run se)" 1
 same "... then the US layout, not the one from before" "$(loads)" \
@@ -143,6 +159,26 @@ same "--bkeymap: works without consoles (0)" "$?" 0
 same "... loadkeys' binary keymap on stdout" "$out" bkeymap
 same "... of kbd's keymap and ours, in Unicode" "$(sed "s|$W/root2|R|g" "$W/calls")" \
 	"loadkeys -q -b -u $K/qwertz/de-latin1.map.gz $O/de.map"
+mkdir -p "$W/ird"
+rm -f "$W/calls"
+"$W/my-console-keymap" --root "$W/root2" --initramfs "$W/ird" de >"$W/out" 2>"$W/err"
+same "(1.17.0) --initramfs DIR: works without consoles (0), says nothing" "$? $(cat "$W/out" "$W/err")" "0 "
+same "... the files: keymap, keymap.compose, keymap.led" "$(ls "$W/ird" | tr '\n' ' ')" \
+	"keymap keymap.compose keymap.led "
+same "... keymap: the binary one" "$(cat "$W/ird/keymap")" bkeymap
+same "... keymap.compose: only the compose lines of loadkeys -t" "$(cat "$W/ird/keymap.compose")" \
+	"compose U+0027 U+0065 to U+00E9"
+same "... keymap.led: our Caps Lock's light" "$(cat "$W/ird/keymap.led")" kbd-shiftllock
+same "... loadkeys -b and -t of kbd's keymap and ours" "$(sed "s|$W/root2|R|g" "$W/calls" | tr '\n' ';')" \
+	"loadkeys -q -b -u $K/qwertz/de-latin1.map.gz $O/de.map;loadkeys -q -t -u $K/qwertz/de-latin1.map.gz $O/de.map;"
+rm -rf "$W/ird"/*
+"$W/my-console-keymap" --root "$W/root2" --initramfs "$W/ird" se >/dev/null 2>&1
+same "... kbd's own keymap (se): the kernel's Caps Lock light" "$(cat "$W/ird/keymap.led")" kbd-capslock
+rm -rf "$W/ird"/*
+echo se >"$W/no-keymap"
+"$W/my-console-keymap" --root "$W/root2" --initramfs "$W/ird" se >/dev/null 2>"$W/err"
+same "... loadkeys fails: failed (1), no files left" "$? $(ls "$W/ird")" "1 "
+rm -f "$W/no-keymap"
 
 # --- who runs it ------------------------------------------------------------
 has  "my-setup runs it when the layout changes" "$SRC/settings/my-setup.c" \
@@ -151,10 +187,27 @@ has  "... in set_layout, after the file is written" "$SRC/settings/my-setup.c" '
 has  "S01keymap runs it at the start" "$SRC/desktop/overlay/etc/init.d/S01keymap" \
 	'/usr/sbin/my-console-keymap'
 has  "my-mkinitramfs makes the passphrase's keymap with it" \
-	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" 'my-console-keymap" --root "$R" --bkeymap'
+	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" 'my-console-keymap" --root "$R" --initramfs "$W/etc"'
+has  "... (1.17.0) for the system's layout (00-keyboard.conf), not only the installation's" \
+	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" '"$R/etc/X11/xorg.conf.d/00-keyboard.conf"'
+has  "... with kbd's loadkeys in the initramfs" "$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" \
+	'copy /usr/bin/loadkeys'
 has  "... and the initramfs loads it with loadkmap" \
 	"$SRC/desktop/overlay/usr/lib/my-distro/initramfs-init" 'loadkmap </etc/keymap'
-for f in usr/sbin/my-console-keymap etc/init.d/S01keymap usr/sbin/my-mkinitramfs; do
+has  "... (1.17.0) and the dead keys' whole table with loadkeys" \
+	"$SRC/desktop/overlay/usr/lib/my-distro/initramfs-init" 'loadkeys -q -u /etc/keymap.compose'
+has  "... and the Caps Lock light" \
+	"$SRC/desktop/overlay/usr/lib/my-distro/initramfs-init" 'cat /etc/keymap.led >"$l/trigger"'
+has  "(1.17.0) my-setup makes the initramfs again when the layout changes" \
+	"$SRC/settings/my-setup.c" 'run(initramfs);'
+has  "... my-mkinitramfs" "$SRC/settings/my-setup.c" '#define MKINITRAMFS   "/usr/sbin/my-mkinitramfs"'
+has  "... and updates do (installed-fixups, after every update)" \
+	"$SRC/desktop/overlay/usr/lib/my-distro/installed-fixups" '"$R/usr/sbin/my-mkinitramfs" "$R"'
+U=$SRC/desktop/overlay/etc/udev/rules.d/60-my-capslock.rules
+has  "(1.17.0) udev gives keyboards plugged in later the light of our Caps Lock" "$U" \
+	'ATTR{trigger}="kbd-shiftllock"'
+has  "... when my-console-keymap's flag is there" "$U" 'TEST=="/run/my-console-capslock"'
+for f in usr/sbin/my-console-keymap etc/init.d/S01keymap usr/sbin/my-mkinitramfs usr/lib/my-distro/initramfs-init; do
 	sh -n "$SRC/desktop/overlay/$f" && ok "$f: sh -n" || bad "$f: sh -n"
 	hasnt "$f: no command the image lacks (pgrep, pkill, stat, setupcon, ckbcomp)" \
 		"$SRC/desktop/overlay/$f" '\(^\|[ |;(]\)\(pgrep\|pkill\|stat\|setupcon\|ckbcomp\)\( \|$\)'
@@ -189,6 +242,14 @@ if [ -x "$T/usr/bin/loadkeys" ] && [ -x "$T/usr/bin/xkbcomp" ] && command -v pyt
 	same "... ä (key 40) a Latin-1 letter (0x0be4)" "$(val 0 40)" $((0x0be4))
 	same "... AltGr+E (key 18) the euro sign in Unicode (0xd0ac)" "$(val 2 18)" $((0xd0ac))
 	same "... ´ (key 13) dead_acute" "$(val 0 13)" $((0x0401))
+	# (keymap 3 comes 4th: 0, 1, 2, 3, ...)
+	same "... (1.17.0) Shift+AltGr+S (keymap 3, key 31) ẞ in Unicode (0xee9e)" "$(val 3 31)" $((0xee9e))
+	same "... (1.17.0) Caps Lock (key 58) ShiftL_Lock (0x0a04)" "$(val 0 58)" $((0x0a04))
+	mkdir -p "$W/ird3"
+	sh "$W/mck3" --root "$R3" --initramfs "$W/ird3" cz 2>"$W/err"
+	same "--initramfs cz with the image's loadkeys (0)" "$?" 0
+	same "... keymap.compose: only compose lines, caron's č among them" \
+		"$(grep -vc '^compose ' "$W/ird3/keymap.compose") $(grep -c "^compose 'c' 'c' to" "$W/ird3/keymap.compose")" "0 1"
 else
 	echo "SKIP the image's loadkeys and xkeyboard-config: no build output in $OUT"
 fi

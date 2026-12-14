@@ -23,8 +23,10 @@
  *     (/etc/subuid, /etc/subgid) for rootless containers
  *   - computer name: /etc/hostname, /etc/hosts and the `hostname` command
  *   - keyboard: /etc/X11/xorg.conf.d/00-keyboard.conf for the next start of
- *     X, `setxkbmap` for the X server that runs now, and (1.16.0)
- *     my-console-keymap for the text consoles (it reads that file)
+ *     X, `setxkbmap` for the X server that runs now, (1.16.0)
+ *     my-console-keymap for the text consoles (it reads that file) and
+ *     (1.17.0) my-mkinitramfs for the passphrase prompt of an encrypted disk
+ *     (it reads it too; does nothing on a system that isn't encrypted)
  *   - language: /etc/my-distro/language, the system's (each user can pick
  *     their own in Settings); the setup starts again in the new language
  *   - parental controls: /etc/my-distro/parental, one line per user with
@@ -55,6 +57,7 @@
 #define SETUP_DONE    "/etc/my-distro/setup-done"
 #define KEYBOARD_CONF "/etc/X11/xorg.conf.d/00-keyboard.conf"
 #define CONSOLE_KEYMAP "/usr/sbin/my-console-keymap"   /* reads it (1.16.0) */
+#define MKINITRAMFS   "/usr/sbin/my-mkinitramfs"       /* and this (1.17.0) */
 #define DEMO_USER     "dominic"        /* the live system's account (users.table) */
 #define FIRST_UID     1000             /* normal users have this uid or higher */
 
@@ -404,12 +407,15 @@ static const char *set_layout(const char *id)
 		"EndSection\n", id);
 	const char *now[] = { "/usr/bin/setxkbmap", "-layout", id, NULL };
 	const char *console[] = { CONSOLE_KEYMAP, NULL };
+	const char *initramfs[] = { MKINITRAMFS, NULL };
 	int ok = write_file(KEYBOARD_CONF, text, 0644) == 0;
 
 	g_free(text);
 	run(now);                         /* the X server that runs now */
-	if (ok)
+	if (ok) {
 		run(console);             /* the text consoles (1.16.0) */
+		run(initramfs);           /* the disk's passphrase prompt (1.17.0) */
+	}
 	return ok ? NULL : _("Could not save the keyboard layout.");
 }
 
