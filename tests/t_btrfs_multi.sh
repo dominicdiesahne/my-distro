@@ -7,9 +7,12 @@
 # losetup -P, blkid. Disk A (a GPT image, its partition 1) and other loop
 # devices as the other disks. Checks: RAID1 over A1 and B is offered with a
 # minimum from A1's share and gets smaller (only A1's device, the files the
-# same, btrfs check clean); with B missing it is not offered; RAID5 and a
-# RAID1 whose other disk has no unallocated room are refused, and say why;
-# data "single" over two disks is offered and gets smaller.
+# same, btrfs check clean); with B missing it is not offered; a RAID1 whose
+# other disk has no unallocated room is refused, and says why; data "single"
+# over two disks is offered and gets smaller. (1.17.0) RAID5 and RAID6 are
+# offered and get smaller; refused with errors in btrfs' device stats, and a
+# RAID6 whose other disks have no room; the missing disk's message says what
+# to do.
 set -u
 [ "$(id -u)" = 0 ] || { echo "needs root: sudo bash $0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -110,17 +113,58 @@ echo "== B missing: not offered"
 losetup -d "$B"
 btrfs device scan --forget >/dev/null 2>&1
 offer
-[ -z "$CANDS" ] && grep -q "some of them are not here" "$W/out" && ok "it says so, A1 is not offered" ||
+[ -z "$CANDS" ] && grep -q "some of its disks are not here" "$W/out" && grep -q "btrfs device remove missing" "$W/out" &&
+	ok "it says so and what to do, A1 is not offered" ||
 	bad "missing: $(cat "$W/out")"
 B=$(losetup -f --show "$W/b.img")
 
-echo "== RAID5 over A1, B, C: refused"
+echo "== (1.17.0) RAID5 over A1, B, C: offered, A1 made smaller"
 C=$(newloop c 4G)
 mkbtrfs -d raid5 -m raid1 "${P}1" "$B" "$C" || { echo "FAIL mkfs.btrfs raid5"; exit 1; }
 btrfs device scan >/dev/null 2>&1
-fill 100 >/dev/null
+s1=$(fill 300)
 offer
-[ -z "$CANDS" ] && grep -q "RAID5, which is not made smaller here" "$W/out" && ok "it says why" || bad "RAID5: $(cat "$W/out")"
+set -- $(printf '%s' "$CANDS" | head -n 1)
+[ "${1:-}" = 1 ] && ok "A1 is offered" || bad "RAID5 offered: $(cat "$W/out")"
+( btrfs_shrink "${P}1" "$new" ) >"$W/out" 2>&1 && ok "btrfs_shrink made it smaller" ||
+	bad "btrfs_shrink RAID5: $(cat "$W/out"); $(tail -5 "$LOG")"
+[ "$(btrfs filesystem show --raw "${P}1" 2>&1 | awk -v a="${P}1" '$1 == "devid" && $NF == a { print $4 }')" = "$new" ] &&
+	ok "... A1's device is that size" || bad "... A1's device size (RAID5)"
+[ "$(sum)" = "$s1" ] && ok "... the file is the same" || bad "... the file (RAID5)"
+btrfs check --readonly "${P}1" >"$W/check" 2>&1 && ok "... btrfs check is clean" || bad "... btrfs check: $(tail -3 "$W/check")"
+
+echo "== (1.17.0) the same with errors in btrfs' device stats: refused, it says why"
+btrfs() {   # (the real btrfs, but device stats as after a read error on B)
+	command btrfs "$@"; _r=$?
+	[ "${1:-} ${2:-}" = "device stats" ] && echo "[$B].read_io_errs    3"
+	return $_r
+}
+offer
+unset -f btrfs
+[ -z "$CANDS" ] && grep -q "btrfs has recorded errors on its disks (\[$B\].read_io_errs)" "$W/out" && grep -q "btrfs scrub start" "$W/out" &&
+	ok "it says why" || bad "RAID5 with errors: $(cat "$W/out")"
+
+echo "== (1.17.0) RAID6 over A1, B, C, E: offered, A1 made smaller"
+E=$(newloop e 4G)
+mkbtrfs -d raid6 -m raid1c3 "${P}1" "$B" "$C" "$E" || { echo "FAIL mkfs.btrfs raid6"; exit 1; }
+btrfs device scan >/dev/null 2>&1
+s1=$(fill 300)
+offer
+set -- $(printf '%s' "$CANDS" | head -n 1)
+[ "${1:-}" = 1 ] && ok "A1 is offered" || bad "RAID6 offered: $(cat "$W/out")"
+( btrfs_shrink "${P}1" "$new" ) >"$W/out" 2>&1 && ok "btrfs_shrink made it smaller" ||
+	bad "btrfs_shrink RAID6: $(cat "$W/out"); $(tail -5 "$LOG")"
+[ "$(sum)" = "$s1" ] && ok "... the file is the same" || bad "... the file (RAID6)"
+btrfs check --readonly "${P}1" >"$W/check" 2>&1 && ok "... btrfs check is clean" || bad "... btrfs check: $(tail -3 "$W/check")"
+
+echo "== (1.17.0) RAID6 whose other disks have no unallocated room: refused"
+F1=$(newloop f1 1300M); F2=$(newloop f2 1300M)
+mkbtrfs -d raid6 -m raid1c3 "${P}1" "$C" "$F1" "$F2" || { echo "FAIL mkfs.btrfs raid6"; exit 1; }
+btrfs device scan >/dev/null 2>&1
+fill 1500 >/dev/null
+offer
+grep -q "needs 2 other disk(s) with 1 GB of unallocated room" "$W/out" && [ -z "$CANDS" ] &&
+	ok "it says why" || { bad "RAID6, no room: $(cat "$W/out")"; tail -40 "$LOG"; }
 
 echo "== RAID1 whose other disk has no unallocated room: refused"
 D=$(newloop d 1300M)
