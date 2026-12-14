@@ -1,8 +1,8 @@
 #!/bin/sh
-# my-console-keymap [--root R] [--bkeymap] [LAYOUT] (1.16.0): the system's
-# keyboard layout on the text consoles (Ctrl+Alt+F1 to F6, the console
-# login, recovery mode). Until 1.15.0 they had the kernel's US layout, so a
-# password with ä ö ü ß € could not be typed there.
+# my-console-keymap [--root R] [--bkeymap | --initramfs DIR] [LAYOUT] (1.16.0):
+# the system's keyboard layout on the text consoles (Ctrl+Alt+F1 to F6, the
+# console login, recovery mode). Until 1.15.0 they had the kernel's US
+# layout, so a password with ä ö ü ß € could not be typed there.
 #
 # LAYOUT (default: the system's, "XkbLayout" in 00-keyboard.conf, written
 # by the setup and "Users and system") is an X layout name: "de", "us", ...
@@ -19,19 +19,31 @@
 # typed at the console login is the one the desktop's login screen hashes.
 # The keymap itself belongs to all consoles at once.
 #
+# (1.17.0) Our files' Caps Lock is the lock of the kernel's modifier
+# "shiftl" (their keymaps 16 and up: Caps Lock as X has it, also for č ł ő
+# ş and the Czech number row). The keyboards' Caps Lock light then follows
+# that lock: its LED trigger kbd-shiftllock, for the keyboards there now,
+# and /run/my-console-capslock tells the udev rule 60-my-capslock.rules to
+# do the same for keyboards plugged in later. kbd's own keymaps keep the
+# kernel's Caps Lock and its light (kbd-capslock).
+#
 # Run by /etc/init.d/S01keymap at the start and by my-setup when the
 # layout changes. --bkeymap: print the layout in the console's binary
-# format instead (for BusyBox loadkmap: my-mkinitramfs, the passphrase
-# prompt of encrypted disks; that format has no table for the dead keys,
-# the kernel's own one makes é è ê ñ ... there). --root R: the files under
-# R (my-mkinitramfs for a new disk, and tests/t_console_keymap.sh).
+# format instead (BusyBox loadkmap's). --initramfs DIR (my-mkinitramfs,
+# the passphrase prompt of encrypted disks): write DIR/keymap (that binary
+# keymap), DIR/keymap.compose (1.17.0: the dead keys' whole table, as
+# loadkeys' compose lines: the binary format has none) and DIR/keymap.led
+# (the Caps Lock light's trigger). --root R: the files under R
+# (my-mkinitramfs for a new disk, and tests/t_console_keymap.sh).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 R=""
 bkeymap=0
+initramfs=""
 while :; do
 	case "$1" in
 	--root) R=${2%/}; shift 2 ;;
 	--bkeymap) bkeymap=1; shift ;;
+	--initramfs) initramfs=$2; shift 2 ;;
 	*) break ;;
 	esac
 done
@@ -49,7 +61,9 @@ case "$layout" in
 esac
 
 # What loadkeys reads: kbd's keymap that our file names, then ours
+led=kbd-capslock
 if [ -f "$OURS/$layout.map" ]; then
+	led=kbd-shiftllock
 	base=$(sed -n 's/^# base: \([a-zA-Z0-9_/.-]*\)$/\1/p' "$OURS/$layout.map" | head -n 1)
 	set --
 	for f in "$KBD/$base.map.gz" "$KBD/$base.map"; do
@@ -69,6 +83,28 @@ fi
 if [ "$bkeymap" = 1 ]; then
 	exec loadkeys -q -b -u "$@"
 fi
+if [ -n "$initramfs" ]; then
+	t=$initramfs/keymap.text
+	loadkeys -q -b -u "$@" >"$initramfs/keymap" && loadkeys -q -t -u "$@" >"$t" &&
+		sed -n '/^compose /p' "$t" >"$initramfs/keymap.compose" &&
+		echo "$led" >"$initramfs/keymap.led" && rm -f "$t" && exit 0
+	rm -f "$initramfs/keymap" "$t" "$initramfs/keymap.compose" "$initramfs/keymap.led"
+	echo "my-console-keymap: could not make the layout $layout for the initramfs" >&2
+	exit 1
+fi
+
+# The Caps Lock light of the keyboards there now, and (the flag for udev)
+# of those plugged in later
+capslight() {
+	if [ "$1" = kbd-shiftllock ]; then
+		[ -d "$R/run" ] && : >"$R/run/my-console-capslock"
+	else
+		rm -f "$R/run/my-console-capslock"
+	fi
+	for l in "$R"/sys/class/leds/*::capslock; do
+		[ -w "$l/trigger" ] && echo "$1" >"$l/trigger" 2>/dev/null
+	done
+}
 
 # Unicode on the text consoles 1-6 (7 and up are the X servers')
 con=""
@@ -85,6 +121,7 @@ if [ -z "$con" ]; then
 	exit 1
 fi
 if loadkeys -q -u -C "$con" "$@"; then
+	capslight "$led"
 	exit 0
 fi
 echo "my-console-keymap: could not load the layout $layout" >&2
