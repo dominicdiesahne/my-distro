@@ -18,6 +18,11 @@
 # found by my-term (Ctrl+L in bash and in ash after a PS1 set at the prompt);
 # bash's DEBUG trap for a PROMPT_COMMAND that drops ours; ash with an ENV of
 # the user's own.
+# (1.17.0) A zsh prompt without marks that changes as Ctrl+L draws it again; a
+# DEBUG trap of the user's (ours chained in front); a line that wraps (triple
+# and double click, a drag over the wrap); 5000 saved lines; scrollTtyOutput
+# off; my-term under a program named xterm (-sl, -cc, -xrm from its command
+# line); the questions to xterm after a Ctrl click and a reset in its answers.
 # The same in xterm with BusyBox ash and the real reader: tests/t_live.py.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -41,7 +46,7 @@ set enable-bracketed-paste off
 "\e[3~": delete-char
 EOF
 cat > "$W/drive.py" <<'EOF'
-import fcntl, os, pty, select, stat, struct, subprocess, sys, termios, time
+import fcntl, os, pty, select, signal, stat, struct, subprocess, sys, termios, time
 
 term, work, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 # mode: plain (PS1 "$ ", no markers: the 1.13.0 fallback), bash / ash (the
@@ -123,7 +128,26 @@ elif mode == 'zsh':
     env['ZDOTDIR'] = work
     env['PS1'] = r'\[\e]133;A\a\]\u@\h:\w\$ \[\e]133;B\a\]'
     shell = ['zsh', '--no-globalrcs', '-i']
-proc = subprocess.Popen([term] + shell, stdin=s, stdout=s,
+elif mode == 'zshclock':
+    # (1.17.0) zsh without marks whose prompt changes as Ctrl+L draws it
+    # again (letters: not the digits 1.16.0's prompt matching passes over)
+    with open(os.path.join(work, '.zshrc'), 'w') as f:
+        f.write("setopt promptsubst\np=(aa bb cc); n=0\nPS1='${p[$((n++ % 3 + 1))]} %# '\n"
+                "my-clear() { zle clear-screen; zle reset-prompt }\nzle -N my-clear\nbindkey '^L' my-clear\n")
+    env['ZDOTDIR'] = work
+    shell = ['zsh', '--no-globalrcs', '-i']
+argv, exe = [term] + shell, None
+if mode == 'opts':
+    # (1.17.0) my-term run by a program named xterm with xterm's options
+    # (/proc/PPID/cmdline): -sl, -cc and -xrm win over my-reader's C line
+    fake = os.path.join(work, 'fakexterm.py')
+    with open(fake, 'w') as f:
+        f.write('import subprocess, sys\ni = sys.argv.index("-e")\n'
+                'sys.exit(subprocess.call(sys.argv[i + 1:]))\n')
+    argv = ['xterm', fake, '-geometry', '80x24', '-sl', '3', '-cc', '45-47:48',
+            '-xrm', 'XTerm*vt100.multiClickTime: 900', '-e'] + argv
+    exe = sys.executable
+proc = subprocess.Popen(argv, executable=exe, stdin=s, stdout=s,
                         stderr=s, env=env, cwd=work, start_new_session=True)
 os.close(s)
 fails = 0
@@ -238,7 +262,7 @@ if mode == 'plain':
     check('alternate screen: its output isn\'t read as it comes',
           [g for g in key(b'\r') if 'full screen' in g], [])
     check_in('back on the normal screen: output is said', key(b'echo back\r'), 'back')
-elif mode == 'click':
+elif mode in ('click', 'opts'):
     # (1.15.0) clicks: what my-reader writes to my-term's fifo (the pointer in
     # xterm's text window: cells of 9 x 18, a border of 2) and what my-term says
     cfifo = os.path.join(work, 'my-term.42')
@@ -287,6 +311,27 @@ elif mode == 'click':
 
     pump(2.5)
     check('the click fifo is there while my-term runs', [stat.S_ISFIFO(os.stat(cfifo).st_mode)], [True])
+    if mode == 'opts':
+        config()                     # (xrdb's: saveLines 1024, no charClass, 250 ms)
+        # (40 lines, the path line and the prompt: lines 1 to 18 scrolled off, 3 kept)
+        key(b"printf '\\033[H\\033[2J\\033[3J'; seq -f 'line %g' 1 40; printf 'path/to-file.txt end\\n'\r", 2)
+        # (a click is read after -xrm's 900 ms: waits of 1.5 s)
+        check('(1.17.0) xterm -cc from its command line wins over xrdb\'s', click(22, 6, n=2, wait=1.5),
+              ['s:path/to-file.txt'])
+        click(5, 5, button=4)
+        check('... -sl 3: the wheel goes back only 3 lines', click(0, 2, wait=1.5), ['line 16'])
+        for i in range(2):           # (two clicks 700 ms apart: a double click with -xrm's 900 ms)
+            clock[0] += 60
+            send('P', 0, 2)
+            clock[0] += 60
+            send('R', 0, 2)
+            clock[0] += 640
+        clock[0] += 2000
+        check('... -xrm "XTerm*vt100.multiClickTime: 900": clicks 700 ms apart are a double click',
+              pump(1.5), ['s:line'])
+        os.killpg(proc.pid, signal.SIGTERM)  # (the fake xterm and my-term)
+        proc.wait(5)
+        sys.exit(1 if fails else 0)
     key(b"printf '\\033[H\\033[2J'; printf 'alpha beta_1 gamma\\nsecond line here\\npath/to-file.txt end\\n'\r", 1.5)
     check('a click reads the line clicked', click(1, 3), ['second line here'])
     check('(1.16.0) a line of the 1.15.0 reader (7 fields: the left button) is read too',
@@ -377,8 +422,8 @@ elif mode == 'click':
     config(tty_output=0)
     click(5, 5, button=4)
     key(b'\r')
-    check('... without scrollTtyOutput, scrolled back and output came: not known, nothing said',
-          click(0, 2), [])
+    check('(1.17.0) ... without scrollTtyOutput, scrolled back (5) and output came: still 5 back, the lines moved on',
+          click(0, 2), ['line 35'])
     config()
     key(b'\r')
     check('... output (scrollTtyOutput again): the bottom, read again', click(0, 2), ['line 41'])
@@ -389,6 +434,50 @@ elif mode == 'click':
     click(5, 5, button=4)
     check('... ESC [3J erases it too: the wheel stays at the bottom',
           [g.startswith('more') for g in click(0, 2)], [True])
+    # (1.17.0) a line that wraps over two rows (alpha, 95 zeros, omega: 107
+    # cells), a row of 80 that doesn't (a new line after it), then "next"
+    key(b"printf '\\033[H\\033[2J'; printf 'alpha %095d omega\\n%080d\\nnext\\n' 0 0\r", 1.5)
+    whole = 'alpha ' + '0' * 95 + ' omega'
+    check('(1.17.0) a triple click on the second row of a line that wraps: the whole line, as xterm selects it',
+          click(1, 3, n=3), ['s:' + whole])
+    check('... on its first row too', click(0, 2, n=3), ['s:' + whole])
+    check('... a double click\'s word goes on over the wrap', click(1, 2, n=2), ['s:' + '0' * 95])
+    check('... a drag over the wrap: no space put in', click(0, 78, row2=1, col2=1), ['s:0000'])
+    check('... a full row that didn\'t wrap: a triple click only that row', click(2, 5, n=3), ['s:' + '0' * 80])
+    check('... a drag from it to the next row: a space between', click(2, 78, row2=3, col2=1), ['s:00 ne'])
+    # (1.17.0) more than 4096 saved lines (until 1.16.0 the most kept)
+    config(save=5000)
+    key(b"printf '\\033[H\\033[2J\\033[3J'; seq -f 'n%g' 1 5100\r", 6)
+    geo.update(w=15 + 80 * 9 + 4, ox=17, sb=(-1, 0, 16, 24 * 18 + 4))
+    bar(2, 0)
+    check('(1.17.0) saveLines 5000: the scroll bar\'s middle button at the top shows the first of 5000 kept',
+          click(0, 2), ['n78'])
+    plain()
+    config()
+    check('(1.17.0) as it starts my-term asks xterm whether scrollTtyOutput and scrollKey are on (DECRQM)',
+          [b'\x1b[?1010$p\x1b[?1011$p' in raw], [True])
+    # (1.17.0) xterm's menus (a Ctrl click): my-term asks xterm what they
+    # changed; here the answers of an xterm that was reset ("Do Full Reset")
+    # with scrollTtyOutput turned off
+    key(b"printf '\\033[H\\033[2J'; echo before reset\r", 1.5)
+    n0 = len(raw)
+    click(5, 5, state=4, wait=1.3)
+    check('(1.17.0) after a Ctrl click (a menu) my-term asks xterm its modes, the screen shown, its cursor',
+          [b'\x1b[?1010$p' in raw[n0:], b'\x1b[?47$p' in raw[n0:], b'\x1b[?6n' in raw[n0:]], [True, True, True])
+    n0 = len(raw)
+    os.write(m, b'\x1b[?1010;2$y\x1b[?1011;2$y\x1b[?47;2$y\x1b[?1;1R')
+    pump(0.8)
+    check('... the answers don\'t reach the shell', [b'$y' in raw[n0:], b'1R' in raw[n0:]], [False, False])
+    check('... xterm\'s cursor at the top, ours not: it was reset, the copy is cleared', click(1, 2), [''])
+    click(5, 5, button=4)
+    check('... scrolled back over lines from before the reset: nothing said (they may be gone)', click(0, 2), [])
+    click(5, 5, button=5)
+    check_in('... back at the bottom: read again', key(b'echo after reset\r'), 'after reset')
+    key(b'seq 1 30\r', 1.5)
+    click(5, 5, button=4)
+    key(b'\r')
+    check('... scrollTtyOutput off as xterm said (not as the C line): output leaves it 5 lines back',
+          click(0, 2), ['4'])
     proc.terminate()
     proc.wait(5)
     check('the fifo goes when my-term ends (SIGTERM, as when xterm closes: SIGHUP)',
@@ -412,7 +501,21 @@ elif mode in ('bashpc', 'ashps1', 'ashuserenv'):
               [marked(b'late> ')], [True])
         check_in('... the DEBUG trap keeps $?', key(b'false; echo st=$?\r'), 'st=1')
         check_in('... and $_', key(b'echo a b >/dev/null; echo last=$_\r'), 'last=b')
-        check_in('... a DEBUG trap the user sets after ours (bash-preexec) is the one that stays',
+        # (1.17.0) a DEBUG trap of the user's: ours goes in front of it
+        key(b"trap 'ut=$((ut+1))' DEBUG\r")
+        key(b'true\r')
+        key(b'true\r')
+        check_in('(1.17.0) ... a DEBUG trap set at the prompt: ours is put in front of it',
+                 key(b'trap -p DEBUG\r'), '__my_prompt_marks_trap')
+        check_in('... the user\'s still runs', key(b'echo ut=$((ut>0))x\r'), 'ut=1x')
+        check_in('... $? kept through both', key(b'false; echo st2=$?\r'), 'st2=1')
+        check_in('... and $_', key(b'echo c d >/dev/null; echo last2=$_\r'), 'last2=d')
+        key(b"PROMPT_COMMAND=\"PS1='late2> '\"\r")
+        key(b'\r')
+        key(b'\r')
+        check('... PROMPT_COMMAND dropped as well: the chained trap puts the marks back',
+              [marked(b'late2> ')], [True])
+        check_in('... a DEBUG trap the user sets in ~/.bashrc (bash-preexec) is kept',
                  key(b"bash --rcfile rc2 -i\r", 2.5), 'mine')
         key(b'exit\r')
     elif mode == 'ashps1':
@@ -444,6 +547,18 @@ elif mode == 'zsh':
     zps1 = subprocess.run(['zsh', '-f', '-c', '. "$1"; print -r -- "$PS1"', 'x', os.path.join(work, 'zshrc')],
                           env=env, capture_output=True).stdout.decode()
     check('zsh: an inherited bash-style PS1 becomes a zsh prompt', ['%n@%m' in zps1, '\\u' in zps1], [True, False])
+elif mode == 'zshclock':
+    pump(3)
+    key(b'echo one\r')
+    key(b'\x0c')
+    check('(1.17.0) a prompt without marks that changes as Ctrl+L draws it again: Up reads only the command',
+          key(UP), ['echo one'])
+    key(b'\x03')
+    key(b'abc')
+    key(b'\x0c')
+    check('... Ctrl+A after Ctrl+L with a command line typed: its first character', key(b'\x01'), ['c:a'])
+    check('... the prompt did change', [b'aa %' in raw and b'bb %' in raw], [True])
+    key(b'\x03')
 else:
     # (1.14.0) the prompt is marked (OSC 133): the command line starts where 133;B arrives
     def clean(name, lines):
@@ -491,8 +606,8 @@ EOF
 cp "$SRC/desktop/overlay/etc/profile.d/prompt.sh" "$W/prompt.sh"
 RC=0
 python3 "$W/drive.py" "$W/my-term" "$W" plain || RC=1
-mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z" "$W/p" "$W/l" "$W/u"
-for d in b m a c r y e z p l u; do
+mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z" "$W/p" "$W/l" "$W/u" "$W/o" "$W/k"
+for d in b m a c r y e z p l u o k; do
 	cp "$W/inputrc" "$W/prompt.sh" "$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.bash" \
 		"$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.sh" "$SRC/desktop/overlay/etc/zshrc" "$W/$d/"
 done
@@ -502,10 +617,12 @@ echo "--- bash with a two-line prompt in colours"
 python3 "$W/drive.py" "$W/my-term" "$W/m" multi || RC=1
 echo "--- (1.15.0) clicks: the line, a word, lines, a drag"
 python3 "$W/drive.py" "$W/my-term" "$W/c" click || RC=1
+echo "--- (1.17.0) my-term under a program named xterm with -sl, -cc, -xrm"
+python3 "$W/drive.py" "$W/my-term" "$W/o" opts || RC=1
 echo "--- (1.15.0) bash with a PS1 of the user's own, PROMPT_COMMAND appended after ours"
 python3 "$W/drive.py" "$W/my-term" "$W/r" bashrc || RC=1
 # (a bash with a DEBUG trap of the user's own after ours, as bash-preexec in
-# ~/.bashrc: the user's is the one that stays)
+# ~/.bashrc: the user's is kept; 1.17.0: ours goes in front of it later)
 printf '. "%s"\ntrap "echo mine >/dev/null" DEBUG\nt=$(trap -p DEBUG)\ncase $t in *mine*) echo "mine kept" ;; esac\n' \
 	"$W/p/prompt-marks.bash" > "$W/p/rc2"
 echo "--- (1.16.0) bash with a PROMPT_COMMAND that doesn't keep ours"
@@ -519,6 +636,8 @@ fi
 if command -v zsh >/dev/null; then
 	echo "--- (1.15.0) zsh with /etc/zshrc and a PS1 of the user's own"
 	python3 "$W/drive.py" "$W/my-term" "$W/z" zsh || RC=1
+	echo "--- (1.17.0) zsh without marks, a prompt that changes as Ctrl+L draws it again"
+	python3 "$W/drive.py" "$W/my-term" "$W/k" zshclock || RC=1
 else
 	echo "SKIP zsh (not installed)"
 fi
