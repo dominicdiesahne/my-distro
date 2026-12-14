@@ -33,15 +33,24 @@ FAILS=0
 ok() { echo "PASS $1"; }
 bad() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
 LOOP2=""
+LOOP3=""
 cleanup() {
 	grep -o " $W[^ ]*" /proc/mounts | sort -r | while read -r m; do umount -l "$m"; done
 	if [ -n "$LOOP2" ]; then
 		lvm vgchange -an pvg >/dev/null 2>&1
-		for c in cryptlvm varcrypt t-lvm t-var my-install-check my-install-fix $(dmsetup ls 2>/dev/null | awk '$1 ~ /^luks-/ { print $1 }'); do
+		for c in cryptlvm varcrypt t-lvm t-var my-install-fix $(dmsetup ls 2>/dev/null | awk '$1 ~ /^(luks-|my-install-check)/ { print $1 }'); do
 			[ -e "/dev/mapper/$c" ] && cryptsetup close "$c"
 		done
 		losetup -d "$LOOP2"
 	fi
+	if [ -n "$LOOP3" ]; then
+		lvm vgchange -an mvg >/dev/null 2>&1
+		for c in t3-a t3-b ca cb my-install-fix $(dmsetup ls 2>/dev/null | awk '$1 ~ /^(luks-|my-install-check)/ { print $1 }'); do
+			[ -e "/dev/mapper/$c" ] && cryptsetup close "$c"
+		done
+		losetup -d "$LOOP3"
+	fi
+	for l in $(losetup -j "$W/md1.img" | cut -d: -f1) $(losetup -j "$W/md2.img" | cut -d: -f1); do losetup -d "$l"; done
 	[ -n "$LOOP" ] && losetup -d "$LOOP"
 	rm -rf "$W"
 }
@@ -53,19 +62,23 @@ trap cleanup EXIT
 for f in conv_devprefix img_inroot img_elfok img_tool img_fstab img_dev img_same img_cryptname img_tokens img_files \
 	img_watchdirs vol_label vol_human vol_pass vol_pass_set vol_luks_open vol_vg_on vol_vg_off vol_lvdev vol_open vol_close \
 	conv_hasname conv_hdn conv_rewrite conv_what conv_scan conv_apply conv_isimg conv_imgnote dos_partuuid \
-	conv_scan_dev conv_check_lvm conv_check_luks conv_fix img_rebuild_all img_note; do
+	conv_scan_dev conv_fix img_rebuild_all img_note \
+	bak_name conv_rootdev conv_pre_crypt conv_pre_luks conv_pre_lvm conv_pre_onedisk conv_files vol_key vol_haskey \
+	vol_key_set vol_vgluks vol_luksdev conv_keys conv_key_read conv_luks_tokens conv_ask_luks conv_unlock_known \
+	conv_scan_vgs conv_check_lvm_vg conv_check_others; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
 sed -n '/^img_rebuild() (/,/^)/p' "$INSTALLER" >>"$W/funcs.sh"
 grep -q "^img_rebuild() (" "$W/funcs.sh" || { echo "FAIL my-install has no img_rebuild"; exit 1; }
-sed -i -e "s#/tmp/my-install-#$W/my-install-#g" -e "s#/mnt/conv-check#$W/conv-check#g" "$W/funcs.sh"
+grep -E '^(CONV_NAMERE|CONV_GRUBCFGS)=' "$INSTALLER" >>"$W/funcs.sh"
+sed -i -e "s#/tmp/my-install-#$W/my-install-#g" -e "s#/mnt/conv-check#$W/conv-check#g" -e "s#/mnt/conv-key#$W/conv-key#g" "$W/funcs.sh"
 . "$W/funcs.sh"
 LOG=$W/log
 : >"$LOG"
 IMG_M=$W/other-root
 IMG_TIMEOUT=8
-VOL_VGS=""; VOL_DEV=""
+VOL_VGS=""; VOL_DEV=""; VOL_VGMAP=""; VOL_XCRYPTS=""; NAME=""; CONV_ONEDISK=0
 
 # a disk: 1 the EFI partition, 2 extended, 5 the other Linux's /, 6 its /boot
 truncate -s 160M "$W/disk.img"
@@ -116,7 +129,7 @@ read -r mode </etc/fake-mode
 read -r r </etc/initramfs-tools/conf.d/resume
 for f in /boot/initrd.img-*; do
 	[ -f "$f" ] || continue
-	case "$f" in *.my-distro-bak) continue ;; esac
+	case "$f" in *.my-distro-bak|*.my-distro-bak.*) continue ;; esac
 	echo "rebuilt $r" >"$f"
 done
 /usr/sbin/update-grub
@@ -191,10 +204,21 @@ echo "$out" | grep -q -x "ESP=ro" && ok "... its EFI partition was read-only" ||
 [ "$(left)" = 0 ] && ok "... nothing left mounted or running" || bad "... left over: $(left)"
 grep -q "^+ chroot $IMG_M update-initramfs -u -k all" "$LOG" && ok "... the log has the run" || bad "... the log has the run"
 
-echo "== a second time: the copies are of what it replaces now"
+echo "== a second time (1.17.0): the first installation's copies stay, this one's unchanged ones are dropped"
 rc=$(run); out=$(look)
-echo "$out" | grep -q -x "BAK=rebuilt RESUME=/dev/sda5" || echo "$out" | grep -q -x "NBAK=0" &&
-	ok "unchanged initramfs: the copy is dropped or is the current one" || bad "second run: $out"
+echo "$out" | grep -q -x "BAK=old RESUME=/dev/sda4" && echo "$out" | grep -q -x "NBAK=2" &&
+	ok "unchanged initramfs: the oldest copy stays, no new one" || bad "second run: $out"
+echo "== (1.17.0) a third time with a change: the oldest copy stays, this one's is .my-distro-bak.2"
+setmode 'mount "${P}6" "$W/b"; echo "between" >"$W/b/initrd.img-6.1.0-pretend"; umount "$W/b"'
+rc=$(run); out=$(look)
+mount -o ro "${P}6" "$W/b"
+[ "$rc" = 0 ] && [ "$(cat "$W/b/initrd.img-6.1.0-pretend.my-distro-bak")" = "old RESUME=/dev/sda4" ] &&
+	[ "$(cat "$W/b/initrd.img-6.1.0-pretend.my-distro-bak.2")" = between ] &&
+	ok "... the oldest kept, the copy of this run numbered" || bad "numbered copy (rc $rc): $(ls "$W/b")"
+umount "$W/b"
+grep -q "initrd.img-6.1.0-pretend (this copy: /boot/initrd.img-6.1.0-pretend.my-distro-bak.2, the older one stays)" "$W/my-install-convert.rebuilt" &&
+	ok "... the end's list says so" || bad "... the end's list: $(cat "$W/my-install-convert.rebuilt")"
+setmode 'mount "${P}6" "$W/b"; rm -f "$W/b/"*.my-distro-bak.*; umount "$W/b"'
 
 echo "== the tool fails (exit 3): the old initramfs is put back"
 setmode 'echo fail >"$W/m/etc/fake-mode"; mount "${P}6" "$W/b"; echo "old RESUME=/dev/sda4" >"$W/b/initrd.img-6.1.0-pretend"; rm -f "$W/b/"*.my-distro-bak; umount "$W/b"'
@@ -244,6 +268,58 @@ rc=$(run)
 grep -q "fail: its /boot (LABEL=nosuchboot) was not found" "$W/my-install-convert.rebuilt" && ok "it says so" ||
 	bad "no /boot: $(cat "$W/my-install-convert.rebuilt")"
 [ "$(left)" = 0 ] && ok "... nothing left mounted" || bad "... left over: $(left)"
+
+echo "== (1.17.0) its /usr is on the network (NFS): it says so"
+setmode 'cp "$W/fstab.keep" "$W/m/etc/fstab"; echo "srv:/export/usr /usr nfs defaults 0 0" >>"$W/m/etc/fstab"'
+rc=$(run)
+grep -q "fail: its /usr (srv:/export/usr) is on the network (nfs): my-install gives that system no network here" "$W/my-install-convert.rebuilt" &&
+	ok "it says so" || bad "network /usr: $(cat "$W/my-install-convert.rebuilt")"
+setmode 'cp "$W/fstab.keep" "$W/m/etc/fstab"'
+
+# --- (1.17.0) its /usr on a software RAID1 (two other loop devices) -------------
+MDBIN=""
+for d in ${MDADM_DIR:-} /usr/sbin /sbin; do [ -x "$d/mdadm" ] && { MDBIN=$d; break; }; done
+if [ -z "$MDBIN" ] || [ ! -e /proc/mdstat ]; then
+	echo "SKIP the software RAID part: needs mdadm (MDADM_DIR=dir with it) and the md driver"
+else
+	MD1=$(losetup -f --show "$(truncate -s 64M "$W/md1.img"; echo "$W/md1.img")")
+	MD2=$(losetup -f --show "$(truncate -s 64M "$W/md2.img"; echo "$W/md2.img")")
+	"$MDBIN/mdadm" --create /dev/md/e-imgtest --run --quiet --metadata=1.2 --level=1 --raid-devices=2 "$MD1" "$MD2" 2>/dev/null &&
+		mkfs.ext4 -q -F /dev/md/e-imgtest && mkdir -p "$W/u" && mount /dev/md/e-imgtest "$W/u" && mount "${P}5" "$W/m" &&
+		cp -a "$W/m/usr/." "$W/u/" && umount "$W/u" ||
+		{ echo "FAIL making the RAID"; exit 1; }
+	USRUUID=$(blkid -p -s UUID -o value /dev/md/e-imgtest)
+	MDUUID=$("$MDBIN/mdadm" --detail --scan | sed -n 's/.*UUID=\([0-9a-f:]*\).*/\1/p' | head -n 1)
+	mkdir -p "$W/m/etc/mdadm"
+	echo "ARRAY /dev/md/0 metadata=1.2 UUID=$MDUUID" >"$W/m/etc/mdadm/mdadm.conf"
+	echo "UUID=$USRUUID /usr ext4 defaults 0 2" >>"$W/m/etc/fstab"
+	umount "$W/m"
+	"$MDBIN/mdadm" --stop /dev/md/e-imgtest >/dev/null 2>&1
+	mdleft() { grep -c '^md' /proc/mdstat; }
+	echo "== (1.17.0) its /usr on a RAID1 named in its mdadm.conf: put together (--no-degraded), stopped again"
+	PATH_KEEP=$PATH; PATH=$MDBIN:$PATH
+	rc=$(run)
+	[ "$rc" = 0 ] && grep -q "^${P}5 ok " "$W/my-install-convert.rebuilt" &&
+		grep -q "^+ mdadm --assemble --no-degraded /dev/md/my-install-1 --uuid=$MDUUID" "$LOG" &&
+		ok "made again with its /usr from the RAID" || bad "RAID /usr (rc $rc): $(cat "$W/my-install-convert.rebuilt"); $(grep -i md "$LOG" | tail -5)"
+	[ "$(mdleft)" = 0 ] && [ "$(left)" = 0 ] && ok "... the RAID stopped, nothing left mounted" || bad "... left: $(cat /proc/mdstat) $(left)"
+	echo "== (1.17.0) one of its disks missing: not put together, it says why"
+	losetup -d "$MD2"
+	rc=$(run)
+	grep -q "fail: its /usr (UUID=$USRUUID) was not found (it may be on a software RAID: its software RAID $MDUUID could not be put together (are all its disks there?))" \
+		"$W/my-install-convert.rebuilt" && ok "it says so" || bad "degraded: $(cat "$W/my-install-convert.rebuilt")"
+	[ "$(mdleft)" = 0 ] && ok "... nothing started" || { bad "... started: $(cat /proc/mdstat)"; "$MDBIN/mdadm" --stop --scan; }
+	MD2=$(losetup -f --show "$W/md2.img")
+	PATH=$PATH_KEEP
+	if ! command -v mdadm >/dev/null; then
+		echo "== (1.17.0) no mdadm here: it says so"
+		rc=$(run)
+		grep -q "it may be on a software RAID: this live system can't put a software RAID (mdadm) together" "$W/my-install-convert.rebuilt" &&
+			ok "it says so" || bad "no mdadm: $(cat "$W/my-install-convert.rebuilt")"
+	fi
+	losetup -d "$MD1" "$MD2"
+	setmode 'cp "$W/fstab.keep" "$W/m/etc/fstab"; rm -rf "$W/m/etc/mdadm"'
+fi
 
 # --- (1.16.0) its initramfs only on its EFI partition -----------------------------
 MID=0123456789abcdef0123456789abcdef
@@ -316,6 +392,27 @@ echo "$out" | grep -q -x "NEWUKI=" && echo "$out" | grep -q -x "NEWENTRY=" &&
 	ok "... the image and entry it added are taken away" || bad "... the new ones taken away: $out"
 [ "$(left)" = 0 ] && ok "... nothing left mounted or running" || bad "... left over: $(left)"
 setmode 'echo ok >"$W/m/etc/fake-mode"; mount "${P}6" "$W/b"; mv "$W/keep/"* "$W/b/"; umount "$W/b"'
+
+echo "== (1.17.0) copies of its initramfs on its EFI partition (kernelstub, sdbootutil): the new one copied there"
+setmode 'echo "ID=pretendos" >"$W/m/etc/os-release"; printf "#!/bin/sh\necho ran >/KERNELSTUB-RAN\n" >"$W/m/usr/bin/kernelstub"
+	chmod 755 "$W/m/usr/bin/kernelstub"; mount "${P}6" "$W/b"; rm -f "$W/b/"*.my-distro-bak*; cat "$W/b/initrd.img-6.1.0-pretend" >"$W/pre"; umount "$W/b"'
+mount "${P}1" "$W/e" && rm -rf "$W/e/"* && mkdir -p "$W/e/EFI/Pop_OS-1234" "$W/e/pretendos/6.1.0" &&
+	cp "$W/pre" "$W/e/EFI/Pop_OS-1234/initrd.img" && echo "made by sdbootutil" >"$W/e/pretendos/6.1.0/initrd-abc" && umount "$W/e"
+rc=$(run)
+mount -o ro "${P}1" "$W/e"
+[ "$rc" = 0 ] && [ "$(cat "$W/e/EFI/Pop_OS-1234/initrd.img")" = "rebuilt RESUME=/dev/sda5" ] &&
+	cmp -s "$W/pre" "$W/e/EFI/Pop_OS-1234/initrd.img.my-distro-bak" &&
+	ok "the copy on the EFI partition is the new one, the old one kept" || bad "EFI copy (rc $rc): $(cat "$W/e/EFI/Pop_OS-1234/initrd.img"); $(cat "$W/my-install-convert.rebuilt")"
+[ "$(cat "$W/e/pretendos/6.1.0/initrd-abc")" = "made by sdbootutil" ] &&
+	grep -q "^${P}5 stale: /boot/efi/pretendos/6.1.0/initrd-abc" "$W/my-install-convert.rebuilt" &&
+	ok "... one that is no copy stays and is named" || bad "... the stale one: $(cat "$W/my-install-convert.rebuilt")"
+umount "$W/e"
+: >"$W/my-install-convert.initramfs"
+img_note >"$W/out"
+grep -q "Not changed on the EFI partition of the other system on ${P}5" "$W/out" && ok "... the end's note says so" || bad "... the note: $(cat "$W/out")"
+mount "${P}5" "$W/m"; [ -e "$W/m/KERNELSTUB-RAN" ] && bad "... its kernelstub did not run" || ok "... its kernelstub did not run"
+rm -f "$W/m/KERNELSTUB-RAN" "$W/m/usr/bin/kernelstub" "$W/m/etc/os-release"; umount "$W/m"
+[ "$(left)" = 0 ] && ok "... nothing left mounted or running" || bad "... left over: $(left)"
 
 # --- (1.16.0) a pretend Linux in LVM in LUKS ---------------------------------------
 if ! command -v cryptsetup >/dev/null || ! command -v lvm >/dev/null; then
@@ -391,25 +488,26 @@ EOF
 	}
 	nopass() { for v in $(set | sed -n 's/^\(OTHER_PASS_[A-Za-z0-9]*\)=.*/\1/p'); do unset "$v"; done; }
 
-	echo "== (1.16.0) conv_check_luks: the passphrase asked for (a wrong one first), its crypttab found in LVM in LUKS"
+	echo "== (1.16.0) conv_check_others: the passphrase asked for (a wrong one first), its crypttab found in LVM in LUKS;"
+	echo "   (1.17.0) its /var's LUKS volume opened with the key file named in its crypttab, not asked for"
 	P=$Q
 	DUMP=$(sfdisk -d "$LOOP2")
-	CONV_N=2; CONV_UUIDS=""; CONV_ONEDISK=0
-	_old=$(dos_partuuid 2)
-	mkdir -p "$W/conv-check"
-	: >"$W/my-install-convert.refs"
+	CONV_N=2
 	nopass
 	# (not in a pipe: the passphrase it keeps has to stay in this shell)
 	printf 'wrong one\n%s\n' "$PASS2" >"$W/answers"
-	conv_check_luks 2 <"$W/answers" >"$W/out" 2>&1
+	conv_check_others <"$W/answers" >"$W/out" 2>&1
 	sed 's/^/    /' "$W/out"
 	grep -q "${Q}2 is encrypted (LUKS)" "$W/out" && grep -q "That passphrase does not open ${Q}2" "$W/out" &&
 		ok "it asks, says when the passphrase does not open it" || bad "the passphrase question: $(cat "$W/out")"
+	grep -q "(${Q}3 opens with the key file /etc/keys/var.key of the system on ${Q}2 (encrypted, LVM pvg/root)" "$W/out" &&
+		! grep -q "${Q}3 is encrypted" "$W/out" &&
+		ok "... ${Q}3 opened with the key file from its crypttab, no question for it" || bad "... the key file: $(cat "$W/out")"
 	grep -q "^fix 2:luks:pvg/root ext4 partuuid - - /etc/crypttab PARTUUID 5eed0002-02 -> 5eed0002-05" "$W/my-install-convert.refs" &&
 		ok "... its crypttab (in LV pvg/root in the LUKS volume) names the partition by PARTUUID" ||
 		bad "... refs: $(cat "$W/my-install-convert.refs")"
 	[ "$(left2)" = " 0" ] || [ "$(left2)" = "0" ] && ok "... closed again" || bad "... left open: $(left2)"
-	printf '\n' | conv_check_luks 3 >"$W/out" 2>&1
+	printf '\n' | conv_ask_luks 3 >"$W/out" 2>&1
 	grep -q "Skipped: ${Q}3 is not looked at" "$W/out" && ok "Enter skips a LUKS volume" || bad "skip: $(cat "$W/out")"
 
 	echo "== (1.16.0) conv_fix in it, then img_rebuild_all: opened under its crypttab name, /var with its key file"
@@ -456,6 +554,109 @@ EOF
 	out=$(inside2 'echo "INITRD=$(cat "$R2/boot/initrd.img-6.1.0-pretend")"')
 	echo "$out" | grep -q -x "INITRD=old" && ok "... the initramfs as it was" || bad "... the initramfs: $out"
 	[ "$(left2)" = " 0" ] || [ "$(left2)" = "0" ] && ok "... nothing left open" || bad "... left open: $(left2)"
+
+	echo "== (1.17.0) device names in it: its crypttab opens cryptlvm from /dev/sda2, its LVM backup says pvg is on cryptlvm"
+	inside2 'sed -i "/^cryptlvm /d" "$R2/etc/crypttab"; echo "cryptlvm /dev/sda2 none luks,discard" >>"$R2/etc/crypttab"; echo pretend2 >"$R2/etc/hostname"
+		mkdir -p "$R2/etc/lvm/backup"; lvm vgcfgbackup -q -f "$R2/etc/lvm/backup/pvg" pvg >/dev/null 2>&1
+		sed -i -e "s#device = \"[^\"]*\"#device = \"/dev/mapper/cryptlvm\"#" -e "s#^creation_host = \"[^\"]*\"#creation_host = \"pretend2\"#" "$R2/etc/lvm/backup/pvg"'
+	CONV_N=2; nopass
+	printf '%s\n' "$PASS2" >"$W/answers"
+	conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "^fix 2:luks:pvg/root ext4 - /dev/sda - /etc/crypttab /dev/sda2 -> /dev/sda5" "$W/my-install-convert.refs" &&
+		ok "crypttab's /dev/sda2 is changed (shown to be this disk)" || bad "LVM device names: $(cat "$W/my-install-convert.refs")"
+	inside2 'sed -i "s#^creation_host = \"pretend2\"#creation_host = \"elsewhere\"#" "$R2/etc/lvm/backup/pvg"'
+	nopass; conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "^name 2:luks:pvg/root ext4 /etc/crypttab" "$W/my-install-convert.refs" && ! grep -q "^fix " "$W/my-install-convert.refs" &&
+		ok "... not when the LVM backup was written elsewhere (another host): only warned" || bad "... other host: $(cat "$W/my-install-convert.refs")"
+	[ "$(left2)" = " 0" ] || [ "$(left2)" = "0" ] && ok "... closed again" || bad "... left open: $(left2)"
+
+	echo "== (1.17.0) its /var's key file on its /boot (a partition of its own)"
+	inside2 'mkdir -p "$R2/boot/keys"; mv "$R2/etc/keys/var.key" "$R2/boot/keys/var.key"
+		sed -i "s#/etc/keys/var.key#/boot/keys/var.key#" "$R2/etc/crypttab"'
+	nopass; conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "(${Q}3 opens with the key file /boot/keys/var.key of the system on ${Q}2" "$W/out" && ! grep -q "${Q}3 is encrypted" "$W/out" &&
+		ok "found there, ${Q}3 opened with it" || bad "key on /boot: $(cat "$W/out"); $(grep -i key "$LOG" | tail -3)"
+	echo "== (1.17.0) its key file given by rd.luks.key=UUID=FILE:DEVICE on its kernel command line"
+	inside2 'sed -i "s#^varcrypt .*#varcrypt UUID=$VARLUKS none luks#" "$R2/etc/crypttab"; mkdir -p "$R2/etc/kernel"
+		echo "root=/dev/mapper/pvg-root rd.luks.key=$VARLUKS=/keys/var.key:UUID=$BOOTUUID quiet" >"$R2/etc/kernel/cmdline"'
+	nopass; conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "(${Q}3 opens with the key file /keys/var.key:UUID=$BOOTUUID of the system" "$W/out" &&
+		ok "${Q}3 opened with it" || bad "rd.luks.key: $(cat "$W/out")"
+	[ "$(left2)" = " 0" ] || [ "$(left2)" = "0" ] && ok "... closed again" || bad "... left open: $(left2)"
+
+	# --- (1.17.0) a third disk: a volume group over two LUKS volumes; TPM-only volumes
+	truncate -s 200M "$W/disk3.img"
+	sfdisk -q "$W/disk3.img" <<EOF >/dev/null
+label: dos
+label-id: 0x5eed0003
+start=2048, size=56MiB, type=83
+start=116736, size=56MiB, type=83
+start=231424, size=20MiB, type=83
+start=272384, size=20MiB, type=83
+EOF
+	LOOP3=$(losetup -f --show -P "$W/disk3.img") || { echo "FAIL losetup"; exit 1; }
+	D=${LOOP3}p
+	for _ in 1 2 3 4 5; do [ -b "${D}4" ] && break; sleep 1; done
+	PA="pass of a"; PB="pass of b"
+	lf() { printf '%s' "$1" | cryptsetup luksFormat --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --batch-mode --key-file=- "$2"; }
+	lf "$PA" "${D}1" && lf "$PB" "${D}2" && lf "tpm only" "${D}3" && lf "pass of d" "${D}4" &&
+		printf 'other key' >"$W/k2" && printf '%s' "pass of d" | cryptsetup luksAddKey --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+			--key-file=- "${D}4" "$W/k2" &&
+		echo '{"type":"systemd-tpm2","keyslots":["0"],"tpm2-pcrs":[7]}' | cryptsetup token import --json-file - "${D}3" &&
+		echo '{"type":"systemd-tpm2","keyslots":["1"],"tpm2-pcrs":[7]}' | cryptsetup token import --json-file - "${D}4" &&
+		printf '%s' "$PA" | cryptsetup open --key-file=- "${D}1" t3-a && printf '%s' "$PB" | cryptsetup open --key-file=- "${D}2" t3-b &&
+		lvm pvcreate -q /dev/mapper/t3-a /dev/mapper/t3-b >/dev/null && lvm vgcreate -q mvg /dev/mapper/t3-a /dev/mapper/t3-b >/dev/null &&
+		lvm lvcreate -q -y -Zn -Wn -l 100%FREE -n root mvg >/dev/null && dmsetup mknodes && mkfs.ext4 -q -F /dev/mapper/mvg-root ||
+		{ echo "FAIL making disk 3"; exit 1; }
+	[ "$(lvm lvs --noheadings -o devices mvg/root | tr ',' '\n' | grep -c t3-)" = 2 ] && ok "(its root LV is on both LUKS volumes)" || bad "(the LV is not spread)"
+	R3=$W/m3; mkdir -p "$R3" && mount /dev/mapper/mvg-root "$R3" || { echo "FAIL mount"; exit 1; }
+	mkdir -p "$R3/usr/bin" "$R3/usr/sbin" "$R3/etc/initramfs-tools/conf.d" "$R3/boot" "$R3/proc" "$R3/sys" "$R3/dev" "$R3/run" "$R3/tmp" "$R3/var/log"
+	ln -s usr/bin "$R3/bin"; ln -s usr/sbin "$R3/sbin"
+	cp "$SH" "$R3/usr/bin/sh"
+	for l in $(LD_TRACE_LOADED_OBJECTS=1 "$SH" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }'); do
+		mkdir -p "$R3$(dirname "$l")"; cp -L "$l" "$R3$l"
+	done
+	cp "$W/fake-update-initramfs" "$R3/usr/sbin/update-initramfs"; chmod 755 "$R3/usr/sbin/update-initramfs"
+	echo ok >"$R3/etc/fake-mode"; echo RESUME=PARTUUID=5eed0003-02 >"$R3/etc/initramfs-tools/conf.d/resume"
+	echo "/dev/mapper/mvg-root / ext4 defaults 0 1" >"$R3/etc/fstab"
+	printf 'ca PARTUUID=5eed0003-01 none luks\ncb UUID=%s none luks\n' "$(cryptsetup luksUUID "${D}2")" >"$R3/etc/crypttab"
+	echo "old initrd" >"$R3/boot/initrd.img-6.1.0-pretend"
+	umount "$R3"; lvm vgchange -q -an mvg >/dev/null; cryptsetup close t3-a; cryptsetup close t3-b
+	left3() { dmsetup ls 2>/dev/null | awk '$1 ~ /^(ca|cb|luks-|mvg-|my-install-)/ { print $1 }' | tr '\n' ' '; grep -c " $W/conv-check\| $IMG_M" /proc/mounts; }
+
+	echo "== (1.17.0) a volume group over two LUKS volumes: both opened, looked at once; TPM-only volume explained"
+	P=$D; DUMP=$(sfdisk -d "$LOOP3"); CONV_N=2; nopass
+	printf '%s\n%s\n\n' "$PA" "$PB" >"$W/answers"
+	conv_check_others <"$W/answers" >"$W/out" 2>&1
+	sed 's/^/    /' "$W/out"
+	grep -q "^fix 1:luks:mvg/root ext4 partuuid - - /etc/initramfs-tools/conf.d/resume PARTUUID 5eed0003-02 -> 5eed0003-05" "$W/my-install-convert.refs" &&
+		ok "its resume file found in the volume group over ${D}1 and ${D}2" || bad "VG over two: $(cat "$W/my-install-convert.refs")"
+	grep -q "${D}3 is encrypted (LUKS) and opens only with a TPM chip" "$W/out" && ! grep -q "passphrase for ${D}3" "$W/out" &&
+		ok "${D}3 (TPM only): explained, not asked for" || bad "TPM only: $(cat "$W/out")"
+	grep -q "Its system opens it with a TPM chip, which this live system can't use; it has a" "$W/out" &&
+		grep -q "Skipped: ${D}4 is not looked at" "$W/out" &&
+		ok "${D}4 (TPM and a passphrase): asked for its passphrase" || bad "TPM and passphrase: $(cat "$W/out")"
+	[ "$(left3)" = " 0" ] || [ "$(left3)" = "0" ] && ok "... all closed again" || bad "... left open: $(left3)"
+	echo "== (1.17.0) conv_fix and img_rebuild_all in it: both LUKS volumes opened, under their crypttab names"
+	CONV_FIX=$(grep '^fix ' "$W/my-install-convert.refs")
+	CONV_N=99
+	conv_fix >"$W/out" 2>&1
+	grep -q "^${D}1:luks:mvg/root: /etc/initramfs-tools/conf.d/resume$" "$W/my-install-convert.initramfs" && ok "conv_fix changed it" ||
+		bad "conv_fix: $(cat "$W/out")"
+	: >"$LOG"
+	img_rebuild_all >"$W/out" 2>&1
+	grep -q "^${D}1:luks:mvg/root ok update-initramfs" "$W/my-install-convert.rebuilt" && ok "its initramfs was made again" ||
+		bad "VG over two, rebuild: $(cat "$W/my-install-convert.rebuilt"); $(tail -15 "$LOG")"
+	grep -q "^+ dmsetup rename luks-.* cb" "$LOG" && grep -q "^+ dmsetup rename luks-.* ca" "$LOG" &&
+		ok "... both got their crypttab names" || bad "... the renames: $(grep rename "$LOG")"
+	printf '%s' "$PA" | cryptsetup open --key-file=- "${D}1" t3-a && printf '%s' "$PB" | cryptsetup open --key-file=- "${D}2" t3-b &&
+		lvm vgchange -q -ay mvg >/dev/null && dmsetup mknodes && mount /dev/mapper/mvg-root "$R3"
+	out="MAPPER=$(tr '\n' ' ' <"$R3/var/log/fake-mapper" 2>/dev/null) CT=$(grep -c PARTUUID=5eed0003-05 "$R3/etc/initramfs-tools/conf.d/resume")"
+	umount "$R3"; lvm vgchange -q -an mvg >/dev/null; cryptsetup close t3-a; cryptsetup close t3-b
+	echo "$out" | grep -q "/dev/mapper/ca " && echo "$out" | grep -q "/dev/mapper/cb " && echo "$out" | grep -q "CT=1" &&
+		ok "... its tool saw ca and cb; its resume file has the new PARTUUID" || bad "... $out"
+	[ "$(left3)" = " 0" ] || [ "$(left3)" = "0" ] && ok "... nothing left open" || bad "... left open: $(left3)"
+	losetup -d "$LOOP3"; LOOP3=""
 	P=${LOOP}p
 fi
 

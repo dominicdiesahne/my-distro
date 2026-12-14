@@ -11,7 +11,10 @@
 #      Linux's device names for the partition that becomes logical;
 #      1.15.0: its initramfs made again in a chroot when a setting it
 #      embeds changed; 1.16.0: also in an encrypted or LVM system, and on
-#      its EFI partition; a btrfs over several disks made smaller)
+#      its EFI partition; a btrfs over several disks made smaller;
+#      1.17.0: key files, volume groups over several LUKS volumes, device
+#      names in encrypted/LVM systems, a RAID /usr, copies of the initramfs
+#      on the EFI partition, numbered copies, btrfs RAID5/6)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -1204,6 +1207,8 @@ $_mnts"
 			if mdadm --assemble --no-degraded --config=partitions "$_mn" --uuid="$_mu" >>"$LOG" 2>&1; then
 				_mds="$_mds $_mn"
 			else
+				# (an array it left half put together, inactive)
+				mdadm --stop "$_mn" >>"$LOG" 2>&1
 				_mdwhy="its software RAID $_mu could not be put together (are all its disks there?)"
 			fi
 		done </tmp/my-install-img-md
