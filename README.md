@@ -1144,6 +1144,22 @@ in the session's language:
   Software app's shells only bash and zsh are offered (no fish, mksh or
   dash); fish 4 writes the marks itself.
 
+  (1.17.0) A prompt that changes as the shell draws it again (the time in
+  it, zsh's `reset-prompt`) is found after Ctrl+L too: the shell puts the
+  cursor as far into the command line as it was before the key, so the
+  command line starts that far before the cursor (if what is in between is
+  what was there before); else the prompt kept is looked for, where digits
+  may be other digits and the cells that differed between earlier prompts
+  of the same width anything. In a shell without line editing (dash) the
+  cursor once quiet counts only once the program in the foreground waits
+  for a line (it is blocked reading the terminal: `/proc/PID/syscall`, which
+  `my-term` may read for the programs it started), not while a command is
+  still busy. bash: a DEBUG trap the user sets (bash-preexec in
+  `~/.bashrc`, or at the prompt) no longer drops ours: before the next
+  prompt ours is put in front of it (the user's runs as before, with the
+  command's `$?` and `$_`; `trap -p DEBUG` shows both), and a DEBUG trap
+  taken away gets ours back.
+
   (1.16.0) Clicks are read in xterm's scrollback too. `my-term` keeps the
   lines that scroll off the top as xterm does (`saveLines` of them; when
   the window gets smaller or larger they move between screen and
@@ -1167,6 +1183,30 @@ in the session's language:
   `scrollTtyOutput`, `scrollKey`, `multiClickTime`, `charClass`) from what
   xrdb loaded, for the xterm's name, and sends them to `my-term` before
   each press.
+
+  (1.17.0) xterm's command line counts over xrdb: `my-term` reads it from
+  `/proc` (its parent, the xterm): `-sl`, `-cc`, `-b`, `-mc`, `-si` / `+si`,
+  `-sk` / `+sk` and `-xrm` for those resources (`-name` and `-class` were
+  followed already: the reader looks the resources up by the window's
+  name). xterm itself is asked (DECRQM) whether scrollTtyOutput and
+  scrollKey are on, as `my-term` starts and after a Ctrl click (xterm's
+  menus can turn them on and off); after a menu also which screen it shows
+  ("Show Alternate Screen") and where its cursor is: at the top while the
+  copy has it elsewhere, xterm was reset ("Do Full Reset", "Reset and Clear
+  Saved Lines"), the copy is cleared and lines saved before aren't read
+  (they may be gone). The answers come as typed text and are taken out, the
+  program never sees them. With scrollTtyOutput off, output while scrolled
+  back leaves xterm as many lines back as it was (the lines move on under
+  it, as xterm does), which is followed now. The scrollback has no limit
+  of its own any more (it was 4096 lines): as many lines as `saveLines`,
+  kept without their trailing blanks. A resize while a full-screen
+  program runs moves lines between the scrollback and the screen shown as
+  xterm does (its rows go to the scrollback too; the normal screen behind
+  loses its top rows). A triple click selects the whole line, over all
+  the rows it wraps on, and a double click's word goes on over a wrap, as
+  in xterm (`cutToBeginningOfLine`, on by default): `my-term` keeps which
+  rows wrapped (written on past the last column), so a full row followed
+  by a new line isn't joined to the next one.
 
   (1.15.0) A click in the terminal reads the line clicked, as a click in a
   text does in other programs; a drag, a double click (a word) or a triple
@@ -2240,7 +2280,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-sharing.c`, `desktop/overlay/usr/lib/my-distro/sharing`, `etc/init.d/S91sharing` | Sharing (Samba) |
 | `panel/my-reader.c` | Screen reader ((1.16.0) tells my-term every button, the wheel, Shift+Page Up / Down, xterm's scroll bar and resources) |
 | `panel/my-reader-caret.h` | (1.11.0) What the screen reader reads as the caret moves, by key (1.12.0: or click; 1.13.0: or the program itself; (1.16.0) what it tells my-term about xterm; tested on the host) |
-| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line; 1.14.0: where it starts, from the shell's prompt markers; 1.15.0: the line clicked, what a drag selected; 1.16.0: the prompt found without markers (line editing on), clicks in the scrollback, beside a scroll bar, any border, the right button, charClass) |
+| `panel/my-term.c` | Terminals for the screen reader (runs the program, hands its output to my-reader; 1.13.0: reads the caret on a command line; 1.14.0: where it starts, from the shell's prompt markers; 1.15.0: the line clicked, what a drag selected; 1.16.0: the prompt found without markers (line editing on), clicks in the scrollback, beside a scroll bar, any border, the right button, charClass; 1.17.0: a prompt that changed, dash's prompt, xterm's command line and menus, no scrollback limit, a resize on the alternate screen, triple clicks over wrapped rows) |
 | `desktop/overlay/etc/profile.d/prompt.sh`, `desktop/overlay/usr/lib/my-distro/prompt-marks.sh`, `prompt-marks.bash`, `desktop/overlay/etc/bash.bashrc`, `desktop/overlay/etc/zshrc`, `desktop/patches/bash/` | The prompt and its markers for my-term (1.14.0); (1.15.0) put back around a prompt of the user's own in ash (`ENV`), bash (`PROMPT_COMMAND`; bash built to read `/etc/bash.bashrc`) and zsh (`precmd`); (1.16.0) bash's DEBUG trap for a `PROMPT_COMMAND` that drops ours, ash reading an `ENV` of the user's own (`MY_USER_ENV`) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
@@ -2372,7 +2412,7 @@ bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
-bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); (1.16.0) clicks in the scrollback (wheel, Shift+Page Up, scroll bar buttons, output, ESC [3J, Alt+middle), a scroll bar on the left, other borders, the right button, charClass, the prompt found without markers (Ctrl+L in bash and in ash after a PS1 set at the prompt), bash's DEBUG trap, ash with an ENV of the user's own; no VM, a few minutes
+bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); (1.16.0) clicks in the scrollback (wheel, Shift+Page Up, scroll bar buttons, output, ESC [3J, Alt+middle), a scroll bar on the left, other borders, the right button, charClass, the prompt found without markers (Ctrl+L in bash and in ash after a PS1 set at the prompt), bash's DEBUG trap, ash with an ENV of the user's own; (1.17.0) a zsh prompt that changes as Ctrl+L redraws it, a DEBUG trap of the user's chained after ours, triple / double clicks over a wrapped line, 5000 saved lines, scrollTtyOutput off, xterm's options from a parent named xterm (-sl, -cc, -xrm), the questions to xterm after a Ctrl click and a reset seen from its answers; no VM, a few minutes
 bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; (1.17.0) the Caps Lock light and udev's flag, --initramfs, who makes the initramfs again; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr, 1.17.0: Shift+AltGr and Caps Lock's keymaps; dead keys' table, 1.17.0: the compose lines alone give the same table), ä and € as Unicode; no VM, no root, seconds
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths, (1.16.0) --smb1 and vers=1.0; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
@@ -2513,24 +2553,29 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   by the keys bash and BusyBox ash use; a program with other line-editing
   keys, or a command line it can't tell from the prompt are read less
   well: (1.16.0) without the shell's prompt markers (OSC 133) `my-term`
-  finds the prompt where a shell with line editing waits for a line, but
-  after the screen was cleared only if the prompt's last line is drawn as
-  it was (one with the time or another changing part in it: then the
-  whole line, prompt and all), and in a shell without line editing (dash)
-  only by the cursor once quiet after Enter; the markers aren't put back
-  in bash when the user sets a DEBUG trap of their own or a
-  `PROMPT_COMMAND` drops ours and sets `PS1` itself (that first prompt).
-  (1.15.0) A click reads the line and a drag the selection from
-  `my-term`'s copy of the screen; (1.16.0) in xterm's scrollback it works
-  out which lines xterm shows from the wheel, Shift+Page Up / Down and
-  the scroll bar's buttons: a scroll it can't see (xterm's menus, a
-  `scrollTtyOutput` turned off while scrolled back and output came: then
-  nothing is read until the next output), xterm options given on the
-  command line rather than by xrdb (`-cc`, `-sl`, `-name`; `-b` is found
-  from the window's size) or more than 4096 saved lines aren't followed,
-  and after the window was resized while a full-screen program ran the
-  scrollback copy may be off. Triple clicks select one row, not a line
-  that wraps over several. A
+  finds the prompt where a shell waits for a line; (1.17.0) after the
+  screen was cleared a prompt that changed is found from the cursor only
+  if the shell draws the command line again as it was with the cursor as
+  far into it (bash, BusyBox ash and zsh do; else the prompt kept is
+  matched, a digit for a digit, and one whose width changed isn't found:
+  the whole line is read, prompt and all). A shell without line editing
+  (dash) is found waiting by its read on the terminal, which `my-term`
+  can't see for a program of another user (su, sudo: then the cursor once
+  quiet after Enter, as before). In bash a `PROMPT_COMMAND` that drops ours
+  and sets `PS1` itself is without the markers for that first prompt (bash
+  runs a copy of `PROMPT_COMMAND`, and no hook runs after its last
+  command; `my-term` finds the prompt itself then), and a `PROMPT_COMMAND`
+  that drops ours together with a DEBUG trap of the user's leaves neither
+  hook to put them back. (1.15.0) A click reads the line and a drag the
+  selection from `my-term`'s copy of the screen; (1.16.0) in xterm's
+  scrollback it works out which lines xterm shows from the wheel,
+  Shift+Page Up / Down and the scroll bar's buttons (xterm can't be asked
+  where it is scrolled to); (1.17.0) after a menu it asks xterm what
+  changed, but a reset is only seen when it moved xterm's cursor (not if
+  it was at the top already), the two resets can't be told apart (lines
+  saved before one aren't read), "Show Alternate Screen" shows a blank
+  copy of that screen, and a menu chosen more than 6 seconds after the
+  Ctrl click isn't asked about. A
   Chromium that was open when the reader was switched on is restarted (form
   text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
   sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
