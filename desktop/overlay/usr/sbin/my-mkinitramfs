@@ -26,7 +26,12 @@ conf() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | tail -
 # (my-install writes it as sfdisk prints it, in capitals; blkid -t only
 # finds it in small letters, so after updates the EFI partition was "not found")
 ESP_UUID=$(conf esp_partuuid | tr 'A-F' 'a-f')
-LAYOUT=$(conf keyboard)
+# The keyboard layout for the passphrase (1.17.0): the system's, as the
+# desktop and the consoles have it (00-keyboard.conf; my-setup runs this
+# when it changes there), else the one chosen at installation
+LAYOUT=$(sed -n 's/^[^#]*"XkbLayout"[[:space:]]*"\([a-z]*\).*/\1/p' \
+	"$R/etc/X11/xorg.conf.d/00-keyboard.conf" 2>/dev/null | head -n 1)
+[ -n "$LAYOUT" ] || LAYOUT=$(conf keyboard)
 
 W=$(mktemp -d /tmp/initramfs.XXXXXX) || exit 1
 MNT=""
@@ -63,6 +68,8 @@ mkdir -p "$W/usr"
 [ -L "$R/usr/lib64" ] && ln -s lib "$W/usr/lib64"
 copy /bin/busybox
 copy /usr/sbin/cryptsetup
+# kbd's loadkeys: the dead keys' table (1.17.0)
+[ -x "$R/usr/bin/loadkeys" ] && copy /usr/bin/loadkeys
 for app in sh mount umount switch_root sleep cat ls mkdir loadkmap echo; do
 	ln -s busybox "$W/bin/$app"
 done
@@ -78,11 +85,15 @@ mknod -m 666 "$W/dev/null" c 1 3
 # it: in Unicode (ä and € are typed as the same UTF-8 as on the desktop,
 # where the passphrase was chosen) and with the desktop's dead keys (´ then
 # e is é). Before, it was kbd's keymap in Latin-1 without dead keys.
+# 1.17.0: also the dead keys' whole table (keymap.compose, for loadkeys:
+# the binary format has none, so there they made only Latin-1 letters),
+# Shift+AltGr and Caps Lock as on the consoles (keymap.led: its light), and
+# the layout's name, which the prompt shows.
 if [ -x "$R/usr/sbin/my-console-keymap" ] && command -v loadkeys >/dev/null; then
-	"$R/usr/sbin/my-console-keymap" --root "$R" --bkeymap "${LAYOUT:-us}" \
-		>"$W/etc/keymap" 2>/dev/null || rm -f "$W/etc/keymap"
+	"$R/usr/sbin/my-console-keymap" --root "$R" --initramfs "$W/etc" "${LAYOUT:-us}" \
+		2>/dev/null && echo "${LAYOUT:-us}" >"$W/etc/keymap.layout"
 fi
-[ -s "$W/etc/keymap" ] || rm -f "$W/etc/keymap"
+[ -s "$W/etc/keymap" ] || rm -f "$W/etc/keymap" "$W/etc/keymap.compose" "$W/etc/keymap.led"
 
 (cd "$W" && find . | cpio -o -H newc 2>/dev/null | gzip -9) >"$W.gz" || exit 1
 

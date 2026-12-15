@@ -2287,6 +2287,40 @@ check('... "my-console-keymap us" (a change of layout): that key types ";"', TYP
 check('... "my-console-keymap" back to the German layout: loaded (0), its dead keys\' table too',
       'my-console-keymap; echo RC=$? COMPOSE=$(dumpkeys -C /dev/tty2 --compose-only 2>/dev/null | grep -c "^compose")',
       'RC=0 COMPOSE=255')
+# (1.17.0) Shift+AltGr (keymap 3) and Caps Lock (our keymaps' ShiftL_Lock,
+# keymaps 16 and up: capitals beyond Latin-1, the Czech number row as in
+# X); the Caps Lock light follows it. Then the passphrase prompt's way
+# (my-console-keymap --initramfs: loadkmap, then the compose lines alone
+# with loadkeys): the dead keys make letters beyond Latin-1 there too.
+vt3_reader()
+for k in ('shift-alt_r-s', 'caps_lock', 'apostrophe', 'q', '1', 'alt_r-l', 'shift-apostrophe', 'caps_lock',
+          'apostrophe', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+check('(1.17.0) console 3: Shift+AltGr+S capital sharp s; Caps Lock: A umlaut, Q, 1, AltGr+L L stroke, '
+      'Shift a umlaut; off: a umlaut', TYPED, 'TYPED=e1ba9ec3845131c581c3a4c3a40a')
+vt3_reader()
+vm.keys('caps_lock'); time.sleep(2)
+check('... the Caps Lock light follows it (kbd-shiftllock)',
+      'echo LIGHT=$(cat /sys/class/leds/*::capslock/brightness | head -n 1) '
+      'TRIGGER=$(grep -c "\\[kbd-shiftllock\\]" /sys/class/leds/*::capslock/trigger | head -n 1)', 'LIGHT=1 TRIGGER=1')
+for k in ('caps_lock', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+vm.run('my-console-keymap cz', 30)
+vt3_reader()
+for k in ('2', 'caps_lock', '2', 'shift-2', '4', 'caps_lock', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+check('... Czech: e caron; Caps Lock: E caron, Shift 2, C caron (as in X)', TYPED, 'TYPED=c49bc49a32c48c0a')
+vm.run('rm -rf /tmp/ird; mkdir /tmp/ird; my-console-keymap --initramfs /tmp/ird de; loadkeys -d; '
+       'loadkmap </tmp/ird/keymap; loadkeys -q -u /tmp/ird/keymap.compose', 60)
+vt3_reader()
+for k in ('equal', 'c', 'shift-alt_r-s', 'ret'):
+    vm.keys(k); time.sleep(0.3)
+time.sleep(3)
+check('... the passphrase prompt\'s way (loadkmap, compose lines): dead acute and c is c acute, then '
+      'capital sharp s', TYPED, 'TYPED=c487e1ba9e0a')
+vm.run('my-console-keymap; rm -rf /tmp/ird', 30)
 VT2 = ('N=0; for d in /proc/[0-9]*; do [ "$(readlink $d/fd/0 2>/dev/null)" = /dev/tty2 ] && '
        'grep -q "^Uid:[[:space:]]*1000[[:space:]]" $d/status && N=$((N+1)); done; '
        '[ $N -gt 0 ] && echo LOGGEDIN=yes || echo LOGGEDIN=no')

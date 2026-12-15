@@ -750,11 +750,27 @@ dead keys' combinations as X's Compose file makes them. These files are
 made by `desktop/make-console-keymaps.py` from the build's xkeyboard-config
 and kbd (run it again when they change; `tests/t_console_keymap.sh` checks
 every layout of the setup against X). The passphrase prompt (initramfs)
-loads the same layout with BusyBox `loadkmap` (`my-mkinitramfs`, the
-layout chosen at installation): its binary format has no table for the
-dead keys, so there they make only what the kernel's own table has (é è ê
-ñ ... , the Latin-1 letters). Before 1.16.0 it had kbd's keymap without
-dead keys, in Latin-1.
+loads the same layout with BusyBox `loadkmap` (`my-mkinitramfs`). Before
+1.16.0 it had kbd's keymap without dead keys, in Latin-1.
+
+(1.17.0) **Shift+AltGr, Caps Lock and the passphrase prompt.** Shift+AltGr
+(the fourth level: ẞ, Ω on the German layout) types what X types: our
+keymaps add kbd's missing keymap 3. Caps Lock works as in X, also for
+letters beyond Latin-1 (č ł ő ş ș) and the Czech number row (Caps Lock ě
+is Ě, with Shift 2): the kernel's own Caps Lock only knows 8-bit letters,
+so in our keymaps the Caps Lock key is `ShiftL_Lock`, and keymaps 16-31
+are the others with Caps Lock on, made from X's key types. The Caps Lock
+light follows it (LED trigger `kbd-shiftllock`, set by
+`my-console-keymap` and, for keyboards plugged in later,
+`/etc/udev/rules.d/60-my-capslock.rules`). The passphrase prompt gets the
+system's layout (`00-keyboard.conf`) and follows it: *Users and system*
+and the first-boot setup run `my-mkinitramfs` after a change, and so does
+every update (installed-fixups), so existing installations get it with
+the update to 1.17.0. The prompt shows the layout ("Keyboard layout: de").
+There, kbd's `loadkeys` loads the dead keys' whole table after `loadkmap`
+(`my-console-keymap --initramfs`: the compose lines of `loadkeys -t`), so
+´ then c is ć as on the console. Until 1.16.0 the prompt kept the layout
+chosen at installation, and its dead keys made only Latin-1 letters.
 
 (1.17.0) **The text console follows your session's layout.** If you
 switch the layout in your session (`setxkbmap us`, or the key that
@@ -2209,7 +2225,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-record`, `my-camera` | Screen recording, webcam |
 | `desktop/overlay/usr/sbin/my-install` | Installer (shell script) |
 | `desktop/overlay/usr/sbin/my-mkinitramfs`, `usr/lib/my-distro/initramfs-init` | Start-up system of encrypted installations |
-| `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's); (1.17.0) `my-login` runs it with a session's layout while the session runs |
+| `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's; 1.17.0: Shift+AltGr, Caps Lock and its light, `--initramfs`); (1.17.0) `my-login` runs it with a session's layout while the session runs |
+| `desktop/overlay/etc/udev/rules.d/60-my-capslock.rules` | (1.17.0) The Caps Lock light of keyboards plugged in later follows the console's Caps Lock |
 | `desktop/overlay/usr/lib/my-distro/crash`, `etc/sysctl.d/50-my-distro.conf` | Crash reports, kernel settings (hardening) |
 | `desktop/overlay/usr/bin/my-sandbox`, `my-hibernate`, `my-switch-user` | Sandbox, hibernate, switch user |
 | `desktop/overlay/etc/init.d/S03audit`, `S50crond`, `etc/audit/` | Audit log, scheduled tasks |
@@ -2356,7 +2373,7 @@ bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> rest
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); (1.16.0) clicks in the scrollback (wheel, Shift+Page Up, scroll bar buttons, output, ESC [3J, Alt+middle), a scroll bar on the left, other borders, the right button, charClass, the prompt found without markers (Ctrl+L in bash and in ash after a PS1 set at the prompt), bash's DEBUG trap, ash with an ENV of the user's own; no VM, a few minutes
-bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr; dead keys' table), ä and € as Unicode; no VM, no root, seconds
+bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; (1.17.0) the Caps Lock light and udev's flag, --initramfs, who makes the initramfs again; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr, 1.17.0: Shift+AltGr and Caps Lock's keymaps; dead keys' table, 1.17.0: the compose lines alone give the same table), ä and € as Unicode; no VM, no root, seconds
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths, (1.16.0) --smb1 and vers=1.0; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
@@ -2429,19 +2446,22 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   only for the layouts the setup offers (others give it the system's), one
   layout at a time (the current group's, without its variant), and with
   two sessions the one whose layout changed last, not the one in front; a
-  console login keeps whatever is loaded when a session starts or ends;
-  the passphrase prompt keeps the layout chosen at
-  installation (a later change in *Users and system* doesn't reach it).
-  On the console Shift+AltGr (the fourth level, ẞ on the German layout)
-  types nothing, Caps Lock doesn't make capitals of letters beyond Latin-1
-  (č ł ő ş), and the kernel's table takes only 255 dead-key combinations:
-  those with the letters of the plain and Shift levels come first, some of
-  AltGr's rarer dead keys miss a few (each file in
+  console login keeps whatever is loaded when a session starts or ends.
+  The kernel's table
+  takes only 255 dead-key combinations: those with the letters of the
+  plain and Shift levels come first, then AltGr's, then (1.17.0)
+  Shift+AltGr's; the rarer dead keys miss some (each file in
   `/usr/share/my-distro/keymaps` says which), and a few combinations kbd's
   keymap already has differently stay so (^ c is not ĉ on the German
-  layout). At the passphrase prompt the dead keys make only Latin-1
-  letters. A layout set by hand that the setup doesn't offer gets kbd's
-  keymap of that name, or the US layout.
+  layout). (1.17.0) Caps Lock with Shift+AltGr follows X's key type as
+  far as the kernel can (one character per level). The passphrase prompt
+  takes a changed layout when *Users and system* or an update makes the
+  initramfs again (a layout written into `00-keyboard.conf` by hand needs
+  `my-mkinitramfs`); a passphrase chosen on another layout must then be
+  typed on the new one. The Caps Lock light of a keyboard plugged in while
+  the passphrase prompt waits stays the kernel's. A layout set by hand
+  that the setup doesn't offer gets kbd's keymap of that name (with the
+  kernel's Caps Lock), or the US layout.
 - (1.16.0) The login screen has a user's layout from the last time it was
   written down: (1.17.0) at login and within a second of a change in the
   session, so a crash or a power cut loses at most a change made in the

@@ -1,0 +1,5 @@
+# (1.17.0) The text console's Caps Lock is the lock of the kernel's
+# modifier "shiftl" when it has one of our keymaps (my-console-keymap makes
+# /run/my-console-capslock then): a keyboard plugged in later gets its Caps
+# Lock light from that lock too, like the ones my-console-keymap set.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*::capslock", TEST=="/run/my-console-capslock", ATTR{trigger}="kbd-shiftllock"
