@@ -680,8 +680,9 @@ this one, the device names in a system's files (any system) are changed
 when they all name one disk, the first disk's name of this disk's kind
 (`/dev/sda`, `/dev/vda`, `/dev/nvme0n1`, ...). When its initramfs is made
 again: a `/usr`, `/var` or `/boot` on a software RAID is put together with
-`mdadm --assemble --no-degraded` (arrays with a member on this disk or
-named in its `mdadm.conf`; never with a disk missing; stopped again
+`mdadm --assemble` (arrays with a member on this disk or named in its
+`mdadm.conf`; only when all their disks are found, and one that mdadm
+calls degraded is stopped again: never with a disk missing; stopped again
 afterwards; needs mdadm and the kernel's md driver in the live system, else
 the end says so); one on the network (NFS, CIFS, `_netdev`) is not
 mounted, and the end says that. openSUSE's `sdbootutil` and Pop!_OS's

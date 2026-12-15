@@ -1166,10 +1166,11 @@ $_mnts"
 	}
 
 	# (1.17.0) software RAID (Linux md, mdadm): the arrays with a member on
-	# this disk, or named in its mdadm.conf, assembled when all their disks
-	# are there (--no-degraded: a RAID with a disk missing is not started,
-	# so nothing is written to it without all its copies); stopped again at
-	# the end (_mds). Needs mdadm and the kernel's md driver here; without
+	# this disk, or named in its mdadm.conf, assembled only when all their
+	# disks are there (mdadm --examine finds as many members as the array
+	# has, it is assembled without --run, and one that mdadm --detail calls
+	# degraded is stopped again: nothing is written to a RAID without all
+	# its copies); stopped again at the end (_mds). Needs mdadm and the kernel's md driver here; without
 	# them _mdwhy says so.
 	img_md() {
 		_mdm=$(for _p in "$P"[0-9]*; do
@@ -1185,13 +1186,14 @@ $_mnts"
 			echo "+ software RAID: $_mdwhy" >>"$LOG"
 			return 0
 		fi
-		# "UUID devices=A,B" of each array mdadm finds here
+		# "UUID MEMBERS A,B" of each array mdadm finds here (MEMBERS: how
+		# many it has)
 		mdadm --examine --scan --verbose --config=partitions 2>>"$LOG" | awk '
-			/^ARRAY/ { u = ""; for (i = 1; i <= NF; i++) if ($i ~ /^UUID=/) u = substr($i, 6) }
-			/devices=/ { d = $0; sub(/.*devices=/, "", d); if (u != "") print u, d; u = "" }' >/tmp/my-install-img-md
+			/^ARRAY/ { u = ""; n = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^UUID=/) u = substr($i, 6); if ($i ~ /^num-devices=/) n = substr($i, 13) + 0 } }
+			/^[ \t]+devices=/ { d = $0; sub(/.*devices=/, "", d); if (u != "") print u, n, d; u = "" }' >/tmp/my-install-img-md
 		cat /tmp/my-install-img-md >>"$LOG"
 		_mdi=0
-		while read -r _mu _mdv; do
+		while read -r _mu _mdn _mdv; do
 			case "$_mu" in ''|*[!0-9a-fA-F:]*) continue ;; esac
 			_ours=0
 			for _p in $(printf '%s' "$_mdv" | tr , ' '); do
@@ -1201,10 +1203,15 @@ $_mnts"
 			[ "$_ours" = 1 ] || continue
 			# (already running here: left as it is)
 			mdadm --detail --scan 2>/dev/null | grep -q -i "UUID=$_mu" && continue
+			if [ "$(printf '%s' "$_mdv" | tr , '\n' | grep -c .)" != "$_mdn" ]; then
+				_mdwhy="not all disks of its software RAID $_mu are here, so it is not put together"
+				continue
+			fi
 			_mdi=$((_mdi + 1))
 			_mn=/dev/md/my-install-$_mdi
-			echo "+ mdadm --assemble --no-degraded $_mn --uuid=$_mu" >>"$LOG"
-			if mdadm --assemble --no-degraded --config=partitions "$_mn" --uuid="$_mu" >>"$LOG" 2>&1; then
+			echo "+ mdadm --assemble $_mn --uuid=$_mu (all $_mdn disks there)" >>"$LOG"
+			if mdadm --assemble --config=partitions "$_mn" --uuid="$_mu" >>"$LOG" 2>&1 &&
+			   ! mdadm --detail "$_mn" 2>>"$LOG" | grep -q -i 'state :.*degraded'; then
 				_mds="$_mds $_mn"
 			else
 				# (an array it left half put together, inactive)

@@ -295,18 +295,19 @@ else
 	echo "UUID=$USRUUID /usr ext4 defaults 0 2" >>"$W/m/etc/fstab"
 	umount "$W/m"
 	"$MDBIN/mdadm" --stop /dev/md/e-imgtest >/dev/null 2>&1
+	rm -f /dev/md/e-imgtest   # (where no udev takes the link away)
 	mdleft() { grep -c '^md' /proc/mdstat; }
-	echo "== (1.17.0) its /usr on a RAID1 named in its mdadm.conf: put together (--no-degraded), stopped again"
+	echo "== (1.17.0) its /usr on a RAID1 named in its mdadm.conf: put together (all its disks there), stopped again"
 	PATH_KEEP=$PATH; PATH=$MDBIN:$PATH
 	rc=$(run)
 	[ "$rc" = 0 ] && grep -q "^${P}5 ok " "$W/my-install-convert.rebuilt" &&
-		grep -q "^+ mdadm --assemble --no-degraded /dev/md/my-install-1 --uuid=$MDUUID" "$LOG" &&
+		grep -q "^+ mdadm --assemble /dev/md/my-install-1 --uuid=$MDUUID (all 2 disks there)" "$LOG" &&
 		ok "made again with its /usr from the RAID" || bad "RAID /usr (rc $rc): $(cat "$W/my-install-convert.rebuilt"); $(grep -i md "$LOG" | tail -5)"
 	[ "$(mdleft)" = 0 ] && [ "$(left)" = 0 ] && ok "... the RAID stopped, nothing left mounted" || bad "... left: $(cat /proc/mdstat) $(left)"
 	echo "== (1.17.0) one of its disks missing: not put together, it says why"
 	losetup -d "$MD2"
 	rc=$(run)
-	grep -q "fail: its /usr (UUID=$USRUUID) was not found (it may be on a software RAID: its software RAID $MDUUID could not be put together (are all its disks there?))" \
+	grep -q "fail: its /usr (UUID=$USRUUID) was not found (it may be on a software RAID: not all disks of its software RAID $MDUUID are here, so it is not put together)" \
 		"$W/my-install-convert.rebuilt" && ok "it says so" || bad "degraded: $(cat "$W/my-install-convert.rebuilt")"
 	[ "$(mdleft)" = 0 ] && ok "... nothing started" || { bad "... started: $(cat /proc/mdstat)"; "$MDBIN/mdadm" --stop --scan; }
 	MD2=$(losetup -f --show "$W/md2.img")
@@ -395,7 +396,8 @@ setmode 'echo ok >"$W/m/etc/fake-mode"; mount "${P}6" "$W/b"; mv "$W/keep/"* "$W
 
 echo "== (1.17.0) copies of its initramfs on its EFI partition (kernelstub, sdbootutil): the new one copied there"
 setmode 'echo "ID=pretendos" >"$W/m/etc/os-release"; printf "#!/bin/sh\necho ran >/KERNELSTUB-RAN\n" >"$W/m/usr/bin/kernelstub"
-	chmod 755 "$W/m/usr/bin/kernelstub"; mount "${P}6" "$W/b"; rm -f "$W/b/"*.my-distro-bak*; cat "$W/b/initrd.img-6.1.0-pretend" >"$W/pre"; umount "$W/b"'
+	chmod 755 "$W/m/usr/bin/kernelstub"; mount "${P}6" "$W/b"; rm -f "$W/b/"*.my-distro-bak*; echo "old RESUME=/dev/sda4" >"$W/b/initrd.img-6.1.0-pretend"
+	cat "$W/b/initrd.img-6.1.0-pretend" >"$W/pre"; umount "$W/b"'
 mount "${P}1" "$W/e" && rm -rf "$W/e/"* && mkdir -p "$W/e/EFI/Pop_OS-1234" "$W/e/pretendos/6.1.0" &&
 	cp "$W/pre" "$W/e/EFI/Pop_OS-1234/initrd.img" && echo "made by sdbootutil" >"$W/e/pretendos/6.1.0/initrd-abc" && umount "$W/e"
 rc=$(run)
@@ -486,7 +488,7 @@ EOF
 		dmsetup ls 2>/dev/null | awk '$1 ~ /^(cryptlvm|varcrypt|luks-|pvg-|my-install-)/ { print $1 }' | tr '\n' ' '
 		grep -c " $W/conv-check\| $IMG_M" /proc/mounts
 	}
-	nopass() { for v in $(set | sed -n 's/^\(OTHER_PASS_[A-Za-z0-9]*\)=.*/\1/p'); do unset "$v"; done; }
+	nopass() { for v in $(set | sed -n 's/^\(OTHER_\(PASS\|KEY\)_[A-Za-z0-9]*\)=.*/\1/p'); do unset "$v"; done; }   # (1.17.0: and key files)
 
 	echo "== (1.16.0) conv_check_others: the passphrase asked for (a wrong one first), its crypttab found in LVM in LUKS;"
 	echo "   (1.17.0) its /var's LUKS volume opened with the key file named in its crypttab, not asked for"
@@ -639,7 +641,7 @@ EOF
 	[ "$(left3)" = " 0" ] || [ "$(left3)" = "0" ] && ok "... all closed again" || bad "... left open: $(left3)"
 	echo "== (1.17.0) conv_fix and img_rebuild_all in it: both LUKS volumes opened, under their crypttab names"
 	CONV_FIX=$(grep '^fix ' "$W/my-install-convert.refs")
-	CONV_N=99
+	# (CONV_N stays 2: the volume is named by partition 1, which keeps its number)
 	conv_fix >"$W/out" 2>&1
 	grep -q "^${D}1:luks:mvg/root: /etc/initramfs-tools/conf.d/resume$" "$W/my-install-convert.initramfs" && ok "conv_fix changed it" ||
 		bad "conv_fix: $(cat "$W/out")"
