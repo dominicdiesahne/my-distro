@@ -148,6 +148,7 @@ has  "the layout is written down when the session ended" "$L" 'save_layout(name,
 has  "(1.17.0) ... at login" "$L" 'follow_session(name, 1);'
 has  "(1.17.0) ... and when it changes in the session (once a second)" "$L" 'follow_session(name, 0);'
 has  "(1.17.0) ... a change seen in _XKB_RULES_NAMES and the group" "$L" '"_XKB_RULES_NAMES"'
+has  "(1.17.0) ... a group left beyond fewer layouts is wrapped as the server does" "$L" 'k->group = group % kbd_groups(k);'
 has  "(1.17.0) the consoles get only a name kbd_console checked" "$L" 'kbd_console(&k, CONSOLE_MAPS, want'
 has  "(1.17.0) ... checked again before my-console-keymap gets it" "$L" 'kbd_console_ok(line, CONSOLE_MAPS)'
 has  "(1.17.0) ... the system's again when the session ends" "$L" 'console_follow(NULL);    /\* (1.17.0) the consoles'

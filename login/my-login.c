@@ -681,8 +681,13 @@ static int layout_now(struct kbd *k)
 	close(p[0]);
 	if (XkbGetState(dpy, XkbUseCoreKbd, &st) == Success)
 		group = st.group;
-	snprintf(text + len, sizeof text - len, "\ngroup: %d\n", group);
-	return kbd_parse(k, text);
+	text[len] = '\0';
+	if (!kbd_parse(k, text))
+		return 0;
+	/* setxkbmap with fewer layouts leaves the group as it was ("de,us" on
+	 * group 1, then "se": still 1); the server wraps it, so does this */
+	k->group = group % kbd_groups(k);
+	return 1;
 }
 
 /* The file of a user name: names as the system's are (no "/", no leading
