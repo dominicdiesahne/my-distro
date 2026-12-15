@@ -43,9 +43,26 @@ four seconds:
     /16 network, so a /16 walked before as a network of its own goes on
     where that stopped). Pieces not walked to the end come first, in that
     order; then the ones walked more than 7 days ago. A network bigger than /8 is left
-    alone. The same holds for --session (switched on only, see below) at
+    alone (1.17.0: unless switched on, see below). The same holds for --session (switched on only, see below) at
     its own, lower rate. A /8 has 256 pieces: at 50 a second about 4 days
     of the window being open, at 10 a second about 19 days of sessions.
+
+  (1.17.0) on a network walked in pieces (bigger than /16) the likely
+    addresses come first, at the same rate: the routers (/proc/net/route),
+    the DNS servers (/etc/resolv.conf), the servers found before, the ARP
+    table and 16 addresses on each side of each router (asked at each
+    start of a walk that has anything left to do); then .1 .2 .10 .100 and
+    .254 of each /24 of the own /16 piece (the own /24 first, then
+    outward: 1280 addresses), then that piece itself, then .1 .2 .10 .100
+    .254 of each /24 of all the other pieces (nearest piece first: a /8
+    has 326400 of them, about 2 hours with the window open, 9 hours of
+    sessions), then the other pieces. These lists keep their place in
+    scan-progress like the pieces ("likely 10.77.0.0/16", "likely
+    10.0.0.0/8"); an address is asked again in its piece later (no harm).
+    A network bigger than /8 is walked the same way, in /16 pieces, the
+    nearest first (not 0.x, 127.x, multicast and above), but only when
+    the walk is switched on (find_servers = on, see --session; the
+    window's walk too then): it never runs by default.
 
   (1.10.0) --session: the same walk, started at every login by the desktop's
     autostart, without Network share's window: 10 addresses per second (a
@@ -71,7 +88,12 @@ usage: find-servers [SECONDS]
                                   test hooks: MY_FIND_BG_LOG=file writes the
                                   addresses there and sends nothing,
                                   MY_FIND_BG_RATE=n per second,
-                                  MY_FIND_BG_LIMIT=n stops after n addresses)
+                                  MY_FIND_BG_LIMIT=n stops after n addresses,
+                                  1.17.0: MY_FIND_LIKELY=0 no likely
+                                  addresses first, MY_FIND_ROUTE=file
+                                  instead of /proc/net/route,
+                                  MY_FIND_RESOLV=file instead of
+                                  /etc/resolv.conf)
        find-servers --session    (1.10.0, see above; the same hooks, and
                                   MY_FIND_IFACE=@file reads the networks from
                                   that file again at each check,
@@ -95,7 +117,8 @@ CACHE = os.environ.get('MY_FIND_CACHE') or os.path.expanduser('~/.cache/my-distr
 BG_RATE = 50                                 # background: addresses per second
 SESSION_RATE = 10                            # session walk: addresses per second
 BG_CHUNK = 25                                # ... sent together, every CHUNK/RATE seconds
-BG_MIN_PREFIX = 8                            # background: nothing bigger than /8 (1.16.0; /16 before)
+BG_MIN_PREFIX = 8                            # background: nothing bigger than /8 (1.16.0; /16 before;
+                                             # 1.17.0: unless switched on, find_servers = on)
 BG_PIECE = 16                                # 1.16.0: ... and a network bigger than /16 in /16 pieces
 BG_AGAIN = 7 * 86400                         # background: a finished network again after
 ANNOUNCE = False                             # background: print each new server at once
@@ -474,18 +497,17 @@ class Addresses:
         return list(self) == list(other)
 
 
-def background_targets(ifaces):
-    """(piece, addresses ascending) for each part of a network that the
-    quick pass asks only in part, in the order they are walked: a network
-    from /16 up to /22 (exclusive) is one piece; (1.16.0) one from /8 up
-    to /16 (exclusive) is cut into /16 pieces, the one around the
-    computer's own address first, then outward (above, below, two above,
-    ...). Not the computer's own addresses (so the list stays the same
-    between starts), nor the network's own first and last address."""
+def reserved(v):
+    """(1.17.0) An address no file server has: 0.x, 127.x, multicast and above"""
+    return v >> 24 in (0, 127) or v >> 24 >= 224
+
+
+def piece_plan(ifaces, big=False):
+    """(network, piece, addresses) in walk order, see background_targets"""
     own = [int(i.ip) for i in ifaces]
     out, seen = [], set()
     for net in dict.fromkeys(i.network for i in ifaces):
-        if not BG_MIN_PREFIX <= net.prefixlen < 22:
+        if net.prefixlen >= 22 or (net.prefixlen < BG_MIN_PREFIX and not big):
             continue
         lo, hi = int(net.network_address), int(net.broadcast_address)
         if net.prefixlen >= BG_PIECE:
@@ -494,38 +516,182 @@ def background_targets(ifaces):
             size, n = 1 << (32 - BG_PIECE), 1 << (BG_PIECE - net.prefixlen)
             k0 = (next(int(i.ip) for i in ifaces if i.network == net) - lo) // size
             order = [k0] + [k for d in range(1, n) for k in (k0 + d, k0 - d) if 0 <= k < n]
-            pieces = [ipaddress.IPv4Network((lo + k * size, BG_PIECE)) for k in order]
+            pieces = [ipaddress.IPv4Network((lo + k * size, BG_PIECE)) for k in order
+                      if not reserved(lo + k * size)]
         for p in pieces:
             if p in seen:                    # (a /16 of its own and inside a bigger one)
                 continue
             seen.add(p)
-            out.append((p, Addresses(max(int(p.network_address), lo + 1),
-                                     min(int(p.broadcast_address), hi - 1), own)))
+            out.append((net, p, Addresses(max(int(p.network_address), lo + 1),
+                                          min(int(p.broadcast_address), hi - 1), own)))
+    return out
+
+
+def background_targets(ifaces, big=False):
+    """(piece, addresses ascending) for each part of a network that the
+    quick pass asks only in part, in the order they are walked: a network
+    from /16 up to /22 (exclusive) is one piece; (1.16.0) one from /8 up
+    to /16 (exclusive) is cut into /16 pieces, the one around the
+    computer's own address first, then outward (above, below, two above,
+    ...). Not the computer's own addresses (so the list stays the same
+    between starts), nor the network's own first and last address.
+    (1.17.0) big=True (find_servers = on): a network bigger than /8 too, in
+    /16 pieces the same way (not 0.x, 127.x, multicast and above)."""
+    return [(p, a) for _, p, a in piece_plan(ifaces, big)]
+
+
+LIKELY_HOSTS = (1, 2, 10, 100, 254)          # 1.17.0: where servers and routers often are, in each /24
+GATEWAY_NEAR = 16                            # ... and this many on each side of a gateway
+
+
+class Likely:
+    """(1.17.0) The likely addresses of /16 pieces: .1 .2 .10 .100 .254 of
+    each /24, the /24s in the order ORDER (block numbers 0..255) within each
+    piece (bases: the pieces' first addresses, in walk order); like
+    Addresses a list that is never built. An address that is the
+    computer's own or outside the network (LO, HI exclusive) is None."""
+
+    def __init__(self, bases, order, lo, hi, own):
+        self.bases, self.order, self.lo, self.hi, self.own = list(bases), list(order), lo, hi, set(own)
+
+    def __len__(self):
+        return len(self.bases) * len(self.order) * len(LIKELY_HOSTS)
+
+    def at(self, i):
+        p, r = divmod(i, len(self.order) * len(LIKELY_HOSTS))
+        b, h = divmod(r, len(LIKELY_HOSTS))
+        v = self.bases[p] + (self.order[b] << 8) + LIKELY_HOSTS[h]
+        return None if v in self.own or not self.lo < v < self.hi else ipaddress.IPv4Address(v)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self.at(k) for k in range(*i.indices(len(self)))]
+        if i < 0:
+            i += len(self)
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        return self.at(i)
+
+    def __iter__(self):
+        return (self.at(k) for k in range(len(self)))
+
+
+def outward(k0, n):
+    """k0, k0 + 1, k0 - 1, k0 + 2, ... within 0..n-1"""
+    return [k0] + [k for d in range(1, n) for k in (k0 + d, k0 - d) if 0 <= k < n]
+
+
+def gateways():
+    """(1.17.0) The routers of the routing table (/proc/net/route; test hook MY_FIND_ROUTE=file)"""
+    out = []
+    try:
+        lines = open(os.environ.get('MY_FIND_ROUTE') or '/proc/net/route').read().splitlines()[1:]
+    except OSError:
+        return out
+    for line in lines:
+        f = line.split()
+        try:
+            if len(f) >= 4 and int(f[3], 16) & 0x2 and int(f[2], 16):
+                out.append(ipaddress.IPv4Address(struct.pack('<I', int(f[2], 16))))
+        except (ValueError, struct.error):
+            pass
+    return list(dict.fromkeys(out))
+
+
+def name_servers():
+    """(1.17.0) The DNS servers (/etc/resolv.conf, which udhcpc writes from
+    DHCP; test hook MY_FIND_RESOLV=file)"""
+    out = []
+    try:
+        for line in open(os.environ.get('MY_FIND_RESOLV') or '/etc/resolv.conf', errors='replace'):
+            f = line.split()
+            if len(f) >= 2 and f[0] == 'nameserver':
+                try:
+                    out.append(ipaddress.IPv4Address(f[1]))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def likely_now(net, own):
+    """(1.17.0) The addresses of a network walked in pieces that are worth
+    asking first, at each start of the walk: the routers, the DNS servers,
+    the servers found before, the ARP table, then the neighbours of the
+    routers (16 on each side). Not the computer's own, nor the network's
+    first and last address."""
+    lo, hi = int(net.network_address), int(net.broadcast_address)
+    gws = [g for g in gateways() if g in net]
+    near = [ipaddress.IPv4Address(int(g) + s * d) for g in gws for d in range(1, GATEWAY_NEAR + 1) for s in (1, -1)
+            if lo < int(g) + s * d < hi]
+    out = []
+    for a in gws + name_servers() + remembered() + arp_neighbours() + near:
+        if a in net and lo < int(a) < hi and int(a) not in own and not reserved(int(a)) and a not in out:
+            out.append(a)
+    return out
+
+
+def walk_plan(ifaces, big=False, likely=False):
+    """(key in scan-progress or None, addresses) in walk order. Without
+    LIKELY: the pieces of background_targets. (1.17.0) With it, a network
+    walked in /16 pieces (bigger than /16) gets likely addresses first: the
+    ones of likely_now (key None: asked at each start), then .1 .2 .10 .100
+    .254 of each /24 of the own piece (the own /24 first, then outward),
+    then the own piece itself, then those likely addresses of all the other
+    pieces (nearest piece first), then the other pieces themselves."""
+    plan = piece_plan(ifaces, big)
+    if not likely:
+        return [(str(p), a) for _, p, a in plan]
+    own = {int(i.ip) for i in ifaces}
+    out = []
+    for net in dict.fromkeys(n for n, _, _ in plan):
+        mine = [(p, a) for n, p, a in plan if n == net]
+        if net.prefixlen >= BG_PIECE:
+            out += [(str(p), a) for p, a in mine]
+            continue
+        lo, hi = int(net.network_address), int(net.broadcast_address)
+        first, rest = mine[0], mine[1:]
+        centre = next(int(i.ip) for i in ifaces if i.network == net)
+        out.append((None, likely_now(net, own)))
+        out.append(('likely ' + str(first[0]),
+                    Likely([int(first[0].network_address)], outward((centre >> 8) & 255, 256), lo, hi, own)))
+        out.append((str(first[0]), first[1]))
+        if rest:
+            out.append(('likely ' + str(net), Likely([int(p.network_address) for p, _ in rest], range(256),
+                                                     lo, hi, own)))
+            out += [(str(p), a) for p, a in rest]
     return out
 
 
 def background_walk(send, pause, ifaces, rate=BG_RATE, chunk=BG_CHUNK,
-                    alive=lambda: True, clock=time.time, limit=None):
+                    alive=lambda: True, clock=time.time, limit=None, big=False, likely=False):
     """Ask the addresses of background_targets in chunks: send(addr) returns
     False when the send buffer is full (non-blocking: wait and try again);
     pause(seconds) waits (and handles the answers), len(chunk)/rate seconds
     after each chunk. Progress is stored after each chunk. `limit`: stop
     after that many addresses (tests). Returns how many were asked.
     1.16.0: the pieces not walked to the end first (in their order), then
-    the ones walked to the end more than 7 days ago."""
+    the ones walked to the end more than 7 days ago. (1.17.0) big: networks
+    bigger than /8 too; likely: the likely addresses first (walk_plan),
+    each list of them with its own place like a piece; the ones asked at
+    each start only when something else is left to walk."""
     progress, sent = load_progress(), 0
 
-    def where(net, addrs):
+    def where(key, addrs):
         """(addresses done, finished, finished lately) of a piece"""
-        st = progress.get(str(net)) if isinstance(progress.get(str(net)), dict) else {}
+        st = progress.get(key) if isinstance(progress.get(key), dict) else {}
         done = st.get('done', 0) if isinstance(st.get('done', 0), int) else 0
         t = st.get('time', 0) if isinstance(st.get('time', 0), (int, float)) else 0
         return done, done >= len(addrs), done >= len(addrs) and clock() - t < BG_AGAIN
-    targets = background_targets(ifaces)
-    targets = [t for t in targets if not where(*t)[1]] + [t for t in targets if where(*t)[1]]
-    for net, addrs in targets:
-        key = str(net)
-        done, _, lately = where(net, addrs)
+    plan = walk_plan(ifaces, big, likely)
+    kept = [t for t in plan if t[0] is not None]
+    if all(where(*t)[2] for t in kept):
+        return 0                             # all walked lately (nor the likely ones then)
+    targets = ([t for t in plan if t[0] is None] + [t for t in kept if not where(*t)[1]] +
+               [t for t in kept if where(*t)[1]])
+    for key, addrs in targets:
+        done, _, lately = where(key, addrs) if key else (0, False, False)
         if lately:
             continue                         # walked lately
         i = done if 0 < done < len(addrs) else 0
@@ -535,15 +701,17 @@ def background_walk(send, pause, ifaces, rate=BG_RATE, chunk=BG_CHUNK,
             part, tries = addrs[i:i + chunk], 0
             if limit is not None:
                 part = part[:limit - sent]
-            for a in part:
+            real = [a for a in part if a is not None]     # (1.17.0: Likely has gaps)
+            for a in real:
                 while not send(str(a)) and tries < 100:
                     tries += 1
                     pause(0.1)
-            sent += len(part)
+            sent += len(real)
             i += len(part)
-            pause(len(part) / float(rate))
-            progress[key] = {'done': i, 'time': int(clock())}
-            save_progress(progress)
+            pause(len(real) / float(rate))
+            if key:
+                progress[key] = {'done': i, 'time': int(clock())}
+                save_progress(progress)
     return sent
 
 
@@ -662,8 +830,9 @@ def background(limit=None):
     ANNOUNCE = True
     ifaces, parent = networks(), os.getppid()
     s, send, pause = walker_io(log, {str(i.ip) for i in ifaces})
+    # (1.17.0: a network bigger than /8 only when switched on, as the session walk)
     background_walk(send, pause, ifaces, rate, max(1, int(BG_CHUNK * rate / BG_RATE)),
-                    alive=lambda: os.getppid() == parent, limit=limit)
+                    alive=lambda: os.getppid() == parent, limit=limit, big=auto_enabled(), likely=likely_on())
     if s:
         pause(3)                             # (the last answers)
 
@@ -690,6 +859,11 @@ def auto_enabled():
         except OSError:
             pass
     return value in ('on', 'yes', '1', 'true')
+
+
+def likely_on():
+    """1.17.0: the likely addresses first (test hook MY_FIND_LIKELY=0: not)"""
+    return os.environ.get('MY_FIND_LIKELY', '') != '0'
 
 
 def on_battery():
@@ -772,8 +946,8 @@ def session(limit=None):
             continue
         ifaces = networks()
         key = network_key(ifaces)
-        if not background_targets(ifaces):
-            nap(60)                          # no net of /8../22 yet (or any): look again
+        if not background_targets(ifaces, big=True):
+            nap(60)                          # no net of /22 or bigger yet (or any): look again
             continue
         s, send, pause = walker_io(log, {str(i.ip) for i in ifaces})
         state = {'next': time.time() + check}
@@ -788,7 +962,8 @@ def session(limit=None):
             return True
 
         n = background_walk(send, pause, ifaces, rate, max(1, int(BG_CHUNK * rate / BG_RATE)),
-                            alive=alive, limit=None if limit is None else limit - total)
+                            alive=alive, limit=None if limit is None else limit - total,
+                            big=True, likely=likely_on())    # (switched on: see auto_enabled above)
         total += n
         if s:
             pause(3)                         # (the last answers)

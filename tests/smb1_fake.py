@@ -14,9 +14,18 @@ python3 smb1_fake.py ADDRESS PORT SECONDS [options]
                          (a newer server: list-shares must not use SMB 1 then)
   --smb1-error           answers an SMB 2 question with an SMB 1 error
                          instead of closing the connection
-  --sign                 says it wants signed messages
+  --sign                 wants signed messages (1.17.0: and checks them): after
+                         a user's sign-in every request must carry the right
+                         signature (MD5 over the MAC key, the message and its
+                         sequence number), else "access denied"; its answers
+                         are signed the same way ("signed request N ok" in
+                         its output for each one)
+  --bad-sig              (with --sign) signs its answers with a wrong key
+  --unsigned-answer      (with --sign) the sign-in's answer is not signed
+                         ("BSRSPYL "), nor anything after it (like Samba after
+                         NTLMv2 without SPNEGO)
 """
-import hmac, importlib.machinery, importlib.util, os, socket, struct, sys, time
+import hashlib, hmac, importlib.machinery, importlib.util, os, socket, struct, sys, time
 
 addr, port, secs = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 opts = sys.argv[4:]
@@ -67,15 +76,25 @@ def read_utf16z(b, i):
 
 
 def ntlmv2_ok(challenge, user, domain, nt):
-    """Is NT (proof + blob) the NTLMv2 answer of the configured user?"""
+    """Is NT (proof + blob) the NTLMv2 answer of the configured user? (1.17.0:
+    then the session base key, else None; True for anyone without --user)"""
     if not USER:
         return True                              # (anyone, as a guest)
     name, password = USER.split(':', 1)
     if user.lower() != name.lower() or len(nt) < 24:
-        return False
+        return None
     ntowf = hmac.new(ls.md4(password.encode('utf-16-le')), (user.upper() + domain).encode('utf-16-le'),
                      'md5').digest()
-    return hmac.compare_digest(hmac.new(ntowf, challenge + nt[16:], 'md5').digest(), nt[:16])
+    if not hmac.compare_digest(hmac.new(ntowf, challenge + nt[16:], 'md5').digest(), nt[:16]):
+        return None
+    return hmac.new(ntowf, nt[:16], 'md5').digest()
+
+
+def mac(key, msg, seq):
+    """The SMB 1 signature of MSG with sequence number SEQ (written independently
+    of list-shares' own)"""
+    m = msg[:14] + struct.pack('<I', seq) + b'\0' * 4 + msg[22:]
+    return hashlib.md5(key + m).digest()[:8]
 
 
 def ndr_str(s):
@@ -134,6 +153,15 @@ class Conn:
         self.challenge = os.urandom(8)
         self.pipe = b''
         self.uid = 0
+        self.mac_key = None                      # (1.17.0) signing, after a user's sign-in
+        self.seq = 0                             # ... the number the next request must have
+        self.cur = 0                             # ... the number of the request being answered
+
+    def sign_from_now(self, key):
+        """--sign: the sign-in's answer (number 1) and all after it are signed"""
+        if '--sign' in opts and '--unsigned-answer' not in opts and isinstance(key, bytes):
+            self.mac_key, self.cur, self.seq = key, 0, 2
+            log('signing on')
 
     def recv_exact(self, n):
         buf = b''
@@ -150,6 +178,11 @@ class Conn:
         hdr = struct.pack('<4sBIBHH8sHHHHH', b'\xffSMB', cmd, status, 0x98, 0xc801, 0, b'\0' * 8, 0,
                           rtid, pid, self.uid, mid)
         msg = hdr + bytes([len(words) // 2]) + words + struct.pack('<H', len(data)) + data
+        if self.mac_key:
+            key = b'wrong key 123456' if '--bad-sig' in opts else self.mac_key
+            msg = msg[:14] + mac(key, msg, self.cur + 1) + msg[22:]
+        elif '--unsigned-answer' in opts and cmd == 0x73:
+            msg = msg[:14] + b'BSRSPYL ' + msg[22:]
         self.s.sendall(struct.pack('>I', len(msg)) + msg)
 
     def serve(self):
@@ -169,6 +202,17 @@ class Conn:
             bc, = struct.unpack('<H', req[33 + 2 * wc:35 + 2 * wc])
             d = req[35 + 2 * wc:35 + 2 * wc + bc]
             log('command 0x%02x' % cmd)
+            if self.mac_key:                     # (1.17.0) --sign: each request signed right?
+                self.cur, self.seq = self.seq, self.seq + 2
+                if not hmac.compare_digest(req[14:22], mac(self.mac_key, req, self.cur)):
+                    log('bad signature on request %d' % self.cur)
+                    self.reply(req, 0xC0000022)
+                    continue
+                log('signed request %d ok' % self.cur)
+            elif '--sign' in opts and '--unsigned-answer' not in opts and cmd not in (0x72, 0x73) and USER:
+                log('unsigned request')          # (a user must have signed in, and sign)
+                self.reply(req, 0xC0000022)
+                continue
             getattr(self, 'cmd_%02x' % cmd, self.unknown)(req, w, d)
 
     def unknown(self, req, w, d):
@@ -223,6 +267,9 @@ class Conn:
             ok = (not USER) if anon else ntlmv2_ok(self.challenge, user, dom, nt)
             if not ok:
                 return self.reply(req, 0xC000006D)
+            if isinstance(ok, bytes):            # the session key: exchanged (RC4) or the base key
+                enc, flags = field(52), struct.unpack('<I', msg[60:64])[0]
+                self.sign_from_now(ls.rc4(ok, enc) if flags & 0x40000000 and len(enc) == 16 else ok)
             blob = der(0xa1, der(0x30, der(0xa0, b'\x0a\x01\x00')))
             return self.reply(req, 0, struct.pack('<BBHHH', 0xff, 0, 0, 1 if anon or not USER else 0, len(blob)),
                               blob)
@@ -238,6 +285,8 @@ class Conn:
             ok = (not USER) if not user else ntlmv2_ok(self.challenge, user, dom, nt)
             if not ok:
                 return self.reply(req, 0xC000006D)
+            if isinstance(ok, bytes):            # MAC key: the session key and the NTLMv2 answer
+                self.sign_from_now(ok + nt)
             return self.reply(req, 0, struct.pack('<BBHH', 0xff, 0, 0, 0), b'\0\0' * 3)
         self.reply(req, 0xC000000D)
 

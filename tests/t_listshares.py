@@ -2,7 +2,9 @@
 """Host-level test of list-shares over SMB 1 (1.16.0), against the pretend
 old server tests/smb1_fake.py on a high port of 127.0.0.1: no VM, no root.
 python3 tests/t_listshares.py
-(The SMB 2 way is checked against a real Samba in tests/t_pkg.py.)"""
+(The SMB 2 way is checked against a real Samba in tests/t_pkg.py.)
+(1.17.0) Signed SMB 1 messages: the pretend server with --sign checks the
+signature of each request and signs its answers."""
 import os, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -128,11 +130,127 @@ check('... --probe says SMB 2 (no vers=1.0 for it)', rc == 0 and out == ['SMB 2'
 log = stop(p)
 check('... and it never got an SMB 1 sign-in', 'command 0x73' not in log, log)
 
-# signed SMB 1 messages wanted: a user can't be listed (said so), a guest can
-p, port = fake('--sign', '--user', 'anna:x')
+# (1.17.0) signed SMB 1 messages wanted: a user is listed, every message
+# signed (the pretend server checks each request and signs its answers);
+# before 1.17.0 such a server was not listed
+p, port = fake('--sign', '--user', 'anna:Geheim 1')
+rc, out, err = run(port, '--with-protocol', '127.0.0.1', 'anna', password='Geheim 1\n')
+check('(1.17.0) the server wants signed SMB 1 messages (SPNEGO): listed', rc == 0
+      and out == ['protocol: SMB 1'] + WANT, (rc, out, err))
+rc, out, err = run(port, '127.0.0.1', 'anna', password='wrong\n')
+check('(1.17.0) ... a wrong password: exit code 2', rc == 2, (rc, out, err))
+log = stop(p)
+check('(1.17.0) ... signing on after the sign-in, each request signed right (2, 4, 6 ...)',
+      'signing on' in log and 'signed request 2 ok' in log and 'signed request 8 ok' in log
+      and 'bad signature' not in log and 'unsigned request' not in log, log[-800:])
+p, port = fake('--sign', '--plain', '--user', 'bob:pw')
+rc, out, err = run(port, '127.0.0.1', 'bob', password='pw\n')
+check('(1.17.0) ... without SPNEGO (MAC key: session key and NTLMv2 answer): listed', rc == 0 and out == WANT,
+      (rc, out, err))
+log = stop(p)
+check('(1.17.0) ... signed', 'signed request 2 ok' in log and 'bad signature' not in log, log[-800:])
+p, port = fake('--sign', '--user', 'anna:x', '--many', '300')
 rc, out, err = run(port, '127.0.0.1', 'anna', password='x\n')
-check('the server wants signed SMB 1 messages: exit 1, says so', rc == 1 and 'signed SMB 1' in err, (rc, out, err))
+check('(1.17.0) ... a long signed answer (several fragments, READ_ANDX)', rc == 0 and len(out) == 302, (rc, len(out), err))
+log = stop(p)
+check('(1.17.0) ... the reads were signed too', 'command 0x2e' in log and 'bad signature' not in log, log[-800:])
+p, port = fake('--sign', '--user', 'anna:x', '--rap', '--many', '30')
+rc, out, err = run(port, '127.0.0.1', 'anna', password='x\n')
+check('(1.17.0) ... RAP, its answer in several signed messages', rc == 0 and len(out) == 32, (rc, out[:3], err))
 stop(p)
+p, port = fake('--sign', '--user', 'anna:x', '--bad-sig')
+rc, out, err = run(port, '127.0.0.1', 'anna', password='x\n')
+check('(1.17.0) ... answers with a wrong signature: not used (exit 1, says so)', rc == 1 and out == []
+      and 'wrong signature' in err, (rc, out, err))
+stop(p)
+p, port = fake('--sign', '--user', 'anna:x', '--unsigned-answer')
+rc, out, err = run(port, '127.0.0.1', 'anna', password='x\n')
+check('(1.17.0) ... a sign-in answer without signature ("BSRSPYL "): the rest unsigned, listed', rc == 0
+      and out == WANT, (rc, out, err))
+log = stop(p)
+check('(1.17.0) ... and nothing was signed', 'signed request' not in log and 'bad signature' not in log, log[-800:])
+p, port = fake('--sign')
+rc, out, err = run(port, '127.0.0.1')
+check('(1.17.0) ... a guest (can\'t sign): listed unsigned where the server lets it', rc == 0 and out == WANT,
+      (rc, out, err))
+stop(p)
+
+# (1.17.0) a real Samba limited to SMB 1 that wants signed messages ("server
+# signing = mandatory"), on a free port of 127.0.0.1, its own files in a
+# temporary folder: only as root with an smbd that has the SMB 1 server
+# (else SKIP); the user is the first one with UID 1000 (a password in the
+# temporary passdb only)
+def samba_check():
+    import pwd, shutil, tempfile
+    smbd, smbpasswd = shutil.which('smbd') or '/usr/sbin/smbd', shutil.which('smbpasswd')
+    if os.geteuid() != 0 or not os.path.exists(smbd) or not smbpasswd:
+        print('SKIP real Samba with SMB 1 and mandatory signing (needs root and smbd)')
+        return
+    if 'WITH_SMB1SERVER' not in subprocess.run([smbd, '-b'], capture_output=True, text=True).stdout:
+        print('SKIP real Samba with SMB 1 and mandatory signing (smbd without the SMB 1 server)')
+        return
+    try:
+        user = pwd.getpwuid(1000).pw_name
+    except KeyError:
+        print('SKIP real Samba with SMB 1 and mandatory signing (no user with UID 1000)')
+        return
+    d = tempfile.mkdtemp(prefix='f-smb1-')
+    for sub in ('lock', 'state', 'cache', 'pid', 'private', 'ncalrpc', 'files'):
+        os.makedirs(os.path.join(d, sub))
+    os.chmod(d, 0o755)
+    os.chmod(os.path.join(d, 'files'), 0o755)
+    port = free_port()
+    conf = os.path.join(d, 'smb.conf')
+    open(conf, 'w').write('\n'.join([
+        '[global]', 'server role = standalone server', 'workgroup = WORKGROUP', 'netbios name = OLDSMB',
+        'smb ports = %d' % port, 'bind interfaces only = yes', 'interfaces = lo', 'disable netbios = yes',
+        'server min protocol = NT1', 'server max protocol = NT1', 'server signing = mandatory',
+        'map to guest = never', 'load printers = no', 'disable spoolss = yes', 'log file = %s/log.%%m' % d,
+        'passdb backend = tdbsam:%s/private/passdb.tdb' % d, 'binddns dir = %s/private' % d] +
+        ['%s = %s/%s' % (k, d, v) for k, v in (('lock directory', 'lock'), ('state directory', 'state'),
+                                               ('cache directory', 'cache'), ('pid directory', 'pid'),
+                                               ('private dir', 'private'), ('ncalrpc dir', 'ncalrpc'))] +
+        ['[files]', 'path = %s/files' % d, 'read only = yes',
+         '[Public Docs]', 'path = %s/files' % d, 'read only = yes', '']))
+    subprocess.run([smbpasswd, '-c', conf, '-a', '-s', user], input='Geheim 1\nGeheim 1\n', capture_output=True,
+                   text=True)
+    # (a session of its own, made here: smbd ends its whole process group when
+    # it ends; standard input stays open: smbd -F ends at its end)
+    srv_out = open(os.path.join(d, 'smbd.out'), 'w')
+    srv = subprocess.Popen([smbd, '-F', '--no-process-group', '--debug-stdout', '-s', conf], stdout=srv_out,
+                           stderr=subprocess.STDOUT, stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        end = time.time() + 20
+        while time.time() < end:
+            try:
+                socket.create_connection(('127.0.0.1', port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            print('     (smbd did not start: %s)' % open(os.path.join(d, 'smbd.out')).read()[-500:])
+        # (the first share list starts Samba's RPC helpers, which may take longer than list-shares waits)
+        for _ in range(3):
+            rc, out, err = run(port, '--with-protocol', '127.0.0.1', user, password='Geheim 1\n')
+            if rc == 0:
+                break
+        check('(1.17.0) real Samba, SMB 1 only, signing mandatory: listed as a user (signed)', rc == 0
+              and out == ['protocol: SMB 1'] + WANT, (rc, out, err))
+        rc, out, err = run(port, '127.0.0.1', user, password='wrong\n')
+        check('(1.17.0) ... a wrong password: exit code 2', rc == 2, (rc, out, err))
+        rc, out, err = run(port, '127.0.0.1', 'WORKGROUP\\' + user, password='Geheim 1\n')
+        check('(1.17.0) ... with a domain in the user name', rc == 0 and out == WANT, (rc, out, err))
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+        subprocess.run(['pkill', '-f', conf], capture_output=True)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+samba_check()
 
 # nobody there
 rc, out, err = run(free_port(), '--probe', '127.0.0.1')

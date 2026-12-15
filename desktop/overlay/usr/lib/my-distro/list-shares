@@ -27,9 +27,12 @@ listed over SMB 1). Signed in with NTLMv2 (inside SPNEGO, or the older
 challenge of the negotiate answer), then srvsvc over the same named pipe
 (SMB_COM_TRANSACTION), or, if the server has no srvsvc, the older
 NetShareEnum of \\PIPE\\LANMAN (RAP). SMB 1 is old and less safe (no
-encryption, weak protection of the messages); Network share says so. A
-server that wants signed SMB 1 messages is not listed (type the share's
-name). Test hook: MY_SHARES_PORT=n instead of 445."""
+encryption, weak protection of the messages); Network share says so.
+(1.17.0) Signed in as a user, the SMB 1 messages are signed when the server
+wants or offers it (MD5 over the NTLM session key, the message and its
+sequence number; the server's answers are checked the same way), so a
+server that wants signed SMB 1 messages is listed too (before, it was not).
+A guest's messages can't be signed. Test hook: MY_SHARES_PORT=n instead of 445."""
 import hashlib, hmac, os, socket, struct, sys, time, uuid
 
 TIMEOUT = 8
@@ -392,20 +395,40 @@ CAP_EXT_SEC = 0x80000000
 SMB1_FRAG = 4280                                          # what is read from the pipe at a time
 
 
+FLAGS2_SIGNED = 0x0004                                    # (1.17.0) the message carries a signature
+
+
+def smb1_mac(key, msg, seq):
+    """(1.17.0) The signature of an SMB 1 message (MS-CIFS 3.1.4.1): MD5 over
+    the MAC key and the message with the sequence number where the signature
+    goes; the first 8 bytes of it"""
+    m = bytearray(msg)
+    m[14:22] = struct.pack('<II', seq, 0)
+    return hashlib.md5(key + bytes(m)).digest()[:8]
+
+
 class SMB1:
     def __init__(self, host):
         self.s = socket.create_connection((host, PORT), TIMEOUT)
         self.s.settimeout(TIMEOUT)
         self.mid = self.uid = self.tid = 0
         self.flags2 = SMB1_FLAGS2
+        self.mac_key = None                      # (1.17.0) signing: session key (+ NTLM answer)
+        self.seq = 0                             # ... the number of the next request
+        self.expect = 0                          # ... the number of the answer to the last one
 
     recv_exact = SMB.recv_exact
 
     def send(self, cmd, words, data):
-        hdr = struct.pack('<4sBIBHH8sHHHHH', b'\xffSMB', cmd, 0, 0x18, self.flags2, 0, b'\0' * 8, 0,
+        flags2 = self.flags2 | (FLAGS2_SIGNED if self.mac_key else 0)
+        hdr = struct.pack('<4sBIBHH8sHHHHH', b'\xffSMB', cmd, 0, 0x18, flags2, 0, b'\0' * 8, 0,
                           self.tid, os.getpid() & 0xffff, self.uid, self.mid)
         self.mid = (self.mid + 1) & 0xffff
         msg = hdr + bytes([len(words) // 2]) + words + struct.pack('<H', len(data)) + data
+        if self.mac_key:                         # (1.17.0) signed: request n, its answer n + 1
+            msg = msg[:14] + smb1_mac(self.mac_key, msg, self.seq) + msg[22:]
+            self.expect = self.seq + 1
+            self.seq += 2
         self.s.sendall(struct.pack('>I', len(msg)) + msg)
 
     def recv(self):
@@ -413,7 +436,26 @@ class SMB1:
             n, = struct.unpack('>I', self.recv_exact(4))
             rsp = self.recv_exact(n & 0xffffff)
             if n >> 24 == 0:                     # (not a NetBIOS keep-alive)
+                if self.mac_key:                 # (all the parts of one answer have its number)
+                    self.verify(rsp, self.expect)
                 return rsp
+
+    def verify(self, rsp, seq):
+        """(1.17.0) An answer whose signature is wrong (changed on the way, or
+        not from the server) is not used"""
+        if len(rsp) < 32 or rsp[:4] != b'\xffSMB':
+            raise Fail('not an SMB 1 answer')
+        if not hmac.compare_digest(rsp[14:22], smb1_mac(self.mac_key, rsp, seq)):
+            raise Fail('the server\'s answer has a wrong signature (changed on the way?)')
+
+    def start_signing(self, key, response, last):
+        """(1.17.0) Sign from now on (after the sign-in as a user): the MAC key
+        is the session key, followed by the NTLMv2 answer if it was sent
+        without SPNEGO; the sign-in's answer LAST has number 1, the next
+        request number 2"""
+        self.mac_key = key + response
+        self.verify(last, 1)
+        self.seq = 2
 
     @staticmethod
     def parse(rsp):
@@ -459,23 +501,27 @@ def smb1_negotiate(host, why):
 
 def ntlmv2_plain(challenge, user, domain, password):
     """The LMv2 and NTLMv2 answers to the 8-byte challenge of an SMB 1 negotiate
-    without SPNEGO (servers older than NTLMSSP)"""
+    without SPNEGO (servers older than NTLMSSP), and (1.17.0) the session key"""
     nt_hash = md4(password.encode('utf-16-le'))
     ntowf = hmac.new(nt_hash, (user.upper() + domain).encode('utf-16-le'), 'md5').digest()
     cc = os.urandom(8)
     lm = hmac.new(ntowf, challenge + cc, 'md5').digest() + cc
     stamp = struct.pack('<Q', int((time.time() + 11644473600) * 10000000))
     temp = b'\x01\x01' + b'\0' * 6 + stamp + os.urandom(8) + b'\0' * 4 + b'\0' * 4
-    return lm, hmac.new(ntowf, challenge + temp, 'md5').digest() + temp
+    proof = hmac.new(ntowf, challenge + temp, 'md5').digest()
+    return lm, proof + temp, hmac.new(ntowf, proof, 'md5').digest()
 
 
 def smb1_list(host, user, domain, password, why):
     c, w, d = smb1_negotiate(host, why)
     sec_mode = w[2]
     session_key, caps = struct.unpack('<II', w[15:23])
-    if sec_mode & 0x08 and user:
-        raise Fail('the server wants signed SMB 1 messages, which the list can\'t do: '
-                   'type the share\'s name after the address')
+    # (1.17.0) signed messages: when the server wants them (or offers them)
+    # and the sign-in is as a user, the rest is signed (MAC key: the NTLM
+    # session key; before 1.17.0 a server that wanted them was not listed
+    # when a user name was given)
+    signing = bool(sec_mode & 0x0c) and bool(user)
+    key, response = None, b''
     if caps & CAP_EXT_SEC:
         # NTLM inside SPNEGO, two rounds, as over SMB 2
         def setup(blob):
@@ -490,7 +536,7 @@ def smb1_list(host, user, domain, password, why):
         challenge = ntlm_in(d[:struct.unpack('<H', w[6:8])[0]])
         if not challenge:
             raise Fail('the server sent no NTLM challenge')
-        auth, _ = ntlm_authenticate(challenge, user, domain, password)
+        auth, key = ntlm_authenticate(challenge, user, domain, password)
         st, r, w, d = setup(spnego_resp(auth))
     else:
         # the challenge came with the negotiate answer (and the server's domain)
@@ -500,7 +546,8 @@ def smb1_list(host, user, domain, password, why):
             raise Fail('the server sent no challenge')
         if not domain:
             domain = d[8:].decode('utf-16-le', 'replace').split('\0')[0]
-        lm, nt = ntlmv2_plain(challenge, user, domain, password) if user else (b'', b'')
+        lm, nt, key = ntlmv2_plain(challenge, user, domain, password) if user else (b'', b'', None)
+        response = nt
         words = struct.pack('<BBHHHHIHHII', 0xff, 0, 0, 16644, 2, 0, session_key, len(lm), len(nt), 0, SMB1_CAPS)
         pad = b'\0' * ((32 + 1 + 26 + 2 + len(lm) + len(nt)) % 2)
         names = b''.join((s + '\0').encode('utf-16-le') for s in (user, domain if user else '', '', ''))
@@ -508,6 +555,14 @@ def smb1_list(host, user, domain, password, why):
     if st != ST_OK:
         die_status('sign-in', st)
     c.uid, = struct.unpack('<H', r[28:30])
+    # signing starts when the server signed its answer to the sign-in (that
+    # answer is checked; Samba doesn't set the flag in its answers, so the
+    # signature field tells); one that didn't (a guest, or Samba after NTLMv2
+    # without SPNEGO: zeros or "BSRSPYL ") takes the rest unsigned, as
+    # before 1.17.0
+    guest = len(w) >= 6 and struct.unpack('<H', w[4:6])[0] & 1
+    if signing and key and not guest and r[14:22] not in (b'\0' * 8, b'BSRSPYL '):
+        c.start_signing(key, response, r)
     # the IPC$ share
     path = ('\\\\%s\\IPC$\0' % host).encode('utf-16-le')
     st, r, w, d = c.call(0x75, struct.pack('<BBHHH', 0xff, 0, 0, 0, 1), b'\0' + path + b'?????\0')

@@ -2770,12 +2770,12 @@ vm.run(kill_f('find-servers --session'), 30)
 # A fresh NetBIOS-only server (the first one's 120 s may be over).
 vm.run(kill_f('nbns_fake') + '; sleep 1; (python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 3', 30)
 check('(1.16.0) find-servers --background on a pretend /8 finds the NetBIOS-only server in the own /16', as_user(
-      CLEAN_WALK + 'MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
+      CLEAN_WALK + 'MY_FIND_LIKELY=0 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
       '/usr/lib/my-distro/find-servers --background | tr "\\t" "="'), 'OLDNAS=10.0.2.201', 120)
 check('(1.16.0) ... the own /16 piece keeps its place', as_user('cat ~/.cache/my-distro/scan-progress; echo'),
       '"10.0.0.0/16": {"done": 800')
 check('(1.16.0) ... the own /16 piece first, then the next one outward', as_user(
-      CLEAN_WALK + 'rm -f /tmp/bg8.log; MY_FIND_BG_LOG=/tmp/bg8.log MY_FIND_IFACE=10.77.5.9/8 MY_FIND_BG_RATE=50000 '
+      CLEAN_WALK + 'rm -f /tmp/bg8.log; MY_FIND_LIKELY=0 MY_FIND_BG_LOG=/tmp/bg8.log MY_FIND_IFACE=10.77.5.9/8 MY_FIND_BG_RATE=50000 '
       'MY_FIND_BG_LIMIT=65600 /usr/lib/my-distro/find-servers --background; '
       'echo FIRST=$(head -1 /tmp/bg8.log) NEXT=$(sed -n 65536p /tmp/bg8.log) N=$(wc -l < /tmp/bg8.log)'),
       'FIRST=10.77.0.0 NEXT=10.78.0.0 N=65600', 120)
@@ -2787,9 +2787,35 @@ check('(1.16.0) ... the session walk on a /8 is still off by default (asks nothi
 # two minutes without KVM, longer than the last one's 120 s.
 vm.run(kill_f('nbns_fake') + '; sleep 1; (python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 3', 30)
 check('(1.16.0) ... switched on, the session walk on a /8 finds the server too', as_user(
-      CLEAN_WALK + 'MY_FIND_AUTO=1 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
+      CLEAN_WALK + 'MY_FIND_LIKELY=0 MY_FIND_AUTO=1 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=800 '
       '/usr/lib/my-distro/find-servers --session; echo $(cat ~/.cache/my-distro/servers | tr "\\t" "=")'),
       'OLDNAS=10.0.2.201', 120)
+# (1.17.0) Likely addresses first on a /8: a NetBIOS-only server on 10.0.9.100
+# (a .100, seven /24s away: about the 2400th address of the plain walk) is
+# found within the first 300 (the router 10.0.2.2, the DNS server, their
+# neighbours, then .1 .2 .10 .100 .254 of each /24 of the own /16, the own
+# /24 first); without them (MY_FIND_LIKELY=0) the 300 don't reach it.
+vm.run(kill_f('nbns_fake') + '; sleep 1; ip addr add 10.0.9.100/32 dev eth0; '
+       '(python3 /tmp/nbns_fake.py 10.0.9.100 LIKELYNAS 120 >/tmp/nbns2.log 2>&1 &); sleep 3', 30)
+check('(1.17.0) find-servers --background on a pretend /8 asks likely addresses first: finds a .100 far away', as_user(
+      CLEAN_WALK + 'MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=300 '
+      '/usr/lib/my-distro/find-servers --background | tr "\\t" "="'), 'LIKELYNAS=10.0.9.100', 120)
+check('(1.17.0) ... the likely list of the own /16 keeps its place', as_user('cat ~/.cache/my-distro/scan-progress; echo'),
+      '"likely 10.0.0.0/16": {"done": ')
+check('(1.17.0) ... without them the same 300 addresses don\'t reach it', as_user(
+      CLEAN_WALK + 'MY_FIND_LIKELY=0 MY_FIND_IFACE=10.0.2.15/8 MY_FIND_BG_RATE=200 MY_FIND_BG_LIMIT=300 '
+      '/usr/lib/my-distro/find-servers --background | grep -c LIKELYNAS'), '0', 120)
+# (1.17.0) A network bigger than /8: walked only when switched on
+check('(1.17.0) find-servers --background on a pretend /7 asks nothing by default', as_user(
+      CLEAN_WALK + 'rm -f /tmp/bg7.log; MY_FIND_SETTINGS=/dev/null MY_FIND_BG_LOG=/tmp/bg7.log MY_FIND_IFACE=10.0.2.15/7 '
+      'MY_FIND_BG_RATE=1000 MY_FIND_BG_LIMIT=50 /usr/lib/my-distro/find-servers --background; '
+      'echo N=$(cat /tmp/bg7.log 2>/dev/null | wc -l)'), 'N=0', 120)
+check('(1.17.0) ... switched on (MY_FIND_AUTO=1) it walks it, the own /16 first', as_user(
+      CLEAN_WALK + 'rm -f /tmp/bg7.log; MY_FIND_AUTO=1 MY_FIND_LIKELY=0 MY_FIND_BG_LOG=/tmp/bg7.log '
+      'MY_FIND_IFACE=10.0.2.15/7 MY_FIND_BG_RATE=1000 MY_FIND_BG_LIMIT=50 /usr/lib/my-distro/find-servers --background; '
+      'echo FIRST=$(head -1 /tmp/bg7.log) N=$(wc -l < /tmp/bg7.log)'), 'FIRST=10.0.0.1 N=50', 120)
+vm.run(kill_f('nbns_fake') + '; ip addr del 10.0.9.100/32 dev eth0; rm -f /tmp/nbns2.log /tmp/bg7.log; '
+       '(python3 /tmp/nbns_fake.py 10.0.2.201 OLDNAS 120 >/tmp/nbns.log 2>&1 &); sleep 2', 30)
 vm.run(as_user(CLEAN_WALK + 'rm -f /tmp/bg8.log'), 30)
 # (1.16.0) A server that speaks only SMB 1 (tests/smb1_fake.py on
 # 10.0.2.202:445; it closes the connection on an SMB 2 question, like an old
@@ -2827,8 +2853,32 @@ check('(1.16.0) a share of an SMB 1-only server: mounted again with --smb1 after
 check('(1.16.0) ... the kernel spoke SMB 1 (vers=1.0) with it', 'echo $(dmesg | grep -o "less secure dialect vers=1.0" | head -1)',
       'less secure dialect vers=1.0')
 check('(1.16.0) ... and nothing is mounted from it', 'echo N=$(grep -c 10.0.2.202 /proc/mounts)', 'N=0')
+# (1.17.0) One that wants signed SMB 1 messages (smb1_fake.py --sign: it
+# checks the signature of each request after the sign-in and signs its
+# answers): listed as a user, every request signed right (tree connect,
+# open of the pipe, bind, share list: numbers 2, 4, 6, 8)
+vm.run('ip addr add 10.0.2.203/24 dev eth0; (python3 /tmp/smb1_fake.py 10.0.2.203 445 120 --sign --user anna:x '
+       '>/tmp/smb1s.log 2>&1 &); sleep 3', 30)
+check('(1.17.0) list-shares lists an SMB 1-only server that wants signed messages, as a user', as_user(
+      'L=$(echo x | /usr/lib/my-distro/list-shares --with-protocol 10.0.2.203 anna); R=$?; echo $L RC=$R'),
+      'protocol: SMB 1 files Public Docs RC=0', 60)
+check('(1.17.0) ... every request after the sign-in signed right', 'echo S=$(grep -c "signed request [0-9]* ok" '
+      '/tmp/smb1s.log) B=$(grep -c -e "bad signature" -e "unsigned request" /tmp/smb1s.log)', 'S=4 B=0')
 vm.run('killall my-share mount.cifs; ' + kill_f('smb1_fake') + '; ip addr del 10.0.2.202/24 dev eth0; '
-       'rm -f /tmp/share-dump /tmp/mount.log; true', 30)
+       'ip addr del 10.0.2.203/24 dev eth0; rm -f /tmp/share-dump /tmp/mount.log /tmp/smb1s.log; true', 30)
+# (1.17.0) my-windows without a window manager's list (MY_WINDOWS_NO_LIST=1:
+# from the X server's window tree, here through Openbox's frames) counts the
+# same as with it: PCManFM's desktop doesn't count, an Xt program named
+# pcmanfm (xcalc -name pcmanfm) does, and not after it closed
+MW = 'L=$(my-windows pcmanfm) T=$(MY_WINDOWS_NO_LIST=1 my-windows pcmanfm); echo SAME=$([ "$L" = "$T" ] && echo yes) T=$T'
+before = check('(1.17.0) my-windows from the X server\'s window tree counts as from the window manager\'s list',
+               as_user(MW), 'SAME=yes')
+vm.run(as_user('(xcalc -name pcmanfm >/dev/null 2>&1 &); sleep 8'), 60)
+m = re.search(r'T=(\d+)', before)
+n0 = int(m.group(1)) if m else -1
+check('(1.17.0) ... a window named pcmanfm counts once more, in both ways', as_user(MW), 'SAME=yes T=%d' % (n0 + 1))
+vm.run('killall xcalc; sleep 3', 30)
+check('(1.17.0) ... closed: not any more', as_user(MW), 'SAME=yes T=%d' % n0)
 vm.run(as_user("rm -f ~/.cache/my-distro/servers"), 30)
 vm.run(as_user('my-share >/dev/null 2>&1 &'), 30)
 time.sleep(25)
