@@ -22,10 +22,13 @@ expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"
 # my-install's functions, as they are
 for f in partfield dos_ext dos_place prim_list is_windows_part dos_convert dos_partuuid \
          dos_convert_write conv_hasname conv_devprefix conv_hdn conv_rewrite conv_what conv_scan \
-         conv_apply conv_isimg conv_imgnote shrunk_start img_inroot img_elfok img_tool img_fstab img_dev img_note; do
+         conv_apply conv_isimg conv_imgnote shrunk_start img_inroot img_elfok img_tool img_fstab img_dev img_note \
+         bak_name conv_rootdev conv_pre_crypt conv_pre_luks conv_pre_lvm conv_pre_onedisk conv_files; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
+# (1.17.0: and its patterns)
+grep -E '^(CONV_NAMERE|CONV_GRUBCFGS)=' "$INSTALLER" >>"$W/funcs.sh"
 die() { echo "DIE: $*"; exit 1; }
 # (is_windows_part looks at the partition device, which an image file
 # doesn't have: blkid finds nothing there, so it says no; the Windows case
@@ -318,6 +321,14 @@ cmp -s "$W/fstab.orig" "$R/etc/fstab.before-my-install" && cmp -s "$W/grub.cfg.o
 	ok "... the old files are kept as FILE.before-my-install" || bad "... the old files are kept as FILE.before-my-install"
 expect "... afterwards nothing names partition 4 any more" "$(scan 4 ext4)" ""
 
+echo "== (1.17.0) a second change of the same file: the first copy stays, this one is numbered"
+printf '/dev/sda4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+conv_apply "$R/etc/fstab" - /dev/sda - || bad "conv_apply"
+expect "... the oldest copy (.before-my-install) is as it was" "$(cat "$R/etc/fstab.before-my-install")" "$(cat "$W/fstab.orig")"
+expect "... this one's copy is .before-my-install.2" "$(cat "$R/etc/fstab.before-my-install.2")" "/dev/sda4 / ext4 defaults 0 1"
+conv_apply "$R/etc/fstab" - /dev/sda - && [ -e "$R/etc/fstab.before-my-install.3" ] && ok "... the next one is .3" || bad "... the next one is .3"
+rm -f "$R/etc/fstab".before-my-install*
+
 echo "== (1.9.0) PARTUUID and a device name in one file: one copy, the original"
 printf '/dev/sda4 / ext4 defaults 0 1\nPARTUUID=1234abcd-04 /mnt ext4 noauto 0 0\n' >"$R/etc/fstab"
 rm -f "$R/etc/default/grub"; printf 'linux /vmlinuz root=UUID=abc ro\n' >"$R/boot/grub/grub.cfg"
@@ -344,6 +355,49 @@ printf 'UUID=abc / ext4 defaults 0 1\n' >"$R/etc/fstab"
 printf 'menuentry A { set root=(hd0,4) }\nmenuentry B { set root=(hd1,1) }\n' >"$R/boot/grub/grub.cfg"
 expect "one disk, but the menu names hd1 too: hd0 not shown" "$(scan 4 ext4)" "name 4 ext4 /boot/grub/grub.cfg;"
 CONV_ONEDISK=0
+
+echo "== (1.17.0) one disk: the files of a system whose / is by UUID name only the first disk"
+NAME=sda
+CONV_ONEDISK=1
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/sda4 none swap sw 0 0\n' >"$R/etc/fstab"
+printf 'linux /vmlinuz root=UUID=abc resume=/dev/sda4 ro\n' >"$R/boot/grub/grub.cfg"
+expect "fstab and grub.cfg get /dev/sda5" "$(scan 4 ext4)" \
+	"fix 4 ext4 - /dev/sda - /etc/fstab /dev/sda4 -> /dev/sda5;fix 4 ext4 - /dev/sda - /boot/grub/grub.cfg /dev/sda4 -> /dev/sda5;"
+NAME=vda
+expect "... also when my-distro calls it vda" "$(conv_devprefix "$R" 4 ext4 /boot/grub/grub.cfg)" /dev/sda
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/sda4 none swap sw 0 0\n/dev/sdb1 /backup ext4 noauto 0 0\n' >"$R/etc/fstab"
+expect "... not when its files name a second disk too (sdb)" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;name 4 ext4 /boot/grub/grub.cfg;"
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/sdb4 none swap sw 0 0\n' >"$R/etc/fstab"
+printf 'linux /vmlinuz root=UUID=abc ro\n' >"$R/boot/grub/grub.cfg"
+expect "... not /dev/sdb (not the first disk's name)" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;"
+NAME=nvme0n1
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/sda4 none swap sw 0 0\n' >"$R/etc/fstab"
+expect "... not /dev/sda on an NVMe disk" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;"
+printf 'UUID=abc / ext4 defaults 0 1\n/dev/nvme0n1p4 none swap sw 0 0\n' >"$R/etc/fstab"
+expect "... /dev/nvme0n1p4 on an NVMe disk" "$(scan 4 ext4)" "fix 4 ext4 - /dev/nvme0n1p - /etc/fstab /dev/nvme0n1p4 -> /dev/nvme0n1p5;"
+CONV_ONEDISK=0
+expect "... more than one disk: not" "$(scan 4 ext4)" "name 4 ext4 /etc/fstab;"
+NAME=sda
+
+echo "== (1.17.0) an encrypted system: its crypttab opens its / from /dev/sdb4"
+printf '/dev/mapper/croot / ext4 defaults 0 1\n/dev/mapper/cswap none swap sw 0 0\n' >"$R/etc/fstab"
+printf 'croot /dev/sdb4 none luks\ncswap /dev/sdb3 /dev/urandom swap\n' >"$R/etc/crypttab"
+expect "the LUKS volume on 4: sdb is this disk; crypttab gets /dev/sdb5" "$(scan 4:luks ext4)" \
+	"fix 4:luks ext4 - /dev/sdb - /etc/crypttab /dev/sdb4 -> /dev/sdb5;"
+expect "... not when the volume is on partition 3" "$(conv_devprefix "$R" 3:luks ext4 "")" -
+printf '/dev/mapper/croot / btrfs defaults 0 1\n' >"$R/etc/fstab"
+expect "... not when its / is another filesystem type" "$(conv_devprefix "$R" 4:luks ext4 "")" -
+printf 'UUID=abc / ext4 defaults 0 1\n' >"$R/etc/fstab"
+expect "... not when its / is by UUID" "$(conv_devprefix "$R" 4:luks ext4 "")" -
+printf '/dev/mapper/croot / ext4 defaults 0 1\n' >"$R/etc/fstab"
+printf 'croot /dev/sdb4 none luks\ncroot /dev/sdc4 none luks\n' >"$R/etc/crypttab"
+expect "... not when its crypttab names it twice" "$(conv_devprefix "$R" 4:luks ext4 "")" -
+printf 'croot UUID=1234 none luks\n' >"$R/etc/crypttab"
+expect "... not when its crypttab opens it by UUID" "$(conv_devprefix "$R" 4:luks ext4 "")" -
+printf '/dev/sda4 / ext4 defaults 0 1\n' >"$R/etc/fstab"
+expect "... a plain name for / on a LUKS volume: not" "$(conv_devprefix "$R" 4:luks ext4 "")" -
+expect "... an LVM one without its LVM backup: not" "$(conv_devprefix "$R" 4:luks:vg/root ext4 "")" -
+rm -f "$R/etc/crypttab"
 
 echo "== (1.9.0) another Linux on partition 2 that calls this disk sdb"
 cat >"$R/etc/fstab" <<'EOF'
