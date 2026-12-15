@@ -389,6 +389,15 @@ CONFIG_CRYPTO_XTS=y
 CONFIG_CRYPTO_SHA256=y
 CONFIG_CRYPTO_SHA512=y
 CONFIG_CRYPTO_USER_API_HASH=y
+
+# (1.17.0) Software RAID (mdadm), so the installer can open another Linux's
+# /usr, /var or /boot on a RAID array; built in, like dm-crypt
+CONFIG_BLK_DEV_MD=y
+# CONFIG_MD_AUTODETECT is not set
+CONFIG_MD_RAID0=y
+CONFIG_MD_RAID1=y
+CONFIG_MD_RAID10=y
+CONFIG_MD_RAID456=y
 CONFIG_CRYPTO_USER_API_SKCIPHER=y
 
 # Virtual machines: KVM, so QEMU runs at full speed on this system too, and

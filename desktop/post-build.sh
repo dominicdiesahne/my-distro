@@ -10,6 +10,11 @@ rm -f "$T/etc/init.d/S40xorg"
 # The audit package's own start script: ours (S03audit) runs auditd under
 # my-keepalive and loads our rules.
 rm -f "$T/etc/init.d/S02auditd"
+# 1.17.0: mdadm is only for the installer, which assembles another Linux's
+# arrays itself and stops them again: its udev rules would start every RAID
+# member a disk brings, so they go (the ones that only name md devices stay).
+rm -f "$T"/lib/udev/rules.d/*md-raid-assembly.rules \
+	"$T"/usr/lib/udev/rules.d/*md-raid-assembly.rules
 
 # 1.4.0: xterm through the wrapper, so the screen reader can read terminals
 # (usr/lib/my-distro/xterm-wrapper, panel/my-term.c). The real one moves to
