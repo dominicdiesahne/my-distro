@@ -317,13 +317,23 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   `scan-progress`; pieces not searched to the end come first, then the ones
   searched more than 7 days ago; a /8 has 256 pieces, about 4 days of the
   window being open; a network bigger than /8 is not searched in the
-  background. This makes no more searching happen by default than before:
+  background (1.17.0: unless switched on, see below); 1.17.0: on a network
+  searched in pieces the likely addresses come first, at the same rate:
+  the routers, the DNS servers, the servers found before, the ARP table
+  and 16 addresses on each side of each router, then .1, .2, .10, .100 and
+  .254 of each /24 of the own /16 (the own /24 first, then outward), then
+  that /16 itself, then .1 .2 .10 .100 .254 of each /24 of the other
+  pieces (nearest first; about 2 hours with the window open for a /8, 9
+  hours of sessions), then the other pieces, so a server on such an
+  address in a far piece turns up within hours instead of days. This makes no more searching happen by default than before:
   the window's search still runs only while it is open, the session one
   below only when switched on; 1.10.0: switched on (see below), the
   same search also runs after login without the window, `find-servers --session`, started by the
   desktop's autostart 45 seconds after login: slower (10 addresses a
   second), on networks from /16 up to /22 only (1.16.0: from /8, in /16
-  pieces as above), paused while a laptop runs
+  pieces as above; 1.17.0: switched on, also a network bigger than /8, in
+  /16 pieces the same way, nearest first, not 0.x, 127.x and multicast;
+  then the window's search does it too, and only then), paused while a laptop runs
   on its battery, stopped when the network changes (it goes on with the new
   network, and a network searched before goes on where it stopped), ended
   at logout; when Network share opens, its own, faster search asks the
@@ -357,9 +367,15 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   typed address) is mounted the usual way first; if that fails and
   `list-shares --probe` says the server speaks only SMB 1, it is mounted
   again with `--smb1`, and a notification says so. A server that wants
-  signed SMB 1 messages is not listed (type the share's name; the kernel
-  can sign the mount's messages). Tests: `python3 tests/t_listshares.py`
-  (a pretend SMB 1 server, `tests/smb1_fake.py`). Also (1.16.0) `my-power`
+  signed SMB 1 messages was not listed in 1.16.0; (1.17.0) signed in as a
+  user, `list-shares` signs its SMB 1 messages (MD5 over the NTLM session
+  key, the message and its sequence number) and checks the server's
+  answers the same way (an answer with a wrong signature is not used), so
+  it is listed; a guest's messages can't be signed (listed only where the
+  server lets guests in unsigned). Tests: `python3 tests/t_listshares.py`
+  (a pretend SMB 1 server, `tests/smb1_fake.py`; run as root with Samba
+  installed, also a real Samba limited to SMB 1 with `server signing =
+  mandatory`). Also (1.16.0) `my-power`
   finds `mount.cifs` in `/sbin`, where cifs-utils puts it (it looked only
   in `/usr/sbin`, which the image doesn't have). (1.7.0) An address with a server but no share
   (`smb://SERVER`, `smb://USER@SERVER`, `\\SERVER`), from the file manager
@@ -1840,10 +1856,14 @@ What happens (`/usr/bin/my-update`, a Python script):
    takes `DISPLAY` and `XAUTHORITY` from that process) and `--wait`. It asks
    `my-windows pcmanfm` (`panel/my-windows.c`: the windows in
    `_NET_CLIENT_LIST` with that `WM_CLASS`; the desktop itself and the taskbar
-   don't count) how many windows are open. None: the old PCManFM is ended and
+   don't count; 1.17.0: without a window manager that keeps that list it
+   asks the X server itself: the windows on the root window, or inside a
+   window manager's frame, with that `WM_CLASS`, shown or kept hidden by a
+   window manager (`WM_STATE` normal or iconic); before, such windows
+   couldn't be counted) how many windows are open. None: the old PCManFM is ended and
    started again as the autostart does (`my-keepalive pcmanfm --desktop`;
    `my-keepalive` restarts it by itself after a kill, and then it is not
-   started twice). Windows open (or the windows can't be counted): it is left
+   started twice). Windows open (or the windows can't be counted: no X display): it is left
    alone and looked at again every 2 seconds (1.15.0; it was 20), for at
    most 24 hours (8), so it is restarted within moments of the last window
    closing. Undoing an update does the same.
@@ -2176,7 +2196,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
-| `panel/my-windows.c`, `desktop/overlay/usr/lib/my-distro/restart-pcmanfm` | (1.13.0) Counts the windows of a program; restarts an old idle PCManFM after an update |
+| `panel/my-windows.c`, `desktop/overlay/usr/lib/my-distro/restart-pcmanfm` | (1.13.0) Counts the windows of a program (1.17.0: also without a window manager's list); restarts an old idle PCManFM after an update |
 | `desktop/overlay/etc/cups/`, `usr/lib/cups/backend/my-pdf`, `etc/init.d/S81cupsd`, `S41bluealsa` | Printing settings, the PDF printer, start scripts |
 | `desktop/overlay/usr/lib/my-distro/vpn` | Connects and disconnects a WireGuard or OpenVPN VPN, reconnects it after a network change (run by `my-vpnctl` and the DHCP hook) |
 | `desktop/overlay/usr/lib/my-distro/vpn-dhcp` | udhcpc's script for a tap VPN: the lease's address and DNS, no default route |
@@ -2202,8 +2222,8 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/etc/profile.d/prompt.sh`, `desktop/overlay/usr/lib/my-distro/prompt-marks.sh`, `prompt-marks.bash`, `desktop/overlay/etc/bash.bashrc`, `desktop/overlay/etc/zshrc`, `desktop/patches/bash/` | The prompt and its markers for my-term (1.14.0); (1.15.0) put back around a prompt of the user's own in ash (`ENV`), bash (`PROMPT_COMMAND`; bash built to read `/etc/bash.bashrc`) and zsh (`precmd`); (1.16.0) bash's DEBUG trap for a `PROMPT_COMMAND` that drops ours, ash reading an `ENV` of the user's own (`MY_USER_ENV`) |
 | `settings/my-reader-list.c` | (1.10.0) The window that shows the screen reader's list of headings or links |
 | `desktop/overlay/usr/lib/my-distro/xterm-wrapper` | `/usr/bin/xterm`: runs the program through my-term while the reader runs |
-| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share; the background search of big networks (1.16.0: up to /8, in /16 pieces) |
-| `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2; 1.16.0: SMB 1 for servers that speak nothing newer, `--probe`) |
+| `desktop/overlay/usr/lib/my-distro/find-servers` | The file servers of the network (mDNS, WS-Discovery, NetBIOS) for Network share; the background search of big networks (1.16.0: up to /8, in /16 pieces; 1.17.0: likely addresses first, bigger than /8 when switched on) |
+| `desktop/overlay/usr/lib/my-distro/list-shares` | A server's shared folders for Network share (SMB 2.1, NTLMv2; 1.16.0: SMB 1 for servers that speak nothing newer, `--probe`; 1.17.0: signed SMB 1 messages) |
 | `desktop/package/my-chromium/` | Chromium from Debian 13: the download list (`debs.mk`, `update-debs.py` picks the packages), the `chromium` starter, `chromium-launcher` (image or update, 1.7.0), `install-tree` |
 | `desktop/package/my-sof-firmware/`, `my-alsa-ucm-conf/` | Intel SOF audio firmware and topologies (sof-bin), ALSA's UCM profiles (1.15.0) |
 | `login/my-guard-exec.c` | Starts the programs behind my-guard's guards (setgid `my-guard`): their folder is closed to everyone else |
@@ -2306,8 +2326,8 @@ takes several minutes) and checks it over the serial line, with
 screenshots of the desktop:
 
 ```bash
-python3 tests/t_findservers.py              # find-servers address choice and background walk (1.16.0: networks up to /8 in /16 pieces; host only, no VM)
-python3 tests/t_listshares.py               # (1.16.0) list-shares over SMB 1 against tests/smb1_fake.py: guest, password, no SPNEGO, RAP, long answers, never SMB 1 for a server that speaks SMB 2 (host only, no VM, no root)
+python3 tests/t_findservers.py              # find-servers address choice and background walk (1.16.0: networks up to /8 in /16 pieces; 1.17.0: likely addresses first, bigger than /8 only when switched on; host only, no VM)
+python3 tests/t_listshares.py               # (1.16.0) list-shares over SMB 1 against tests/smb1_fake.py: guest, password, no SPNEGO, RAP, long answers, never SMB 1 for a server that speaks SMB 2 (host only, no VM, no root); 1.17.0: signed SMB 1 messages, and as root with Samba installed a real Samba (SMB 1 only, signing mandatory)
 python3 tests/t_live.py /tmp/shots          # the live system: 0.9.6 and 0.9.7 features
 python3 tests/t_install.py plain            # install, boot (BIOS and UEFI), hibernate, resume
 python3 tests/t_install.py crypt            # the same, encrypted
@@ -2327,7 +2347,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; my-login.c builds; no VM, no root
-bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
+bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root (1.17.0: my-windows' count without a window manager's list, in t_live.py)
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); (1.16.0) clicks in the scrollback (wheel, Shift+Page Up, scroll bar buttons, output, ESC [3J, Alt+middle), a scroll bar on the left, other borders, the right button, charClass, the prompt found without markers (Ctrl+L in bash and in ash after a PS1 set at the prompt), bash's DEBUG trap, ash with an ENV of the user's own; no VM, a few minutes
@@ -2604,9 +2624,13 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   file manager mounts the whole share in `/media` instead of browsing it
   the gvfs way (too big). (1.16.0) A server that speaks only SMB 1 is
   listed and mounted over SMB 1, which is old and not encrypted (the window
-  says so); one that wants signed SMB 1 messages is not listed (type its
-  share's name), and the SMB 1 listing was tried against Samba (limited to
-  SMB 1) and a pretend server, not against an old Windows or NAS. Its
+  says so); (1.17.0) one that wants signed SMB 1 messages is listed when
+  you sign in as a user (a guest's messages can't be signed), and the SMB 1
+  listing, signed and unsigned, was tried against Samba 4.24 (limited to
+  SMB 1, also with `server signing = mandatory`) and a pretend server, not
+  against an old Windows or NAS (signing without SPNEGO, the NTLMv2 answer
+  to the negotiate's challenge, only against the pretend server: Samba
+  doesn't sign then). Its
   server list asks each address on networks up to /22 (1024 addresses); on
   bigger ones it asks only about 1024 (servers found before, the ARP table, the addresses nearest to this
   computer's own), so a NetBIOS-only server farther away is found at first
@@ -2617,8 +2641,14 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   and is remembered. (1.16.0) A network from /8 up to /16 is searched in
   /16 pieces, the nearest first, so a server in a far piece of a /8 turns
   up only after days of the window being open (about 22 minutes a piece,
-  256 pieces); on a network bigger than /8 it is still found only if it
-  answers the broadcast or was seen before. (1.10.0) Switched on
+  256 pieces); (1.17.0) unless it is on a likely address (a router's
+  neighbour, a DNS server, one in the ARP table, or .1, .2, .10, .100 or
+  .254 of its /24), which are asked first: within about 2 hours of the
+  window being open (9 hours of sessions) for a /8. On a network bigger
+  than /8 it is found only if it answers the broadcast or was seen before,
+  unless the search is switched on (1.17.0: then such a network is
+  searched too, in /16 pieces, nearest first; a /4 has 4096 pieces, so
+  months). (1.10.0) Switched on
   (`find_servers = on`; off by default), the same search runs from the session too, without the window, but slowly (10 addresses a second, so about 2 hours for a /16),
   not on battery, and from 45 seconds after login until logout; a laptop
   that is mostly on battery or a network that changes every day may never
@@ -2633,8 +2663,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   update restarts a PCManFM from before it as soon as it has no window open
   (a watcher looks every 2 seconds, up to 24 hours); until its last window
   closes (or the restart the update asks for) a link to a file opens its
-  folder without selecting it, and if the windows can't be counted (no
-  window manager that lists them) it is not restarted before you log out.
+  folder without selecting it. (1.17.0) Without a window manager that
+  lists its windows, `my-windows` asks the X server for PCManFM's
+  top-level windows instead (before, it was then not restarted before you
+  log out); a window manager that hides windows without `WM_STATE`
+  (unusual) could make a hidden window not count.
 
 ## License
 
