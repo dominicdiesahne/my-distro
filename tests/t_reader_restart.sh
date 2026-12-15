@@ -21,6 +21,15 @@
 # through a link before ".."), which command lines can run again as they
 # are (-c CODE; not standard input), a process' environment without its
 # sandbox's variables, and bubblewrap's MY_RUN_PROGRAM.
+# 1.17.0: code read from standard input or an open file (python3 < FILE,
+# python3 /dev/fd/3): the command line that opens the file again, and that
+# it runs the code; not a pipe, a deleted file, nor (in a sandbox) a place a
+# new sandbox has empty (/tmp). The program of a sandbox from before 1.16.0
+# found in bubblewrap's command line (a program, a menu's "sh -c", a guard's
+# --argv0). Electron programs (resources/app.asar next to the program, or
+# "electron" in my-guard's list) and the accessibility switch added; a
+# terminal in a process below; a name said once. And my-sandbox: --as,
+# --cwd, its marks, the accessibility bus while the reader runs.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$HERE/..
@@ -88,6 +97,50 @@ int main(int argc, char **argv)
 
 		printf("%s\n", v ? v : "NONE");
 		g_free(v);
+	} else if (argc >= 3 && !strcmp(argv[1], "fdcode")) {
+		pid_t pid = (pid_t)atoi(argv[2]);
+		char **args = command_line(pid, 0), **v;
+
+		if (!args)
+			return 2;
+		v = fd_code_argv(pid, args, argc >= 4);
+		for (int i = 0; v && v[i]; i++)
+			printf("%s\n", v[i]);
+		if (!v)
+			printf("NONE\n");
+		g_strfreev(v);
+		g_strfreev(args);
+	} else if (argc >= 3 && !strcmp(argv[1], "lasting")) {
+		printf("%d\n", lasting_place(argv[2]));
+	} else if (argc >= 3 && !strcmp(argv[1], "bwprog")) {
+		char *v = bwrap_program((pid_t)atoi(argv[2]));
+
+		printf("%s\n", v ? v : "NONE");
+		g_free(v);
+	} else if (argc >= 3 && !strcmp(argv[1], "electron")) {
+		pid_t pid = (pid_t)atoi(argv[2]);
+		char p[64], exe[512] = "";
+		ssize_t n;
+
+		snprintf(p, sizeof p, "/proc/%d/exe", (int)pid);
+		if ((n = readlink(p, exe, sizeof exe - 1)) > 0)
+			exe[n] = '\0';
+		printf("%d\n", is_electron(pid, argc >= 4 ? "" : exe, argc >= 4 ? argv[3] : "x"));
+	} else if (argc >= 3 && !strcmp(argv[1], "access")) {
+		char **v = with_accessibility(g_strdupv(argv + 2)), *j = g_strjoinv(" ", v);
+
+		printf("%s\n", j);
+		g_free(j);
+		g_strfreev(v);
+	} else if (argc >= 3 && !strcmp(argv[1], "treepty")) {
+		printf("%d\n", tree_holds_pty((pid_t)atoi(argv[2])));
+	} else if (argc >= 2 && !strcmp(argv[1], "tell")) {
+		GString *l = g_string_new(NULL);
+
+		for (int i = 2; i < argc; i++)
+			tell(l, argv[i]);
+		printf("%s\n", l->str);
+		g_string_free(l, TRUE);
 	} else if (argc >= 3 && !strcmp(argv[1], "interp")) {
 		printf("%d\n", is_interpreter(argv[2]));
 	} else if (argc >= 4 && !strcmp(argv[1], "shebang")) {
@@ -112,7 +165,7 @@ EOF
 # shellcheck disable=SC2046 # pkg-config's words are meant to be split
 gcc -Wall -Wextra -Wno-format-truncation -o "$W/my-power" "$SRC/login/my-power.c" ||
 	{ echo "FAIL can't build my-power"; exit 1; }
-gcc -Wall -Wextra -DPOWER_HELPER="\"$W/my-power\"" -o "$W/t" "$W/t.c" "$SRC/settings/settings.c" \
+gcc -Wall -Wextra -DPOWER_HELPER="\"$W/my-power\"" -DGUARD_ACCESSIBLE="\"$W/accessible\"" -o "$W/t" "$W/t.c" "$SRC/settings/settings.c" \
 	-I"$SRC/panel" -I"$SRC/settings" $(pkg-config --cflags --libs x11 xi atspi-2 dbus-1 glib-2.0 gobject-2.0) ||
 	{ echo "FAIL can't build (gcc and the at-spi2, X11, D-Bus, GLib headers needed)"; exit 1; }
 
@@ -328,6 +381,132 @@ if [ -n "$C" ]; then
 else
 	bad "MY_RUN_PROGRAM: the test's processes didn't start"
 fi
+
+# --- (1.17.0) code read from standard input or from an open file
+# (the code notes that it ran, with its arguments, in OUT, then waits T s)
+printf 'import os, sys, time\nopen(os.environ["OUT"], "a").write("RAN %%s\\n" %% " ".join(sys.argv[1:]))\ntime.sleep(int(os.environ.get("T", "60")))\n' > "$W/code.py"
+cp "$W/code.py" "$W/gone.py"
+export OUT=$W/ran
+python3 < "$W/code.py" & F1=$!
+python3 /dev/fd/3 a b 3< "$W/code.py" & F2=$!
+cat "$W/code.py" | python3 & F3=$!
+python3 - < "$W/gone.py" & F4=$!
+python3 /dev/fd/3 3< <(cat "$W/code.py") & F5=$!
+PIDS="$PIDS $F1 $F2 $F3 $F4 $F5"
+sleep 2
+rm -f "$W/gone.py"
+fd_words() { "$W/t" fdcode "$@" | tr '\n' '|'; }
+same "stdin: a regular file is opened again for it (python3 < FILE)" "$(fd_words "$F1")" \
+	"/bin/sh|-c|exec \"\$@\" <\"\$0\"|$W/code.py|python3|"
+same "an open file (python3 /dev/fd/3 3< FILE): on the same descriptor" "$(fd_words "$F2")" \
+	"/bin/sh|-c|exec \"\$@\" 3<\"\$0\"|$W/code.py|python3|/dev/fd/3|a|b|"
+same "... not a pipe on standard input" "$(fd_words "$F3")" "NONE|"
+same "... not a deleted file" "$(fd_words "$F4")" "NONE|"
+same "... not a pipe on another descriptor (python3 <(...))" "$(fd_words "$F5")" "NONE|"
+same "... in a sandbox not a place a new one has empty (/tmp)" "$(fd_words "$F2" sandboxed)" "NONE|"
+same "... not code in the command line" "$("$W/t" fdcode "$P4")" "NONE"
+# the command line it gives runs the same code with the same arguments
+mapfile -t AGAIN < <("$W/t" fdcode "$F2")
+rm -f "$W/ran"
+(cd "$W" && T=0 "${AGAIN[@]}")
+same "... and starts the code again, with its arguments" "$(cat "$W/ran" 2>/dev/null)" "RAN a b"
+mapfile -t AGAIN < <("$W/t" fdcode "$F1")
+rm -f "$W/ran"
+(cd "$W" && T=0 "${AGAIN[@]}")
+same "... also from standard input" "$(cat "$W/ran" 2>/dev/null)" "RAN "
+unset OUT
+for x in "$HOME/a.py:1" "$HOME/Downloads/b/c.py:1" "/usr/share/x/t.py:1" "/var/lib/x:1" "/etc/x:1" \
+	"/tmp/x.py:0" "/run/user/1000/x:0" "/dev/shm/x:0" "$HOME:0" "${HOME}x/a.py:0" "/usr/../tmp/x:0" "/opt/x:0"; do
+	same "lasting place: ${x%:*}" "$("$W/t" lasting "${x%:*}")" "${x##*:}"
+done
+
+# --- (1.17.0) the program of a sandbox from before 1.16.0 (no
+# MY_RUN_PROGRAM), from the pretend bubblewrap's command line
+bw() {   # bw WORDS...: a pretend bubblewrap with WORDS after its -c script; its child sleeps
+	python3 - "$PY" "$@" <<'EOF' &
+import subprocess, sys
+py = sys.argv[1]
+child = ('import subprocess, sys, time; py = sys.argv[1]; '
+         'subprocess.Popen([py, "-c", "import time; time.sleep(60)", "bwprog-child", sys.argv[-1]], executable=py); time.sleep(60)')
+subprocess.Popen(['bwrap', '-c', child, py] + sys.argv[2:], executable=py).wait()
+EOF
+	PIDS="$PIDS $!"
+}
+bw --setenv MY_RUN_SANDBOX permissions --chdir /home/u /usr/bin/foo-tool x k1
+bw --setenv MY_RUN_SANDBOX permissions --chdir /home/u sh -c "/usr/bin/bar --x" k2
+bw --argv0 /usr/bin/baz --setenv MY_RUN_SANDBOX yes --chdir /home/u /proc/self/fd/7 k3
+bw --setenv OTHER 1 --chdir /home/u /usr/bin/foo-tool k4
+bw --setenv MY_RUN_SANDBOX permissions --chdir /home/u "/usr/bin/a b" k5
+sleep 2
+child_of() {
+	for d in /proc/[0-9]*; do
+		case "$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null)" in "$PY -c import time; time.sleep(60) bwprog-child $1 ") echo "${d#/proc/}" ;; esac
+	done
+}
+for k in k1 k2 k3 k4 k5; do
+	[ -n "$(child_of $k)" ] || bad "bubblewrap's program ($k): the test's processes didn't start"
+done
+same "a sandbox from before 1.16.0: its program, from bubblewrap's command" "$("$W/t" bwprog "$(child_of k1)")" "foo-tool"
+same "... a menu's command (sh -c COMMAND): its first word" "$("$W/t" bwprog "$(child_of k2)")" "bar"
+same "... a guarded program: its guard (--argv0)" "$("$W/t" bwprog "$(child_of k3)")" "baz"
+same "... none without my-run's mark" "$("$W/t" bwprog "$(child_of k4)")" "NONE"
+same "... none that my-run wouldn't name (a space)" "$("$W/t" bwprog "$(child_of k5)")" "NONE"
+
+# --- (1.17.0) Electron programs
+mkdir -p "$W/el/app/resources" "$W/el2/resources/app" "$W/el3"
+cp "$(command -v sleep)" "$W/el/app/myapp"
+cp "$(command -v sleep)" "$W/el2/other"
+cp "$(command -v sleep)" "$W/el3/plain"
+: > "$W/el/app/resources/app.asar"
+echo '{}' > "$W/el2/resources/app/package.json"
+"$W/el/app/myapp" 60 & E1=$!
+"$W/el2/other" 60 & E2=$!
+"$W/el3/plain" 60 & E3=$!
+PIDS="$PIDS $E1 $E2 $E3"
+printf '/usr/bin/xcalc\n/usr/bin/elguard electron\n/usr/bin/elterm terminal electron\n' > "$W/accessible"
+sleep 1
+same "Electron: resources/app.asar next to the program" "$("$W/t" electron "$E1")" 1
+same "... resources/app/package.json" "$("$W/t" electron "$E2")" 1
+same "... not another program" "$("$W/t" electron "$E3")" 0
+same "... a guarded one by my-guard's list (its program can't be read)" "$("$W/t" electron "$E3" /usr/bin/elguard)" 1
+same "... also after \"terminal\"" "$("$W/t" electron "$E3" /usr/bin/elterm)" 1
+same "... not one the list names without it" "$("$W/t" electron "$E3" /usr/bin/xcalc)" 0
+same "the accessibility switch: after the program" "$("$W/t" access /opt/app/app --x file)" "/opt/app/app --force-renderer-accessibility --x file"
+same "... not twice" "$("$W/t" access app --force-renderer-accessibility)" "app --force-renderer-accessibility"
+# a terminal in a process below (VS Code's pty host)
+python3 - <<'EOF' &
+import os, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import os, time; m, s = os.openpty(); time.sleep(60)"])
+time.sleep(60)
+EOF
+TP=$!
+PIDS="$PIDS $TP"
+sleep 2
+same "a terminal held by a process below" "$("$W/t" treepty "$TP")" 1
+same "... none below" "$("$W/t" treepty "$E3")" 0
+same "a name said once" "$("$W/t" tell xcalc dillo xcalc)" "xcalc, dillo"
+
+# --- (1.17.0) my-sandbox: --as, --cwd, its marks, the reader's bus
+mkdir -p "$W/sb/stub" "$W/sb/home" "$W/sb/run/at-spi"
+printf '#!/bin/sh\necho BWRAP "$@"\n' > "$W/sb/stub/bwrap"
+chmod 755 "$W/sb/stub/bwrap"
+sbx() { HOME=$W/sb/home XDG_RUNTIME_DIR=$W/sb/run DISPLAY=:0 PATH=$W/sb/stub:$PATH sh "$SRC/desktop/overlay/usr/bin/my-sandbox" "$@" 2>&1; }
+out=$(sbx /bin/echo hi)
+case $out in *"--setenv MY_RUN_SANDBOX yes --setenv MY_SANDBOX_PROGRAM echo --chdir $W/sb/home /bin/echo hi") ok "my-sandbox: names its sandbox (MY_RUN_SANDBOX yes, MY_SANDBOX_PROGRAM)" ;;
+	*) bad "my-sandbox: marks ($out)" ;; esac
+case $(sbx --no-net --home /bin/echo hi) in *"--setenv MY_RUN_SANDBOX no-net,home "*) ok "... with its options" ;; *) bad "... options not in the mark" ;; esac
+out=$(sbx --as tool.py --cwd /some/dir -- /usr/bin/env true)
+case $out in *"--bind $W/sb/home/.local/share/my-sandbox/tool.py $W/sb/home "*"MY_SANDBOX_PROGRAM tool.py "*"/bin/sh -c "*" /some/dir /usr/bin/env true") ok "my-sandbox --as NAME --cwd DIR: NAME's folder, started in DIR" ;;
+	*) bad "my-sandbox --as --cwd ($out)" ;; esac
+same "my-sandbox --as: not a path (2)" "$(sbx --as a/b /bin/true >/dev/null; echo $?)" 2
+same "my-sandbox --as: not a hidden name (2)" "$(sbx --as .x /bin/true >/dev/null; echo $?)" 2
+case $(sbx /bin/echo hi) in *MY_READER_RUNS*) bad "my-sandbox: the reader's bus without the reader" ;; *) ok "my-sandbox: no accessibility bus while the reader doesn't run" ;; esac
+sleep 60 & RP=$!
+PIDS="$PIDS $RP"
+echo "$RP" > "$W/sb/run/my-reader.pid"
+out=$(sbx /bin/echo hi)
+case $out in *"--ro-bind $W/sb/run/at-spi $W/sb/run/at-spi "*"--setenv MY_READER_RUNS 1 "*"QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1"*"GTK2_MODULES gail:atk-bridge"*) ok "... while it runs: the bus' socket, MY_READER_RUNS, Qt's and GTK 2's switches" ;;
+	*) bad "my-sandbox with the reader running ($out)" ;; esac
 
 echo
 if [ "$FAILS" = 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi

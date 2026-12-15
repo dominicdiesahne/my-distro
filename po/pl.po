@@ -1489,6 +1489,9 @@ msgstr "Ekran nie może tego pokazać."
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr "Czytnik ekranu nie może odczytać %s: narysowany zestawem narzędzi, który nic mu nie przekazuje"
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr "%s może być nieczytelny: czytnik ekranu nie wie, czym jest narysowany"
+
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "Nie udało się otworzyć udziału (zła nazwa lub hasło albo serwer jest nieosiągalny)."
 

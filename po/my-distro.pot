@@ -1669,6 +1669,9 @@ msgstr ""
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr ""
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr ""
+
 msgid "The system's language (Users and system)"
 msgstr ""
 

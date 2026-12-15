@@ -2624,6 +2624,65 @@ check('(1.16.0) the reader reads the restarted code: Tab reads its button', said
 vm.run(kill_f('/usr/bin/python3 -c #!/usr/bin/python3') + '; sleep 2; ' +
        as_user('my-reader --stop; ' + perms_del('a11y-code') + '; my-run --sync') +
        '; rm -f /tmp/code.pid /tmp/code.b64 /home/dominic/a11y-code /home/dominic/a11y-code.py', 60)
+# 1.17.0: code read from standard input (a11y-stdin: python3 < FILE) or from
+# an open file (a11y-fd: python3 /dev/fd/3 3< FILE) comes back, the file
+# opened again by a shell; from a pipe (a11y-pipe) it can't and is said. A
+# sandbox of my-run's from before 1.16.0 (a my-run without MY_RUN_PROGRAM:
+# a11y-old, python3 -c) by the program in bubblewrap's command line. A
+# script in my-sandbox's own sandbox (now marked: MY_SANDBOX_PROGRAM) comes
+# back in it (my-sandbox --as). xcalc outside a sandbox is named too.
+FD_CODE = A11Y_TOOL.replace('name = os.path.basename(sys.argv[0]).encode()',
+                            'name = os.environ.get("A11Y_NAME", "a11y").encode()')
+assert FD_CODE != A11Y_TOOL
+FD_B64 = base64.b64encode(FD_CODE.encode()).decode()
+vm.run('rm -f /tmp/fdc.b64', 30)
+for i in range(0, len(FD_B64), 600):
+    vm.run('printf %s ' + FD_B64[i:i + 600] + ' >> /tmp/fdc.b64', 30)
+vm.run('base64 -d /tmp/fdc.b64 > /home/dominic/a11y-fdc.py; cp /home/dominic/a11y-fdc.py /home/dominic/a11y-sb.py; '
+       'printf "#!/bin/sh\\nexport A11Y_NAME=a11y-stdin\\nexec /usr/bin/python3 < /home/dominic/a11y-fdc.py\\n" > /home/dominic/a11y-stdin; '
+       'printf "#!/bin/sh\\nexport A11Y_NAME=a11y-fd\\nexec /usr/bin/python3 /dev/fd/3 3< /home/dominic/a11y-fdc.py\\n" > /home/dominic/a11y-fd; '
+       'printf "#!/bin/sh\\nexport A11Y_NAME=a11y-pipe\\ncat /home/dominic/a11y-fdc.py | /usr/bin/python3\\n" > /home/dominic/a11y-pipe; '
+       'printf "#!/bin/sh\\nexport A11Y_NAME=a11y-old\\nexec /usr/bin/python3 -c \\"\\$(cat /home/dominic/a11y-fdc.py)\\"\\n" > /home/dominic/a11y-old; '
+       'chown dominic /home/dominic/a11y-*; chmod 755 /home/dominic/a11y-stdin /home/dominic/a11y-fd /home/dominic/a11y-pipe /home/dominic/a11y-old; '
+       'sed "s/^progmark=\\"--setenv MY_RUN_PROGRAM \\$prog\\"\\$/progmark=\\"\\"/" /usr/bin/my-run > /tmp/old-my-run; chmod 755 /tmp/old-my-run', 30)
+check('(1.17.0) a my-run without MY_RUN_PROGRAM, as before 1.16.0', 'grep -c "^progmark=\\"\\"$" /tmp/old-my-run | sed "s/^/N=/"', 'N=1')
+vm.run(as_user(perms_add('a11y-stdin camera=no microphone=yes home=read') + '; ' +
+               perms_add('a11y-fd camera=no microphone=yes home=read') + '; ' +
+               perms_add('a11y-pipe camera=no microphone=yes home=read') + '; ' +
+               perms_add('a11y-old camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(as_user('(my-run /home/dominic/a11y-stdin >/dev/null 2>&1 &); (my-run /home/dominic/a11y-fd >/dev/null 2>&1 &); '
+               '(my-run /home/dominic/a11y-pipe >/dev/null 2>&1 &); (/tmp/old-my-run /home/dominic/a11y-old >/dev/null 2>&1 &); '
+               '(cd /home/dominic && A11Y_NAME=a11y-sb.py my-sandbox --home /usr/bin/python3 /home/dominic/a11y-sb.py >/dev/null 2>&1 &); '
+               '(/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
+time.sleep(30)
+FDS = ('for d in /proc/[0-9]*; do c=$(tr "\\0" " " < $d/cmdline 2>/dev/null); case "$c" in "/usr/bin/python3"*) '
+       'echo "${d#/proc/} $(readlink $d/fd/0) $(readlink $d/fd/3) $([ "$(readlink $d/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo BOXED) $(echo "$c" | cut -c1-40)";; esac; done')
+check('(1.17.0) python3 reads its code from a file on standard input, in a sandbox', FDS, '/home/dominic/a11y-fdc.py')
+check('(1.17.0) my-sandbox names its own sandbox (MY_SANDBOX_PROGRAM)',
+      procs('MY_SANDBOX_PROGRAM python3') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
+vm.run(FDS + ' > /tmp/fds.before', 30)
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(45)
+vm.shot(SHOTS + '/11j-fd-code-restarted.png')
+check('(1.17.0) the reader restarts code from standard input, from an open file, an old sandbox\'s and my-sandbox\'s script',
+      'cat /tmp/reader.log', 'a11y-stdin')
+for n in ('a11y-fd', 'a11y-old', 'a11y-sb.py'):
+    check('(1.17.0) ... ' + n, 'grep -o "Restarting .* for the screen reader" /tmp/reader.log', n)
+check('(1.17.0) ... with the file on the same descriptor again, in sandboxes made while the reader runs',
+      FDS + ' > /tmp/fds.after; ' + procs('MY_READER_RUNS 1') +
+      'R=$(for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep "a11y-fdc.py" | grep -c "MY_RUN_PROGRAM a11y-"); '
+      'echo N=$(grep -c "a11y-fdc.py.*BOXED" /tmp/fds.after) $([ "$R" -ge 2 ] && echo BUS-OK)', 'N=2 BUS-OK')
+check('(1.17.0) ... my-sandbox\'s script in its sandbox again (--as python3, with the bus)',
+      procs('MY_SANDBOX_PROGRAM python3') + '[ "$(for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep -c "MY_READER_RUNS 1")" -gt 0 ] && echo HAS-BUS', 'HAS-BUS')
+check('(1.17.0) code from a pipe is said, not restarted', 'cat /tmp/reader.log', 'a11y-pipe runs under an interpreter')
+check('(1.17.0) xcalc outside a sandbox is named', 'cat /tmp/reader.log', 'can\'t read xcalc (Xaw)')
+# (in parts: one long command line is cut by the console)
+vm.run(kill_f('a11y-fdc.py') + '; ' + kill_f('/usr/bin/python3 -c') + '; ' + kill_f('a11y-sb.py'), 60)
+vm.run(kill_f('MY_RUN_PROGRAM a11y-pipe') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2', 60)
+vm.run(as_user('my-reader --stop; ' + perms_del('a11y-stdin') + '; ' + perms_del('a11y-fd')), 60)
+vm.run(as_user(perms_del('a11y-pipe') + '; ' + perms_del('a11y-old') + '; my-run --sync'), 60)
+vm.run('rm -f /tmp/fdc.b64 /tmp/fds.before /tmp/fds.after /tmp/old-my-run /home/dominic/a11y-*', 30)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)

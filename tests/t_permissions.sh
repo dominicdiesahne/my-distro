@@ -17,6 +17,7 @@
 # (1.16.0) my-run names the sandbox's program to bubblewrap
 # (MY_RUN_PROGRAM), and "my-run --as NAME [--cwd DIR]" (the screen reader's
 # restart of a script given as code) starts a command with NAME's permissions.
+# (1.17.0) And with --sandbox[=OPTS] my-sandbox's limits on top.
 # That root owns the files, that a user can't write them and the setuid
 # part are only checked on the live system (tests/t_live.py).
 set -u
@@ -252,6 +253,17 @@ same "my-run --as a name without a line: as it is, in DIR" "$(myrun --as nolinep
 same "... a DIR that isn't there: the home folder" "$(myrun --as nolineprog --cwd "$W/nothing" /bin/sh -c pwd)" "$W/home"
 same "my-run --as: not a path as the name (2)" "$(HOME=$W/home sh "$W/my-run" --as a/b /bin/true 2>/dev/null; echo $?)" 2
 same "my-run --as: not without a command (2)" "$(HOME=$W/home sh "$W/my-run" --as fakeprog 2>/dev/null; echo $?)" 2
+# (1.17.0) --as NAME --sandbox[=OPTS]: with my-sandbox's limits on top (the
+# reader: a script in a guarded program's my-sandbox sandbox), also for a
+# name without a line; only the options' words
+case $(myrun --as nolineprog --sandbox=no-net --cwd /some/dir /bin/echo hi) in
+	"BWRAP "*"--unshare-net "*"--setenv MY_RUN_SANDBOX no-net --setenv MY_RUN_PROGRAM nolineprog "*" /some/dir /bin/echo hi")
+	ok "my-run --as --sandbox=no-net: a sandbox without the network, marked so, in DIR" ;;
+	*) bad "my-run --as --sandbox: $(myrun --as nolineprog --sandbox=no-net --cwd /some/dir /bin/echo hi)" ;; esac
+case $(myrun --as fakeprog --sandbox /bin/echo hi) in *"--setenv MY_RUN_SANDBOX yes "*) ok "... --sandbox alone: yes" ;;
+	*) bad "... --sandbox alone: $(myrun --as fakeprog --sandbox /bin/echo hi)" ;; esac
+same "my-run --as --sandbox: only its options' words (2)" \
+	"$(HOME=$W/home sh "$W/my-run" --as fakeprog '--sandbox=x;y' /bin/true 2>/dev/null; echo $?)" 2
 
 # An old file that would give back what root's file takes: root's counts
 echo "fakeprog camera=yes" >"$W/home/.config/my-distro/permissions"

@@ -262,6 +262,12 @@ mkdir -p "${LIST%/*}" &&
 # The reader now asks the running program first (its /proc/PID/maps, through
 # my-power libs for a guarded one); this list is what it goes by when that
 # can't be read.
+# 1.17.0: an Electron program gets "electron" after its name (after
+# "terminal", if both): Electron's resources (resources/app.asar,
+# default_app.asar, electron.asar or resources/app/package.json) are next to
+# the program. The reader restarts such a one with Chromium's accessibility
+# switch (--force-renderer-accessibility); it can't see the running
+# program's file when it is guarded (/proc/PID/exe is root's then).
 ACCESSIBLE=$R/var/lib/my-guard/accessible
 GLIBS=$R/usr/lib/my-distro/guard-libs
 [ -f "$GLIBS" ] || GLIBS=/usr/lib/my-distro/guard-libs
@@ -315,9 +321,13 @@ if [ -d "${ACCESSIBLE%/*}" ]; then
 		else
 			if names_talk "$s"; then a=yes; else a=$(libs_talk "$s") || continue; fi
 		fi
+		e=""
+		for x in resources/app.asar resources/default_app.asar resources/electron.asar resources/app/package.json; do
+			[ -f "${s%/*}/$x" ] && e=" electron"
+		done
 		case $a in
-		*" terminal") echo "${g#"$R"} terminal" ;;
-		*) echo "${g#"$R"}" ;;
+		*" terminal") echo "${g#"$R"} terminal$e" ;;
+		*) echo "${g#"$R"}$e" ;;
 		esac
 	done > "$ACCESSIBLE.new"
 	chmod 644 "$ACCESSIBLE.new" && mv -f "$ACCESSIBLE.new" "$ACCESSIBLE"
