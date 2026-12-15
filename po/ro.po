@@ -1489,6 +1489,9 @@ msgstr "Ecranul nu poate afișa asta."
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr "Cititorul de ecran nu poate citi %s: desenat cu un set de instrumente care nu îi spune nimic"
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr "%s s-ar putea să nu poată fi citit: cititorul de ecran nu știe cu ce este desenat"
+
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "Partajarea nu a putut fi deschisă (nume sau parolă greșite sau serverul nu poate fi accesat)."
 

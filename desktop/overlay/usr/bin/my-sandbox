@@ -1,5 +1,5 @@
 #!/bin/sh
-# my-sandbox [--no-net] [--home] PROGRAM [ARGS]: runs a program in a sandbox
+# my-sandbox [--no-net] [--home] [--as NAME] [--cwd DIR] PROGRAM [ARGS]: runs a program in a sandbox
 # (bubblewrap), e.g. the web browser:  my-sandbox chromium
 #
 # Inside, the program sees:
@@ -16,15 +16,30 @@
 # It uses the kernel's namespaces (user, mount, PID, IPC), so it needs no
 # root rights. What a sandbox can't stop: what you type into the program,
 # and what it shows you. More: bwrap --help, man bwrap (on another PC).
+#
+# 1.17.0, for the screen reader: --as NAME runs PROGRAM in the sandbox of
+# NAME (its home folder ~/.local/share/my-sandbox/NAME), --cwd DIR starts it
+# in DIR (as the sandbox sees it; the home folder if it isn't there). The
+# reader starts a script that runs as "python3 -c CODE" (or reads its code
+# from a file) in the sandbox of the program it was started as. Neither
+# gives anything away: that folder is yours anyway, and the limits are the
+# same. The sandbox names itself in bubblewrap's command line (--setenv
+# MY_RUN_SANDBOX with its options, MY_SANDBOX_PROGRAM NAME), as my-run's do,
+# and while the reader runs it gets the accessibility bus as my-run's.
 set -e
 net="--share-net"
 real_home=0
+as=""
+cwd=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--no-net) net="--unshare-net"; shift ;;
 	--home)   real_home=1; shift ;;
+	--as)     as=${2:-}; shift 2 || exit 2
+	          case $as in "" | */* | .* | *[!A-Za-z0-9._+-]*) echo "my-sandbox: --as needs a program's name" >&2; exit 2 ;; esac ;;
+	--cwd)    cwd=${2:-}; shift 2 || exit 2 ;;
 	--)       shift; break ;;
-	-*)       echo "usage: my-sandbox [--no-net] [--home] PROGRAM [ARGS]" >&2; exit 2 ;;
+	-*)       echo "usage: my-sandbox [--no-net] [--home] [--as NAME] [--cwd DIR] PROGRAM [ARGS]" >&2; exit 2 ;;
 	*)        break ;;
 	esac
 done
@@ -45,11 +60,18 @@ fi
 # camera, your Downloads unless --home, no network with --no-net), and what
 # your permissions take from the program stays taken (the microphone, more
 # of your home folder).
+o=""
+[ "$net" = --unshare-net ] && o=no-net
+[ "$real_home" = 1 ] && o=${o:+$o,}home
 if [ -f "$prog" ] && [ ! -L "$prog" ] && grep -qs '^# my-run guard' "$prog"; then
-	o=""
-	[ "$net" = --unshare-net ] && o=no-net
-	[ "$real_home" = 1 ] && o=${o:+$o,}home
 	exec /usr/libexec/my-guard-exec "--sandbox${o:+=$o}" "$prog" "$@"
+fi
+# (1.17.0) the sandbox of NAME (--as), started in DIR (--cwd)
+[ -z "$as" ] || name=$as
+set -- "$prog" "$@"
+if [ -n "$cwd" ]; then
+	# shellcheck disable=SC2016 # (the sh -c script's own $0, $@)
+	set -- /bin/sh -c 'cd -- "$0" 2>/dev/null || cd; exec "$@"' "$cwd" "$@"
 fi
 
 # The program's own home folder, and the Downloads folder it shares with you
@@ -74,6 +96,25 @@ if [ -n "$XDG_RUNTIME_DIR" ]; then
 	done
 fi
 
+# 1.17.0: while the screen reader runs, the accessibility bus, as in my-run's
+# sandboxes (see there): its socket and address, MY_READER_RUNS, Qt's and
+# GTK 2's accessibility switched on
+reader=""
+rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null) || rp=""
+if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
+	[ -d "$XDG_RUNTIME_DIR/at-spi" ] &&
+		reader="--ro-bind $XDG_RUNTIME_DIR/at-spi $XDG_RUNTIME_DIR/at-spi"
+	s="$XDG_RUNTIME_DIR/at-spi/bus$(printf %s "$DISPLAY" | sed 's/:/_/')"
+	[ -S "$s" ] && reader="$reader --setenv AT_SPI_BUS_ADDRESS unix:path=$s"
+	reader="$reader --setenv MY_READER_RUNS 1"
+	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
+	reader="$reader --setenv GTK2_MODULES gail:atk-bridge"
+fi
+# 1.17.0: which sandbox this is, for the screen reader (my-reader.c,
+# restart_other): its options, and whose home folder it has
+progmark="--setenv MY_SANDBOX_PROGRAM $name"
+case $name in "" | .* | *[!A-Za-z0-9._+-]*) progmark="" ;; esac
+
 # shellcheck disable=SC2086 # the lists above are meant to be split
 exec bwrap \
 	--ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /sbin /sbin \
@@ -81,10 +122,10 @@ exec bwrap \
 	--ro-bind /etc /etc --ro-bind /var /var \
 	--proc /proc --dev /dev $devs \
 	--tmpfs /tmp --ro-bind-try /tmp/.X11-unix /tmp/.X11-unix \
-	--tmpfs /run --dir "${XDG_RUNTIME_DIR:-/run/user}" $sound \
+	--tmpfs /run --dir "${XDG_RUNTIME_DIR:-/run/user}" $sound $reader \
 	--tmpfs /media --tmpfs /mnt --tmpfs /home --tmpfs /root \
 	$home_args \
 	--unshare-user-try --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
 	$net --die-with-parent \
-	--setenv HOME "$HOME" --chdir "$HOME" \
-	"$prog" "$@"
+	--setenv HOME "$HOME" --setenv MY_RUN_SANDBOX "${o:-yes}" $progmark --chdir "$HOME" \
+	"$@"

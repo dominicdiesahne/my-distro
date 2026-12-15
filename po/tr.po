@@ -1487,6 +1487,9 @@ msgstr "Ekran bunu gösteremiyor."
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr "Ekran okuyucu %s programını okuyamaz: ona hiçbir şey bildirmeyen bir araç takımıyla çizilmiş"
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr "%s okunamayabilir: ekran okuyucu neyle çizildiğini bilmiyor"
+
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "Paylaşım açılamadı (ad ya da parola yanlış veya sunucuya ulaşılamıyor)."
 

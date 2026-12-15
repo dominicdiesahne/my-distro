@@ -1488,6 +1488,9 @@ msgstr "Das kann der Bildschirm nicht anzeigen."
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr "Der Bildschirmleser kann %s nicht lesen: gezeichnet mit einem Toolkit, das ihm nichts mitteilt"
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr "%s ist vielleicht nicht lesbar: Der Bildschirmleser weiß nicht, womit es gezeichnet ist"
+
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "Die Freigabe konnte nicht geöffnet werden (falscher Name oder falsches Passwort, oder der Server ist nicht erreichbar)."
 

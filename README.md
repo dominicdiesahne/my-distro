@@ -1466,6 +1466,46 @@ the wrapper; plain X11; GTK 2 without the module) aren't helped by a
 restart: the reader names each one in a sandbox once, when it is switched
 on, with its toolkit ("The screen reader can't read dillo (FLTK): drawn
 with a toolkit that tells it nothing").
+(1.17.0) Such a program outside a sandbox is named too (not my-distro's
+own tools such as the panel, which tell the reader what they show
+themselves, nor terminals), and a program with a window whose toolkit the
+reader doesn't know (none of the libraries above: XCB only, a static
+program, one whose libraries can't be read) is named once as one that "may
+not be readable". Code that an interpreter read from standard input or from
+an open file (`python3 < tool.py`, `python3 /dev/fd/3 3< tool.py`) comes
+back too: the descriptor (`/proc/PID/fd/N`) must be a regular file still
+there under its name (the same device and inode as that path in the
+sandbox), in a place a new sandbox has too (the home folder or the system's
+folders, not the sandbox's own `/tmp`); a shell opens it again on the same
+descriptor (`/bin/sh -c 'exec "$@" 3<"$0"' FILE python3 /dev/fd/3 ...`),
+with the permissions of the sandbox's program as for `-c`. Code from a pipe
+(`python3 <(...)`, `cat tool.py | python3`), a terminal or a deleted file is
+left and said as before. An interpreter with a permissions line of its own
+whose code isn't in its command line comes back this way too (until 1.17.0
+it would have come back without its code). Scripts in a my-sandbox sandbox
+come back in it: in a guarded program's (my-sandbox hands those to
+my-guard-exec) through `my-run --as NAME --sandbox=OPTIONS`, NAME's
+permissions with my-sandbox's limits on top, as they were; my-sandbox's own
+sandbox now names itself in bubblewrap's command line (`--setenv
+MY_RUN_SANDBOX` with its options, `--setenv MY_SANDBOX_PROGRAM NAME`) and
+gets the accessibility bus while the reader runs, as my-run's (until 1.17.0
+a program that my-sandbox started itself couldn't be read at all), and any
+program in it comes back through `my-sandbox --as NAME --cwd FOLDER`
+(NAME's home folder in `~/.local/share/my-sandbox`, the same options): a
+script with the same command line. A sandbox of my-run's from before 1.16.0,
+which doesn't name its program, is taken by the program its bubblewrap was
+started with, the way my-run named it (the command after `--chdir`; a Start
+menu command's `sh -c` by its first word; a guarded program by `--argv0`).
+Electron programs need Chromium's accessibility switch as Chromium does: the
+reader finds them by Electron's resources next to their program
+(`resources/app.asar`, `default_app.asar`, `electron.asar` or
+`resources/app/package.json`; a guarded one, whose program its user can't
+see, by `my-guard`'s list, which notes "electron" after its name) and
+restarts them with `--force-renderer-accessibility` after the program, in a
+sandbox and (like Chromium) outside one, with the session's environment.
+One whose title shows unsaved work ("*", or "●" as in VS Code) or that
+has a terminal open in it or in a process below it (VS Code's terminals run
+in a helper) is left and said, like the others.
 While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
@@ -2323,8 +2363,8 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; (1.16.0) an initramfs and UKI only on the EFI partition (made again, fails: put back); a pretend Linux in LVM in LUKS (passphrase asked, crypttab changed in it, opened by its crypttab name, /var by key file; no passphrase, no crypttab entry); no VM, root, cryptsetup and lvm, a minute
 sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop devices: RAID1 and single offered and made smaller (only this device), a missing disk, RAID5 and RAID1 without room refused; no VM, root, a few minutes
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
-bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; no VM, no root
-bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; no VM, no root
+bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd, marks and the reader's bus; no VM, no root
+bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; my-login.c builds; no VM, no root
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root
@@ -2495,21 +2535,38 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   one that changed its folder and finds another script of that name there
   is started as it was, by the same command line in the same folder) and
   code given with `-c` (the same command line, folder and environment, with
-  the permissions of the sandbox's program). Still not: code read from
-  standard input or from an open file, an interpreter's code in a
-  my-sandbox sandbox (only a guarded program comes back there, by its
-  guard), and a sandbox of my-run's from before 1.16.0 (it doesn't name its
-  program): the reader says so. A sandbox keeps the folder only if it has
-  it; in any other the script starts in the home folder. Programs drawn
+  the permissions of the sandbox's program); (1.17.0) also code read from
+  standard input or from an open file (`python3 < tool.py`, `python3
+  /dev/fd/3`) if that is a regular file still there under its name, in the
+  home folder or the system's folders, scripts in a my-sandbox sandbox (a
+  guarded program's, with its permissions and my-sandbox's limits;
+  my-sandbox's own, which names itself since 1.17.0) and a sandbox of
+  my-run's from before 1.16.0 (by the program its bubblewrap was started
+  with). Still not: code from a pipe (`python3 <(...)`, `cat tool.py |
+  python3`), a terminal, a deleted file or a sandbox's own `/tmp` (the reader
+  says so), and nothing in a sandbox of my-sandbox's own made before 1.17.0
+  (it has no mark, nor the accessibility bus: the reader says nothing of it).
+  A sandbox keeps the folder only if it has it; in any other the script
+  starts in the home folder. Programs drawn
   with a toolkit that has nothing for a screen reader (SDL, FLTK, Tk, Xaw,
   Motif, plain X11, Java without java-atk-wrapper, GTK 2 without its at-spi
-  module) can't be read at all; the reader names those in a sandbox once
-  when it is switched on, but not ones outside a sandbox, and not one whose
-  toolkit it doesn't know (it says nothing then). Electron programs count
-  by their at-spi bridge, but their pages need Chromium's accessibility
-  switch, which the reader adds only for Chromium itself; Java, EFL,
-  wxWidgets, Electron and GTK 2 programs aren't in the image or the
-  Software app, so that part is tested only on the host. A program that
+  module) can't be read at all; the reader names those once when it is
+  switched on, (1.17.0) outside a sandbox too (not my-distro's own tools,
+  nor terminals), and says of a program whose toolkit it doesn't know (XCB
+  only, a static program, one whose libraries it can't read) that it "may
+  not be readable" (it may be). A window that names no PID (`_NET_WM_PID`)
+  counts for a program only by its name. (1.17.0) Electron programs are
+  restarted with Chromium's accessibility switch, in a sandbox and outside
+  one, found by Electron's resources next to their program (`resources/` with
+  `app.asar`, `default_app.asar`, `electron.asar` or `app/package.json`;
+  a guarded one by `my-guard`'s list): one packed another way isn't found,
+  one with a terminal open (also in a helper of its own, as VS Code's) or
+  "*" or "●" in its title is left, and one started while the reader runs
+  gets no switch from it (switch the reader off and on again to have it
+  restarted). Java, EFL, wxWidgets, Electron and GTK 2 programs aren't in
+  the image or the Software app, so that part is tested only on the host
+  (1.17.0: and Electron's restart in a VM with a pretend Electron program, a
+  GTK one with `resources/app.asar` next to it, not with a real one). A program that
   holds a terminal (`/dev/ptmx`) is left, also one that only runs some
   other program on a terminal of its own. (1.12.0)
   A guarded program counts as a GTK or Qt program by its real libraries:

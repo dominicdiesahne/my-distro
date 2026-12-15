@@ -1487,6 +1487,9 @@ msgstr "La pantalla no puede mostrar eso."
 msgid "The screen reader can't read %s: drawn with a toolkit that tells it nothing"
 msgstr "El lector de pantalla no puede leer %s: está dibujado con un toolkit que no le comunica nada"
 
+msgid "%s may not be readable: the screen reader doesn't know what it is drawn with"
+msgstr "Puede que %s no sea legible: el lector de pantalla no sabe con qué está dibujado"
+
 msgid "The share could not be opened (wrong name or password, or the server can't be reached)."
 msgstr "No se pudo abrir el recurso compartido (nombre o contraseña incorrectos, o no se puede llegar al servidor)."
 

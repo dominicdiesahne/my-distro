@@ -4540,7 +4540,8 @@ static char *window_title(Window w)
 }
 
 /* How many windows on the screen process PID (named NAME) has; *DIRTY: 1 if
- * one's title has a "*". A program in a sandbox names its windows with the
+ * one's title has a "*" ((1.17.0) or a "●", VS Code's and other Electron
+ * programs' sign of unsaved changes). A program in a sandbox names its windows with the
  * PID it has in there (_NET_WM_PID), which programs in other sandboxes may
  * have too (the first program in each is 2): then its window must be named
  * like it (WM_CLASS, as GTK does: "mousepad", "Mousepad") */
@@ -4589,7 +4590,7 @@ static int program_windows(pid_t pid, const char *name, int *dirty)
 		if (!ok)
 			continue;
 		count++;
-		if ((title = window_title(w)) && strchr(title, '*'))
+		if ((title = window_title(w)) && (strchr(title, '*') || strstr(title, "\xe2\x97\x8f")))
 			*dirty = 1;
 		g_free(title);
 	}
@@ -4735,10 +4736,18 @@ static uid_t user_of(pid_t pid)
  * it), folder and environment (/proc/PID/environ), with the permissions of
  * the program the sandbox was made for, which my-run now notes in
  * bubblewrap's command line (--setenv MY_RUN_PROGRAM NAME) and takes with
- * "my-run --as NAME --cwd DIR". Still left (and said): code read from
- * standard input or an open file, a my-sandbox sandbox's (only guarded
- * programs come back there, by their guard), a sandbox of my-run's from
- * before 1.16.0 (no MY_RUN_PROGRAM). */
+ * "my-run --as NAME --cwd DIR".
+ * 1.17.0: code read from standard input or from an open file (python3 <
+ * tool.py, python3 /dev/fd/3) comes back when that is a regular file still
+ * there under its name, in a place a new sandbox has too (fd_code_argv): a
+ * shell opens it on the same descriptor again. A my-sandbox sandbox's
+ * scripts come back in it: a guarded program's sandbox (my-run --as NAME
+ * --sandbox=OPTS: its permissions and my-sandbox's limits, as my-guard-exec
+ * gave them), my-sandbox's own (it names itself now: MY_SANDBOX_PROGRAM;
+ * my-sandbox --as NAME --cwd DIR). A sandbox of my-run's from before 1.16.0
+ * (no MY_RUN_PROGRAM) by the program found in bubblewrap's command line
+ * (bwrap_program). Still left (and said): code from a pipe (python3 <(...)),
+ * a terminal or a deleted file. */
 
 static int is_interpreter(const char *name)
 {
@@ -4973,6 +4982,7 @@ static char **process_environ(pid_t pid)
 {
 	static const char *const drop[] = {
 		"MY_RUN_SANDBOX=", "MY_RUN_PROGRAM=", "MY_READER_RUNS=", "AT_SPI_BUS_ADDRESS=", "MY_GUARD_ALSO=",
+		"MY_SANDBOX_PROGRAM=",
 	};
 	char path[64], *data = NULL;
 	gsize len = 0;
@@ -5001,17 +5011,312 @@ static char **process_environ(pid_t pid)
 	return (char **)g_ptr_array_free(a, FALSE);
 }
 
+/* (1.17.0) Is PATH (as a sandbox names it) in a place that a new sandbox of
+ * the same kind has too: the home folder (or the folder shown there, and
+ * Downloads) and the system's folders bound into it (/usr, /etc, /var, /bin,
+ * /sbin, /lib)? Not the sandbox's own /tmp, /run or another folder of its
+ * own, which a new sandbox has empty */
+static int lasting_place(const char *path)
+{
+	static const char *const dirs[] = { "/usr/", "/etc/", "/var/", "/bin/", "/sbin/", "/lib/" };
+	const char *home = g_get_home_dir();
+	size_t n = home ? strlen(home) : 0;
+
+	if (path[0] != '/' || strstr(path, "/../") || strstr(path, "/./") || strstr(path, "//"))
+		return 0;
+	if (n > 1 && home[0] == '/' && !strncmp(path, home, n) && path[n] == '/' && path[n + 1])
+		return 1;
+	for (size_t i = 0; i < G_N_ELEMENTS(dirs); i++)
+		if (g_str_has_prefix(path, dirs[i]) && path[strlen(dirs[i])])
+			return 1;
+	return 0;
+}
+
+/* (1.17.0) An interpreter's command line ARGS (process PID's) that reads its
+ * code from standard input (nothing named, "-", /dev/stdin) or from an open
+ * file (/dev/fd/N, /proc/self/fd/N; N 0 to 9): the same command line again,
+ * with a shell that opens that file on the same descriptor first
+ *     /bin/sh -c 'exec "$@" 3<"$0"' FILE python3 /dev/fd/3 ARGS...
+ * if the descriptor (/proc/PID/fd/N) is a regular file still there under its
+ * name (not " (deleted)"; that path in the process' root is the same device
+ * and inode) and, for a sandbox (SANDBOXED), in a place a new one has too
+ * (lasting_place). NULL: not such a command line, or its code can't be had
+ * again (a pipe: python3 <(...), a terminal, a deleted file, /tmp in a
+ * sandbox) */
+static char **fd_code_argv(pid_t pid, char **args, int sandboxed)
+{
+	char p[64], target[4096], *in_root;
+	struct stat a, b;
+	ssize_t n;
+	int k, fd = -1, same;
+	GPtrArray *v;
+
+	for (k = 1; args[k] && args[k][0] == '-' && args[k][1]; k++)
+		if (!strcmp(args[k], "-c") || !strcmp(args[k], "-e") || !strcmp(args[k], "-E") ||
+		    !strcmp(args[k], "-m") || !strcmp(args[k], "-r"))
+			return NULL;                      /* (code in the command line) */
+	if (!args[k] || !strcmp(args[k], "-") || !strcmp(args[k], "/dev/stdin")) {
+		fd = 0;
+	} else {
+		const char *d = g_str_has_prefix(args[k], "/dev/fd/") ? args[k] + strlen("/dev/fd/") :
+		                g_str_has_prefix(args[k], "/proc/self/fd/") ? args[k] + strlen("/proc/self/fd/") :
+		                NULL;
+
+		if (d && d[0] >= '0' && d[0] <= '9' && !d[1])
+			fd = d[0] - '0';
+	}
+	if (fd < 0)
+		return NULL;
+	snprintf(p, sizeof p, "/proc/%d/fd/%d", (int)pid, fd);
+	if ((n = readlink(p, target, sizeof target - 1)) <= 0)
+		return NULL;
+	target[n] = '\0';
+	if (target[0] != '/' || strchr(target, '\n') || g_str_has_suffix(target, " (deleted)"))
+		return NULL;
+	if (sandboxed && !lasting_place(target))
+		return NULL;
+	in_root = g_strdup_printf("/proc/%d/root%s", (int)pid, target);
+	same = stat(p, &a) == 0 && S_ISREG(a.st_mode) && stat(in_root, &b) == 0 &&
+	       a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+	g_free(in_root);
+	if (!same)
+		return NULL;
+	v = g_ptr_array_new();
+	g_ptr_array_add(v, g_strdup("/bin/sh"));
+	g_ptr_array_add(v, g_strdup("-c"));
+	g_ptr_array_add(v, fd ? g_strdup_printf("exec \"$@\" %d<\"$0\"", fd) : g_strdup("exec \"$@\" <\"$0\""));
+	g_ptr_array_add(v, g_strdup(target));
+	for (int i = 0; args[i]; i++)
+		g_ptr_array_add(v, g_strdup(args[i]));
+	g_ptr_array_add(v, NULL);
+	return (char **)g_ptr_array_free(v, FALSE);
+}
+
+/* (1.17.0) Is NAME one that my-run and my-sandbox give a sandbox's program
+ * (MY_RUN_PROGRAM's rule: letters, digits, . _ + -, not starting with .)? */
+static int program_name_ok(const char *name)
+{
+	if (!name || !*name || name[0] == '.')
+		return 0;
+	for (const char *c = name; *c; c++)
+		if (!g_ascii_isalnum(*c) && !strchr("._+-", *c))
+			return 0;
+	return 1;
+}
+
+/* (1.17.0) The program a sandbox of my-run's (one of PID's parents is its
+ * bubblewrap, with my-run's mark) was made for, from bubblewrap's command
+ * line, for a sandbox from before 1.16.0 that doesn't name it
+ * (MY_RUN_PROGRAM). The way my-run found it (since 1.9.0 its options end
+ * with "--chdir HOME" and the command follows): the command's first word,
+ * without its folder; a Start menu command (my-run --menu: "sh -c
+ * COMMAND", sh without a folder) by COMMAND's first word; a guarded program
+ * (/proc/self/fd/N) by its guard (--argv0 GUARD). NULL if there is none or
+ * it isn't a name my-run would give */
+static char *bwrap_program(pid_t pid)
+{
+	char *found = NULL;
+
+	for (int depth = 0; depth < 8 && pid > 1; depth++) {
+		char *data;
+		gsize len = 0;
+		GPtrArray *w;
+		const char *argv0 = NULL, *first = NULL;
+		int marked = 0, cmd = -1;
+
+		pid = parent_of(pid);
+		if (pid <= 1 || !(data = cmdline_of(pid, &len)))
+			continue;
+		if (strcmp(base_name(data), "bwrap")) {
+			g_free(data);
+			continue;
+		}
+		w = g_ptr_array_new();
+		for (gsize i = 0; i < len; i += strlen(data + i) + 1)
+			g_ptr_array_add(w, data + i);
+		for (guint i = 1; i < w->len && cmd < 0; i++) {
+			const char *x = w->pdata[i];
+
+			if (!strcmp(x, "--setenv") && i + 1 < w->len && !strcmp(w->pdata[i + 1], "MY_RUN_SANDBOX"))
+				marked = 1;
+			else if (!strcmp(x, "--argv0") && i + 1 < w->len)
+				argv0 = w->pdata[i + 1];
+			else if (!strcmp(x, "--chdir"))
+				cmd = (int)i + 2;
+		}
+		if (marked && cmd > 0 && (guint)cmd < w->len) {
+			const char *c = w->pdata[cmd];
+
+			if (g_str_has_prefix(c, "/proc/self/fd/")) {
+				first = argv0;
+			} else if (!strcmp(c, "sh") && (guint)cmd + 2 < w->len && !strcmp(w->pdata[cmd + 1], "-c")) {
+				/* (the menu's command: its first word, up to a space) */
+				char *word = g_strndup(w->pdata[cmd + 2], strcspn(w->pdata[cmd + 2], " "));
+
+				found = g_strdup(base_name(word));
+				g_free(word);
+			} else {
+				first = c;
+			}
+			if (first)
+				found = g_strdup(base_name(first));
+		}
+		g_ptr_array_free(w, TRUE);
+		g_free(data);
+		if (marked)
+			break;                            /* (the sandbox's own bubblewrap) */
+	}
+	if (found && !program_name_ok(found)) {
+		g_free(found);
+		found = NULL;
+	}
+	return found;
+}
+
+/* (1.17.0) Does my-guard's list (GUARD_ACCESSIBLE) give the guarded program
+ * ARGV0 the word WORD after its name ("terminal", "electron")? */
+static int guard_list_says(const char *argv0, const char *word)
+{
+	char *list = NULL;
+	int r = 0;
+
+	if (argv0[0] != '/' || !g_file_get_contents(GUARD_ACCESSIBLE, &list, NULL, NULL))
+		return 0;
+	{
+		char **lines = g_strsplit(list, "\n", -1);
+
+		for (int i = 0; lines[i] && !r; i++) {
+			char **w = g_strsplit_set(g_strstrip(lines[i]), " \t", -1);
+
+			if (w[0] && !strcmp(w[0], argv0))
+				for (int j = 1; w[j] && !r; j++)
+					r = !strcmp(w[j], word);
+			g_strfreev(w);
+		}
+		g_strfreev(lines);
+	}
+	g_free(list);
+	return r;
+}
+
+/* (1.17.0) Is process PID (its program EXE, "" if that can't be read;
+ * started as ARGV0) an Electron program? Electron's resources are next to its
+ * program: resources/app.asar (a packed program), default_app.asar (Electron
+ * itself, which runs the app named on its command line), electron.asar
+ * (older ones) or resources/app/package.json (one not packed); looked for in
+ * the process' root (a sandbox's). A guarded one (its EXE is root's) by
+ * my-guard's list, which notes "electron" for those. Chromium itself is
+ * known by its program (is_chromium_exe), before this */
+static int is_electron(pid_t pid, const char *exe, const char *argv0)
+{
+	static const char *const marks[] = {
+		"resources/app.asar", "resources/default_app.asar", "resources/electron.asar",
+		"resources/app/package.json",
+	};
+	int r = 0;
+
+	if (exe && exe[0] == '/') {
+		char *dir = g_strdup(exe), *slash;
+
+		if (g_str_has_suffix(dir, " (deleted)"))
+			dir[strlen(dir) - strlen(" (deleted)")] = '\0';
+		if ((slash = strrchr(dir, '/')))
+			*slash = '\0';
+		for (size_t i = 0; i < G_N_ELEMENTS(marks) && !r; i++) {
+			char *p = g_strdup_printf("/proc/%d/root%s/%s", (int)pid, dir, marks[i]);
+			struct stat st;
+
+			r = stat(p, &st) == 0 && S_ISREG(st.st_mode);
+			g_free(p);
+		}
+		g_free(dir);
+	}
+	return r || guard_list_says(argv0, "electron");
+}
+
+/* (1.17.0) Chromium's accessibility switch in ARGS (taken), after the
+ * program; a new list. Chromium's switches count anywhere before "--" */
+static char **with_accessibility(char **args)
+{
+	GPtrArray *a = g_ptr_array_new();
+
+	for (int i = 0; args[i]; i++)
+		if (!strcmp(args[i], "--force-renderer-accessibility"))
+			return args;
+	g_ptr_array_add(a, g_strdup(args[0]));
+	g_ptr_array_add(a, g_strdup("--force-renderer-accessibility"));
+	for (int i = 1; args[i]; i++)
+		g_ptr_array_add(a, g_strdup(args[i]));
+	g_ptr_array_add(a, NULL);
+	g_strfreev(args);
+	return (char **)g_ptr_array_free(a, FALSE);
+}
+
+/* (1.17.0) Does a process below PID (its children, theirs, ...) hold a
+ * terminal (holds_pty)? An Electron program runs its terminals in a helper
+ * of its own (VS Code's pty host), which its restart ends too */
+static int tree_holds_pty(pid_t pid)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+	int r = 0;
+
+	if (!d)
+		return -1;
+	while (!r && (de = readdir(d))) {
+		pid_t q = (pid_t)atoi(de->d_name), up = q;
+
+		if (q <= 0 || q == pid)
+			continue;
+		for (int depth = 0; depth < 16 && up > 1; depth++)
+			if ((up = parent_of(up)) == pid) {
+				r = holds_pty(q) == 1;
+				break;
+			}
+	}
+	closedir(d);
+	return r;
+}
+
+/* (1.17.0) Is PID in a sandbox, when its mount namespace can't be read (a
+ * guarded program's /proc/PID/ns is root's)? Then one of its parents is
+ * bubblewrap */
+static int under_bwrap(pid_t pid)
+{
+	for (int depth = 0; depth < 8 && pid > 1; depth++) {
+		char *name;
+		int b;
+
+		if ((pid = parent_of(pid)) <= 1 || !(name = program_name(pid)))
+			return 0;
+		b = !strcmp(name, "bwrap");
+		g_free(name);
+		if (b)
+			return 1;
+	}
+	return 0;
+}
+
 /* (1.16.0) What restart_browsers says about the other programs: lists of
  * names, ", " between them */
 struct told {
 	GString *restarted, *unsaved, *refused;
 	GString *silent;                    /* drawn with a toolkit that tells a reader nothing */
 	GString *terminals;                 /* a terminal runs in them */
+	GString *unknown;                   /* (1.17.0) drawn with a toolkit it doesn't know */
 };
 
+/* NAME added to LIST; (1.17.0) once */
 static void tell(GString *list, const char *name)
 {
-	g_string_append_printf(list, "%s%s", list->len ? ", " : "", name);
+	char **had = g_strsplit(list->str, ", ", -1);
+	int dup = 0;
+
+	for (int i = 0; had[i] && !dup; i++)
+		dup = !strcmp(had[i], name);
+	g_strfreev(had);
+	if (!dup)
+		g_string_append_printf(list, "%s%s", list->len ? ", " : "", name);
 }
 
 /* Process PID (not Chromium; EXE: its program, "" if that can't be read) is
@@ -5024,47 +5329,114 @@ static void tell(GString *list, const char *name)
  * can't be made full is started again as it was (the same command line,
  * folder and environment) with the permissions of the sandbox's program
  * (my-run --as; bubblewrap's MY_RUN_PROGRAM). MINE: the reader's mount
- * namespace */
+ * namespace.
+ * 1.17.0: a program outside a sandbox too: named in SILENT the same way, or
+ * in UNKNOWN if it doesn't talk to the bus and the reader doesn't know what
+ * it is drawn with (in a sandbox too); an Electron program (is_electron)
+ * there is started again like Chromium, with its accessibility switch
+ * (--force-renderer-accessibility, which it needs as Chromium does; in a
+ * sandbox too), unless its title shows unsaved work or a terminal runs in it
+ * or below it (VS Code's terminals). Code read from standard input or a file
+ * (fd_code_argv), scripts in a my-sandbox sandbox, a sandbox of my-run's
+ * from before 1.16.0 (bwrap_program) */
 static void restart_other(pid_t pid, const char *exe, const char *mine, struct told *t)
 {
 	char path[64], link[512], *mark = NULL, *name, **args = NULL, *cwd = NULL, *script = NULL;
-	char *seen = NULL, *shown = NULL, *owner = NULL, **envp = NULL;
-	const char *toolkit = NULL, *code = NULL, *names[4];
+	char *seen = NULL, *shown = NULL, *owner = NULL, *own = NULL, **envp = NULL, **fdargs = NULL;
+	const char *toolkit = NULL, *code = NULL, *names[5];
 	int reads = 0, dirty = 0, my_sandbox = 0, interp, at = 0, back = 0, windows = 0, again = 0;
-	int talks, terminal = 0, pty = -1, nn = 0;
+	int talks = -1, terminal = 0, pty = -1, nn = 0, inside, electron, ns;
 	GPtrArray *argv;
 	ssize_t n;
 
 	if (user_of(pid) != getuid())
 		return;
 	snprintf(path, sizeof path, "/proc/%d/ns/mnt", (int)pid);
-	if ((n = readlink(path, link, sizeof link - 1)) > 0 && (link[n] = '\0', !strcmp(link, mine)))
-		return;                       /* (not in a sandbox) */
-	if (!sandbox_top(pid) || !(args = command_line(pid, 0)))
+	ns = (n = readlink(path, link, sizeof link - 1)) > 0;
+	if (ns)
+		link[n] = '\0';
+	/* (1.17.0: outside a sandbox too; one whose namespace can't be read is
+	 * in one if bubblewrap is among its parents) */
+	inside = ns ? strcmp(link, mine) != 0 : under_bwrap(pid);
+	if (inside && !sandbox_top(pid))
 		return;
-	name = strrchr(args[0], '/') ? strrchr(args[0], '/') + 1 : args[0];
+	if (!(args = command_line(pid, 0)))
+		return;
+	name = (char *)base_name(args[0]);
 	if (!*name || is_terminal(name) || is_shell(name) || !strcmp(name, "bwrap") ||
 	    !g_ascii_strncasecmp(name, "chromium", 8) || g_str_has_prefix(name, "my-reader") ||
 	    (*exe && is_chromium_exe(exe)))
 		goto out;
-	if ((mark = sandbox_mark(pid, &reads))) {
+	/* (1.17.0) outside a sandbox not my-distro's own tools (the panel tells
+	 * the reader what it shows itself) */
+	if (!inside && g_str_has_prefix(name, "my-"))
+		goto out;
+	/* (1.17.0) an Electron program writes its command line as Chromium does
+	 * (one string, spaces between the words); its helpers have --type=, and
+	 * one with the switch reads already */
+	if ((electron = is_electron(pid, exe, args[0]))) {
+		char **words = command_line(pid, 1);
+
+		if (!words)
+			goto out;
+		g_strfreev(args);
+		args = words;
+		name = (char *)base_name(args[0]);
+		for (int i = 1; args[i]; i++)
+			if (g_str_has_prefix(args[i], "--type=") || g_str_has_prefix(args[i], "--headless") ||
+			    !strcmp(args[i], "--force-renderer-accessibility"))
+				goto out;
+	}
+	if (inside && (mark = sandbox_mark(pid, &reads))) {
 		my_sandbox = strcmp(mark, "permissions") != 0;
-		back = my_sandbox ? is_guard(args[0]) : has_permissions(name);
+		/* (1.17.0) my-sandbox's own sandbox (not a guarded program's):
+		 * it comes back through my-sandbox --as NAME, any program by its
+		 * full path */
+		if (my_sandbox && (own = bwrap_setenv(pid, "MY_SANDBOX_PROGRAM", NULL)) && !program_name_ok(own)) {
+			g_free(own);
+			own = NULL;
+		}
+		if (own)
+			back = args[0][0] == '/';
+		else
+			back = my_sandbox ? is_guard(args[0]) : has_permissions(name);
 	}
 	/* (1.11.0) a script: started again by itself (unless the interpreter
 	 * has a permissions line of its own: then as before). SEEN: what its
 	 * window is named after (GTK: the script's path as the interpreter
 	 * got it); SHOWN: what the reader calls it */
-	interp = is_interpreter(name);
-	if (interp && !back) {
+	interp = !electron && is_interpreter(name);
+	/* (1.17.0) an interpreter with a permissions line of its own ("my-run
+	 * python3 < tool.py") whose code isn't in its command line: not as
+	 * before (it would come back without its code), but as below, with its
+	 * code's file opened again */
+	if (interp && back && !own && !argv_runs_again(args, &code))
+		back = 0;
+	code = NULL;
+	if (interp) {
 		int i;
 
 		argv_runs_again(args, &code);
 		for (i = 1; args[i] && args[i][0] == '-'; i++)
 			;
-		if (!code && args[i] && *base_name(args[i]))
+		if (!code && args[i] && *base_name(args[i]) && !g_str_has_prefix(args[i], "/dev/") &&
+		    !g_str_has_prefix(args[i], "/proc/"))
 			seen = g_strdup(base_name(args[i]));
+	}
+	if (inside && interp && own) {
+		/* (1.17.0) in my-sandbox's own sandbox: the same command line in
+		 * the same folder (it has the code or names the script), or the
+		 * code's file opened again */
+		owner = g_strdup(own);
+		if (!argv_runs_again(args, &code) && !(fdargs = fd_code_argv(pid, args, 1)))
+			back = 0;
+	} else if (inside && interp && !back) {
+		int i;
+
 		owner = bwrap_setenv(pid, "MY_RUN_PROGRAM", NULL);
+		/* (1.17.0) a sandbox from before 1.16.0 doesn't name it */
+		if (!owner && mark)
+			owner = bwrap_program(pid);
 		if ((script = interpreted_script(pid, args, &at))) {
 			GPtrArray *a = g_ptr_array_new();
 
@@ -5076,10 +5448,12 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 			args = (char **)g_ptr_array_free(a, FALSE);
 			name = (char *)base_name(args[0]);
 			back = mark && (my_sandbox ? is_guard(args[0]) : has_permissions(name));
+		} else if (!argv_runs_again(args, &code)) {
+			/* (1.17.0) its code from standard input or an open file */
+			fdargs = fd_code_argv(pid, args, 1);
 		}
 	}
-	shown = g_strdup(script ? name : code && owner ? owner : seen ? seen : name);
-	talks = talks_at_spi(pid, args[0], &toolkit, &terminal, &pty);
+	shown = g_strdup(script ? name : (code || fdargs || !seen) && owner ? owner : seen ? seen : name);
 	/* (its windows: named after the program, the script, the option a
 	 * script given as code has as its name, the sandbox's program) */
 	names[nn++] = name;
@@ -5093,22 +5467,83 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		windows = program_windows(pid, names[i], &dirty);
 	/* (1.16.0) one a restart wouldn't help, whose windows name no PID
 	 * (xcalc: Xt sets no _NET_WM_PID): a window named like it counts, as
-	 * it is only said, not restarted */
-	for (int i = 0; i < nn && !windows && !talks && toolkit; i++)
-		windows = unnamed_windows(names[i]);
-	if (!windows)
-		goto out;
-	if (!talks) {
-		/* (1.16.0) a restart wouldn't help: said once, with its toolkit */
+	 * it is only said, not restarted. (1.17.0: also one whose toolkit the
+	 * reader doesn't know; the libraries only then, the windows first) */
+	if (!windows) {
+		int unnamed = 0;
+
+		for (int i = 0; i < nn && !unnamed; i++)
+			unnamed = unnamed_windows(names[i]);
+		if (!unnamed)
+			goto out;
+		talks = talks_at_spi(pid, args[0], &toolkit, &terminal, &pty);
+		if (talks)
+			goto out;
+		windows = unnamed;
+	}
+	if (talks < 0)
+		talks = talks_at_spi(pid, args[0], &toolkit, &terminal, &pty);
+	if (!talks && !electron) {
+		/* (1.16.0) a restart wouldn't help: said once, with its toolkit;
+		 * (1.17.0) one it doesn't know: that it may not be readable */
 		if (toolkit) {
 			char *s = g_strdup_printf("%s (%s)", shown, toolkit);
 
 			tell(t->silent, s);
 			g_free(s);
+		} else {
+			tell(t->unknown, shown);
 		}
 		goto out;
 	}
-	if (!mark || reads || access(my_sandbox ? SANDBOX_START : RUN_START, X_OK) != 0)
+	/* (1.17.0) a terminal in an Electron program's helpers counts as one in
+	 * it */
+	if (electron && pty != 1 && tree_holds_pty(pid) == 1)
+		pty = 1;
+	if (!inside) {
+		/* (1.17.0) outside a sandbox only an Electron program: the others
+		 * talk to the bus already. By its guard (its own permissions), else
+		 * by its program */
+		char *prog = NULL;
+
+		if (!electron)
+			goto out;
+		if (pty == 1 || (pty < 0 && terminal)) {
+			tell(t->terminals, shown);
+			goto out;
+		}
+		if (dirty) {
+			tell(t->unsaved, shown);
+			goto out;
+		}
+		if (is_guard(args[0]))
+			prog = g_strdup(args[0]);
+		else if (exe[0] == '/' && !g_str_has_suffix(exe, " (deleted)"))
+			prog = g_strdup(exe);
+		else if (args[0][0] == '/')
+			prog = g_strdup(args[0]);
+		if (!prog || access(prog, X_OK) != 0) {
+			g_free(prog);
+			goto out;
+		}
+		g_free(args[0]);
+		args[0] = prog;
+		args = with_accessibility(args);
+		snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
+		if ((n = readlink(path, link, sizeof link - 1)) > 0 && link[0] == '/') {
+			link[n] = '\0';
+			cwd = g_strdup(link);
+		} else {
+			cwd = g_strdup(g_get_home_dir());
+		}
+		/* (the session's environment: Chromium's process title is written
+		 * over its own) */
+		if (restart(pid, g_strdupv(args), cwd, NULL))
+			tell(t->restarted, shown);
+		cwd = NULL;                       /* (taken) */
+		goto out;
+	}
+	if (!mark || reads)
 		goto out;
 	/* (1.16.0) a terminal in it (or a terminal's library, and the reader
 	 * can't see whether one runs): left, and said */
@@ -5117,9 +5552,11 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		goto out;
 	}
 	/* (1.16.0) a script that can't be started by itself: as it was, with
-	 * the permissions of the program the sandbox was made for */
-	if (interp && !back && !my_sandbox && owner && has_permissions(owner) &&
-	    (script || argv_runs_again(args, &code)))
+	 * the permissions of the program the sandbox was made for (1.17.0: also
+	 * in a guarded program's my-sandbox sandbox, with its limits; also code
+	 * from a file) */
+	if (interp && !back && !own && owner && (my_sandbox || has_permissions(owner)) &&
+	    (script || fdargs || argv_runs_again(args, &code)))
 		back = again = 1;
 	if (!back) {
 		/* (an interpreter whose script can't be started again is named,
@@ -5132,6 +5569,11 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		tell(t->unsaved, shown);
 		goto out;
 	}
+	/* (my-sandbox's options in its mark: only those words) */
+	if (my_sandbox && strspn(mark, "abcdefghijklmnopqrstuvwxyz,-") != strlen(mark))
+		goto out;
+	if (access(own || (my_sandbox && !again) ? SANDBOX_START : RUN_START, X_OK) != 0)
+		goto out;
 	/* its folder, if it may be read (my-run's sandbox starts in the home
 	 * folder; 1.16.0: my-run --as in this one) */
 	snprintf(path, sizeof path, "/proc/%d/cwd", (int)pid);
@@ -5143,8 +5585,10 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 	}
 	/* through my-sandbox with its options, or my-run (the guard's path:
 	 * my-guard-exec; else my-run's permissions for the program) */
+	if (electron)
+		args = with_accessibility(args);
 	argv = g_ptr_array_new();
-	if (my_sandbox) {
+	if (my_sandbox && (own || !again)) {
 		char **o = g_strsplit(mark, ",", -1);
 
 		g_ptr_array_add(argv, g_strdup(SANDBOX_START));
@@ -5152,18 +5596,30 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 			if (!strcmp(o[i], "no-net") || !strcmp(o[i], "home"))
 				g_ptr_array_add(argv, g_strconcat("--", o[i], NULL));
 		g_strfreev(o);
+		if (own) {
+			/* (1.17.0) my-sandbox's own: the sandbox of its program, in
+			 * the same folder */
+			g_ptr_array_add(argv, g_strdup("--as"));
+			g_ptr_array_add(argv, g_strdup(own));
+			g_ptr_array_add(argv, g_strdup("--cwd"));
+			g_ptr_array_add(argv, g_strdup(cwd));
+		}
 		g_ptr_array_add(argv, g_strdup("--"));
 	} else {
 		g_ptr_array_add(argv, g_strdup(RUN_START));
 		if (again) {
 			g_ptr_array_add(argv, g_strdup("--as"));
 			g_ptr_array_add(argv, g_strdup(owner));
+			/* (1.17.0) a guarded program's my-sandbox sandbox: its
+			 * limits too, as my-guard-exec gave them */
+			if (my_sandbox)
+				g_ptr_array_add(argv, g_strconcat("--sandbox=", mark, NULL));
 			g_ptr_array_add(argv, g_strdup("--cwd"));
 			g_ptr_array_add(argv, g_strdup(cwd));
 		}
 	}
-	for (int i = 0; args[i]; i++)
-		g_ptr_array_add(argv, g_strdup(args[i]));
+	for (char **a = fdargs ? fdargs : args; *a; a++)
+		g_ptr_array_add(argv, g_strdup(*a));
 	g_ptr_array_add(argv, NULL);
 	/* (1.16.0) a script with the environment it had (its own settings,
 	 * PYTHONPATH, ...) */
@@ -5171,12 +5627,16 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		envp = process_environ(pid);
 	if (restart(pid, (char **)g_ptr_array_free(argv, FALSE), cwd, envp))
 		tell(t->restarted, shown);
+	cwd = NULL;                               /* (taken) */
 out:
 	g_strfreev(args);
+	g_strfreev(fdargs);
 	g_free(mark);
 	g_free(seen);
 	g_free(shown);
 	g_free(owner);
+	g_free(own);
+	g_free(cwd);
 }
 
 static gboolean restart_browsers(gpointer d)
@@ -5197,6 +5657,7 @@ static gboolean restart_browsers(gpointer d)
 	t.refused = g_string_new(NULL);
 	t.silent = g_string_new(NULL);
 	t.terminals = g_string_new(NULL);
+	t.unknown = g_string_new(NULL);
 	/* (nothing to start Chromium again with: it is left; 1.10.0: the
 	 * others not) */
 	chromium_ok = access(CHROMIUM_START, X_OK) == 0;
@@ -5326,6 +5787,14 @@ static gboolean restart_browsers(gpointer d)
 		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
 		g_free(s);
 	}
+	if (t.unknown->len) {
+		/* (1.17.0) once, at the start: drawn with what it doesn't know */
+		char *s = g_strdup_printf(_("%s may not be readable: the screen reader doesn't know what it is drawn with"),
+		                          t.unknown->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
 	say(said->str);
 	g_string_free(said, TRUE);
 	g_string_free(t.restarted, TRUE);
@@ -5333,6 +5802,7 @@ static gboolean restart_browsers(gpointer d)
 	g_string_free(t.refused, TRUE);
 	g_string_free(t.silent, TRUE);
 	g_string_free(t.terminals, TRUE);
+	g_string_free(t.unknown, TRUE);
 	return G_SOURCE_REMOVE;
 }
 
