@@ -4977,13 +4977,16 @@ static int argv_runs_again(char **args, const char **code)
 
 /* (1.16.0) Process PID's environment (/proc/PID/environ) to start it again
  * with, without what its sandbox put there (my-run sets that again), or
- * NULL if it can't be read */
+ * NULL if it can't be read. (1.18.0) XAUTHORITY is the reader's own (the
+ * session's cookie file): a sandbox's names its copy in the sandbox's /tmp,
+ * which isn't there outside it, and my-run would find no cookie to bind */
 static char **process_environ(pid_t pid)
 {
 	static const char *const drop[] = {
 		"MY_RUN_SANDBOX=", "MY_RUN_PROGRAM=", "MY_READER_RUNS=", "AT_SPI_BUS_ADDRESS=", "MY_GUARD_ALSO=",
-		"MY_SANDBOX_PROGRAM=",
+		"MY_SANDBOX_PROGRAM=", "XAUTHORITY=",
 	};
+	const char *xa = getenv("XAUTHORITY");
 	char path[64], *data = NULL;
 	gsize len = 0;
 	GPtrArray *a;
@@ -5007,6 +5010,8 @@ static char **process_environ(pid_t pid)
 			g_ptr_array_add(a, g_strdup(e));
 	}
 	g_free(data);
+	if (xa && *xa)
+		g_ptr_array_add(a, g_strconcat("XAUTHORITY=", xa, NULL));
 	g_ptr_array_add(a, NULL);
 	return (char **)g_ptr_array_free(a, FALSE);
 }

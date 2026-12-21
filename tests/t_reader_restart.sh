@@ -30,6 +30,8 @@
 # "electron" in my-guard's list) and the accessibility switch added; a
 # terminal in a process below; a name said once. And my-sandbox: --as,
 # --cwd, its marks, the accessibility bus while the reader runs.
+# 1.18.0: a restarted process' XAUTHORITY is the reader's (the sandbox's
+# names a copy only the sandbox has).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$HERE/..
@@ -266,11 +268,17 @@ same "again: not standard input (-)" "$("$W/t" again python3 -)" "0 -"
 same "again: not an open file" "$("$W/t" again python3 /proc/self/fd/7)" "0 -"
 
 # --- (1.16.0) a process' environment, without its sandbox's variables
-env FOO=bar MY_RUN_SANDBOX=permissions MY_RUN_PROGRAM=tool MY_READER_RUNS=1 python3 -c 'import time; time.sleep(60)' &
+env FOO=bar MY_RUN_SANDBOX=permissions MY_RUN_PROGRAM=tool MY_READER_RUNS=1 XAUTHORITY=/tmp/.Xauthority \
+	python3 -c 'import time; time.sleep(60)' &
 P9=$!
 PIDS="$PIDS $P9"
 sleep 1
 same "environ: its own variables" "$("$W/t" environ "$P9" FOO)" "bar 0"
+# (1.18.0) the sandbox's XAUTHORITY (its /tmp copy) replaced by the reader's
+same "environ: the reader's XAUTHORITY, not the sandbox's (1.18.0)" \
+	"$(XAUTHORITY=/home/u/.Xauthority "$W/t" environ "$P9" XAUTHORITY)" "/home/u/.Xauthority 0"
+same "... none when the reader has none (my-run then reads HOME's)" \
+	"$(env -u XAUTHORITY "$W/t" environ "$P9" XAUTHORITY)" "NONE 0"
 
 # --- (1.16.0) what the libraries of a running process say; my-power libs
 cat > "$W/fake.c" <<'EOF'
