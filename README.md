@@ -48,6 +48,10 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   for the new system) and go with a factory reset. See [Software](#software).
 - **Graphical login** (`login/my-login.c`): checks passwords against
   `/etc/shadow`, drops root rights and starts your desktop as you.
+  (1.18.0) Each X server has a random cookie of its own (`-auth`), and each
+  session a new X server: other accounts on the computer can't open your
+  display (read the screen, read or type keys), not even after they were
+  logged in on it themselves.
 - **Taskbar** (`panel/my-panel.c`): Start menu with icons, a button per window
   with the app's icon, and a clock (digital or a small analog face) that opens
   a calendar when you click it.
@@ -911,14 +915,18 @@ keeps the group you are on (it never changes the layout).
    (if Docker is installed), `S81cupsd` (printing), `S90desktop`,
    `S91sharing` (if Sharing is on). Daemons run under
    `my-keepalive`, which starts them again if they crash.
-4. `S90desktop` starts the X server with **`my-login`** as its only client.
+4. `S90desktop` starts `login-screen`, which writes a new random cookie
+   (`/run/my-login/xauth-0`, root's) and starts the X server with
+   `-auth` that file and **`my-login`** as its only client.
 5. After login, `my-login` drops root rights and runs `~/.xinitrc` as you,
    which starts the session D-Bus and Openbox. Openbox runs your
    `~/.config/openbox/autostart`, which first runs the system's
    `/usr/lib/my-distro/autostart` (notifications, taskbar, screen lock, search
    indexer, desktop icons; updated by system updates) and then your own
    programs (a terminal).
-6. *Log out* ends the session and the login screen comes back.
+6. *Log out* ends the session; `my-login` ends with it, and
+   `login-screen` starts a new X server with a new cookie and the login
+   screen (1.18.0; before, the same X server stayed).
    *Power off* sends init `SIGUSR2`: it stops all processes, makes the root
    filesystem read-only (installed system) and powers off.
 
@@ -2374,6 +2382,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-sandbox`, `my-hibernate`, `my-switch-user` | Sandbox, hibernate, switch user |
 | `desktop/overlay/etc/init.d/S03audit`, `S50crond`, `etc/audit/` | Audit log, scheduled tasks |
 | `desktop/overlay/usr/lib/my-distro/session-env`, `second-login` | The session's language and proxy; the second login screen for Switch user |
+| `desktop/overlay/usr/lib/my-distro/login-screen`, `login/xauth-file.h` | (1.18.0) An X server with `my-login` and a cookie of its own: `my-login --new-auth :N` writes `/run/my-login/xauth-N` (root's, 0600), Xorg gets `-auth` it; a new X server (and cookie) for every session on :0; `my-login` gives the session the cookie in `~/.Xauthority` (the user's, 0600; `/run/user/UID/Xauthority` if the home folder can't be written) and sets `XAUTHORITY`; `my-run` and `my-sandbox` put it in the sandbox's `/tmp`, `in-session` and `my-admin` pass it on |
 | `po/*.po`, `po/my-distro.pot`, `settings/i18n.h`, `desktop/package/my-locale` | The translations (German, French, Spanish, Italian, Polish, Romanian, Turkish), their template, and how the programs find them |
 | `desktop/overlay/usr/bin/my-update` | System updates (Python), settings in `desktop/overlay/etc/my-distro/update.conf`, public key `update-key.pem` |
 | `desktop/overlay/usr/bin/my-pkg`, `settings/my-software.c` | Package manager and the Software app; `settings/my-pick-file.c` asks for a file for Start menu entries like the PDF viewer |
@@ -2512,6 +2521,7 @@ bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
+bash tests/t_xauth.sh         # (1.18.0) the X servers' cookies: xauth-file.h's files (xauth reads them, the right display among several, cut-off and odd files, links), login-screen with stand-ins (-auth, XAUTHORITY, a new cookie every time, gives up when the X server can't start, odd arguments), the cookie in my-sandbox and my-run, -auth and XAUTHORITY where the system uses a display; my-login.c builds; no VM, no root (that the X server keeps others out: t_live.py)
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root (1.17.0: my-windows' count without a window manager's list, in t_live.py)
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
@@ -2619,6 +2629,18 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   by a program of the session is taken as it is (names checked, nothing
   else). The same on a *Switch user* screen (its own X server, its own
   system layout to come back to).
+- (1.18.0) Only the X server's cookie keeps other accounts off a display:
+  whoever has the cookie (the user, root, a program the user gives it to)
+  can open it, and the sandboxes (`my-run`, `my-sandbox`) get it, as they
+  have the screen anyway. A session's other entries in `~/.Xauthority`
+  (from `ssh -X`, say) are replaced at login. The login screen's X server
+  is started again after every session: the screen is black for a moment
+  after *Log out*; if a session on :0 ends while a *Switch user* screen is
+  shown, the new login screen on console 7 comes to the front. A session
+  started with a home folder that can't be written has its cookie in
+  `/run/user/UID/Xauthority`: `su NAME -c 'DISPLAY=:0 ...'` then needs
+  `XAUTHORITY` set, and the permission screen can't read that session's
+  layout (it shows the system's).
 - (1.15.0) The digital microphones, and often the speakers, of newer Intel
   laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
   SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM

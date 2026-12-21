@@ -1,19 +1,21 @@
 /*
  * my-login: the graphical login screen of my-distro (Xlib, Xft, Imlib2).
  *
- * S90desktop starts the X server with this program as its only client:
+ * S90desktop starts login-screen, which starts the X server with this
+ * program as its only client (and a cookie, see 1.18.0 below):
  *
- *     xinit /usr/bin/my-login -- /usr/bin/Xorg :0 vt7
+ *     xinit /usr/bin/my-login -- /usr/bin/Xorg :0 vt7 -auth /run/my-login/xauth-0 ...
  *
  * It runs as root. On the first start it runs the setup (my-setup
- * --first-boot), then it loops forever:
+ * --first-boot), then:
  *   1. show the login screen (wallpaper, clock, user name + password),
  *   2. check the password against /etc/shadow with crypt(),
  *   3. start the desktop as that user: fork, setgid/initgroups/setuid,
  *      then run ~/.xinitrc (which starts Openbox),
  *   4. wait until the user logs out, stop what the session left running,
- *      and go back to 1.
- * The X server keeps running the whole time because we stay connected.
+ *      and end: xinit stops the X server, and login-screen starts a new
+ *      one with this program again (until 1.17.0 this program went back to
+ *      1 on the same X server).
  * The "Keyboard" button at the bottom shows an on-screen keyboard (xvkbd).
  *
  * "Switch user" (my-power switch-user) starts another X server with
@@ -67,6 +69,16 @@
  * session wants, /run/my-login/console-layout what is loaded ("": the
  * system's). Only this program (root) sets it, only with such a name.
  * The user name field has the system's layout (when it gets the focus).
+ *
+ * (1.18.0) Each X server has a cookie of its own (xauth-file.h): login-screen
+ * runs "my-login --new-auth :N" (the server's file, /run/my-login/xauth-N)
+ * before it starts the server with -auth, and this program connects with
+ * it (XAUTHORITY). The session gets the cookie in ~/.Xauthority (written as
+ * the user; XAUTHORITY says where), the on-screen keyboard in a file of its
+ * own (it runs as an account of its own, no longer "nobody"). A cookie
+ * can't be changed while its server runs, so on display :0 too this program
+ * ends after one session and login-screen starts a new X server with a new
+ * cookie: whoever logged out can't watch the next session with the old one.
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -102,12 +114,14 @@
 #include "speech.h"
 #include "utf8-keys.h"
 #include "xkb-layouts.h"
+#include "xauth-file.h"
 
 #define LOGIN_READER "/var/lib/my-distro/login-reader"
 #define LAYOUT_DIR   "/var/lib/my-distro/layouts"      /* (1.16.0) NAME: the layout */
 #define SETXKBMAP    "/usr/bin/setxkbmap"
 #define CONSOLE_KEYMAP "/usr/sbin/my-console-keymap"           /* (1.17.0) */
 #define CONSOLE_MAPS   "/usr/share/my-distro/keymaps"          /* its layouts */
+#define KBD_UID        65529   /* (1.18.0) the on-screen keyboard's (no account) */
 
 #define CARD_W    380
 #define CARD_H    400
@@ -131,6 +145,7 @@ static XftColor c_text, c_dim, c_accent, c_field, c_field_on, c_button,
 	c_button_text, c_error;
 static Imlib_Image avatar, icon_reboot, icon_power, icon_keyboard;
 static pid_t keyboard_pid;      /* the on-screen keyboard, while it is shown */
+static char kbd_auth[64];       /* (1.18.0) its cookie's file, while it is shown */
 
 static char user[USER_MAX + 1], pass[PASS_MAX + 1], error[160];
 static int focus = F_USER;
@@ -144,6 +159,10 @@ static struct rect r_user, r_pass, r_login, r_reboot, r_power, r_keyboard, r_bac
 static int once;                  /* --once: a "Switch user" screen, see above */
 static int display_no;            /* N of display :N */
 static char display_name[32] = ":0";
+/* (1.18.0) the X server's cookie, from its file (XAUTHORITY): xauth-file.h */
+static unsigned char cookie[XAUTH_LEN];
+static int cookie_ok;
+static char auth_file[256];               /* the server's file, "" if none */
 static char clock_text[32], date_text[64];
 
 /* Colors and wallpaper: the settings of the user shown on the screen (the
@@ -399,6 +418,8 @@ static void first_boot_setup(void)
 		clearenv();
 		setenv("HOME", "/root", 1);
 		setenv("DISPLAY", display_name, 1);
+		if (auth_file[0])
+			setenv("XAUTHORITY", auth_file, 1);      /* (1.18.0) root's */
 		setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin", 1);
 		setenv("LANG", "en_US.UTF-8", 1);
 		setenv("NO_AT_BRIDGE", "1", 1);
@@ -942,6 +963,9 @@ static void stop_keyboard(void)
 		waitpid(keyboard_pid, NULL, 0);
 	}
 	keyboard_pid = 0;
+	if (kbd_auth[0])
+		unlink(kbd_auth);
+	kbd_auth[0] = '\0';
 }
 
 static void toggle_keyboard(void)
@@ -955,16 +979,24 @@ static void toggle_keyboard(void)
 		return;
 	}
 	snprintf(geo, sizeof geo, "%dx%d+%d+%d", kw, kh, (sw - kw) / 2, sh - kh - 60);
+	/* (1.18.0) the cookie for it, in a file of its own: the server's is
+	 * root's. It runs as an account of its own (KBD_UID), not as "nobody",
+	 * which other programs may run as. */
+	kbd_auth[0] = '\0';
+	if (cookie_ok) {
+		snprintf(kbd_auth, sizeof kbd_auth, "%s/xauth-%d-kbd", XAUTH_DIR, display_no);
+		if (!xauth_write(kbd_auth, display_no, cookie, KBD_UID, KBD_UID, 0600))
+			return;
+	}
 	pid = fork();
 	if (pid == 0) {
-		struct passwd *nobody = getpwnam("nobody");
-
 		setsid();
-		if (!nobody || setgroups(0, NULL) != 0 || setgid(nobody->pw_gid) != 0 ||
-		    setuid(nobody->pw_uid) != 0)
+		if (setgroups(0, NULL) != 0 || setgid(KBD_UID) != 0 || setuid(KBD_UID) != 0)
 			_exit(1);
 		clearenv();
 		setenv("DISPLAY", display_name, 1);
+		if (kbd_auth[0])
+			setenv("XAUTHORITY", kbd_auth, 1);
 		setenv("HOME", "/tmp", 1);
 		setenv("PATH", "/usr/bin:/bin", 1);
 		execl("/usr/bin/xvkbd", "xvkbd", "-compact", "-no-keypad", "-geometry", geo,
@@ -1133,6 +1165,23 @@ static void run_session(struct passwd *pw)
 		setenv("DISPLAY", display_name, 1);
 		if (runtime[0])
 			setenv("XDG_RUNTIME_DIR", runtime, 1);
+		/* (1.18.0) the X server's cookie, in a file of the user's own
+		 * (written as the user, so never through a link of theirs into
+		 * root's files): ~/.Xauthority, where Xlib also looks without
+		 * XAUTHORITY; /run/user/UID/Xauthority when the home folder can't
+		 * be written. Only the session can then open this display. */
+		if (cookie_ok) {
+			char xa[PATH_MAX];
+
+			snprintf(xa, sizeof xa, "%s/.Xauthority", home);
+			if (!xauth_write(xa, display_no, cookie, XAUTH_NOBODY, 0, 0600)) {
+				snprintf(xa, sizeof xa, "%s/Xauthority", runtime);
+				if (!runtime[0] || !xauth_write(xa, display_no, cookie, XAUTH_NOBODY, 0, 0600))
+					xa[0] = '\0';
+			}
+			if (xa[0])
+				setenv("XAUTHORITY", xa, 1);
+		}
 		/* the language: ~/.xinitrc reads the user's choice
 		 * (/usr/lib/my-distro/session-env) */
 		setenv("LANG", "en_US.UTF-8", 1);
@@ -1249,11 +1298,9 @@ static void submit(void)
 		if (s.screen_reader && !reader_on())
 			reader_enable();
 	}
-	if (once)
-		exit(0);              /* "Switch user" screen: one session only */
-	default_user();
-	load_theme();         /* they may have changed it in the session */
-	show();
+	/* One session per X server (1.18.0; "Switch user" screens always):
+	 * login-screen starts a new one, with a new cookie, for the next */
+	exit(0);
 }
 
 static void type_into(char *dst, size_t max, const char *s)
@@ -1356,11 +1403,34 @@ static void click(int x, int y)
 		say_focus(NULL);
 }
 
+/* (1.18.0) "my-login --new-auth :N": a new random cookie in the X server's
+ * file /run/my-login/xauth-N (root's, 0600), for login-screen to start the
+ * server with (-auth); display numbers 0 to 9 only */
+static int new_auth(const char *d)
+{
+	unsigned char c[XAUTH_LEN];
+	char path[64];
+	int ok;
+
+	if (!d || d[0] != ':' || d[1] < '0' || d[1] > '9' || d[2])
+		return 2;
+	if (mkdir(XAUTH_DIR, 0755) != 0 && errno != EEXIST)
+		return 1;
+	xauth_server_path(path, sizeof path, d[1] - '0');
+	ok = xauth_new_cookie(c) && xauth_write(path, d[1] - '0', c, 0, 0, 0600);
+	memset(c, 0, sizeof c);
+	if (!ok)
+		fprintf(stderr, "my-login: can't write %s\n", path);
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
 	XSetWindowAttributes a = { 0 };
 	int fd;
 
+	if (argc > 1 && strcmp(argv[1], "--new-auth") == 0)
+		return new_auth(argc > 2 ? argv[2] : NULL);
 	once = argc > 1 && strcmp(argv[1], "--once") == 0;
 	i18n_init_system();                      /* the language set for the system */
 	dpy = XOpenDisplay(NULL);
@@ -1372,6 +1442,13 @@ int main(int argc, char **argv)
 	snprintf(display_name, sizeof display_name, "%s", DisplayString(dpy));
 	display_name[strcspn(display_name, ".")] = '\0';
 	display_no = atoi(display_name + 1);
+	/* (1.18.0) the server's cookie (we connected with it), for the session */
+	if (getenv("XAUTHORITY") && strlen(getenv("XAUTHORITY")) < sizeof auth_file) {
+		snprintf(auth_file, sizeof auth_file, "%s", getenv("XAUTHORITY"));
+		cookie_ok = xauth_read(auth_file, display_no, cookie);
+	}
+	if (!cookie_ok)
+		fprintf(stderr, "my-login: no cookie for %s: the session gets none\n", display_name);
 	set_state("waiting");
 	console_follow(NULL);    /* (1.17.0) a session of ours that crashed: its wish is gone */
 	fd = ConnectionNumber(dpy);

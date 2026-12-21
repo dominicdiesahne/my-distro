@@ -11,7 +11,8 @@ case "$n" in [1-9]) ;; *) exit 2 ;; esac
 case "$vt" in vt[0-9]|vt[0-9][0-9]) ;; *) exit 2 ;; esac
 
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin LANG=en_US.UTF-8 MY_LOGIN_VT=${vt#vt}
-xinit /usr/bin/my-login --once -- /usr/bin/Xorg "$display" "$vt" -nolisten tcp \
+# (1.18.0) with a cookie of its own (login-screen, -auth)
+/usr/lib/my-distro/login-screen "$display" "$vt" --once \
 	</dev/null >"/var/log/desktop-$n.log" 2>&1
 rm -f "/run/my-login/$n"
 chvt 7

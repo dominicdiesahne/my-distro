@@ -267,13 +267,23 @@ mark=${sbox:-permissions}
 progmark="--setenv MY_RUN_PROGRAM $prog"
 case $prog in "" | *[!A-Za-z0-9._+-]*) progmark="" ;; esac
 
+# 1.18.0: the screen's cookie (login/xauth-file.h: the X server lets in
+# only who has it). The home folder in here may not be the real one, so the
+# file is put in /tmp in here, read-only, and XAUTHORITY says so. A path
+# with odd characters (it would be split) is left out.
+xauth=""
+xa=${XAUTHORITY:-$HOME/.Xauthority}
+case $xa in /*[!A-Za-z0-9._/+-]* | [!/]*) xa="" ;; esac
+[ -n "$xa" ] && [ -f "$xa" ] && [ -r "$xa" ] &&
+	xauth="--ro-bind $xa /tmp/.Xauthority --setenv XAUTHORITY /tmp/.Xauthority"
+
 # shellcheck disable=SC2086 # the lists above are meant to be split
 exec bwrap \
 	--ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /sbin /sbin \
 	--ro-bind /lib /lib --symlink lib /lib64 \
 	--ro-bind /etc /etc --ro-bind /var /var \
 	--proc /proc --dev /dev $devs \
-	--tmpfs /tmp --ro-bind-try /tmp/.X11-unix /tmp/.X11-unix \
+	--tmpfs /tmp --ro-bind-try /tmp/.X11-unix /tmp/.X11-unix $xauth \
 	--tmpfs /run --dir "${XDG_RUNTIME_DIR:-/run/user}" $sound $reader \
 	--tmpfs /media --tmpfs /mnt --tmpfs /home --tmpfs /root \
 	$home_args $guard_args \

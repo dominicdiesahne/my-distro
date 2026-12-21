@@ -261,6 +261,15 @@ int main(int argc, char **argv)
 	setenv("HOME", "/root", 1);
 	setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 	setenv("DISPLAY", display, 1);
+	/* (1.18.0) the X server lets in only who has its cookie: root's
+	 * programs take it from the server's own file (login/xauth-file.h) */
+	if (display[0]) {
+		char auth[64];
+
+		snprintf(auth, sizeof auth, "/run/my-login/xauth-%d", atoi(display + 1));
+		if (access(auth, R_OK) == 0)
+			setenv("XAUTHORITY", auth, 1);
+	}
 	setenv("LANG", "en_US.UTF-8", 1);
 	for (int i = 0; pass_on[i]; i++)
 		if (kept[i][0])

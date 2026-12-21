@@ -7,7 +7,8 @@
 # the desktop on the screen that is shown now comes first.
 # Exits 1 when nobody (or not that user) is logged in.
 #
-# The desktop's address (DISPLAY) and its session D-Bus (for notifications)
+# The desktop's address (DISPLAY), its cookie (XAUTHORITY, 1.18.0) and its
+# session D-Bus (for notifications)
 # are in the environment of the user's window manager (.xinitrc starts the
 # bus); read them from there.
 want=""
@@ -41,8 +42,11 @@ bus=$(echo "$env" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
 display=$(echo "$env" | sed -n 's/^DISPLAY=//p')
 home=$(echo "$env" | sed -n 's/^HOME=//p')
 lang=$(echo "$env" | sed -n 's/^LANG=//p')
+# (1.18.0) the screen's cookie (login/xauth-file.h): the session's file
+xauth=$(echo "$env" | sed -n 's/^XAUTHORITY=//p')
 [ -n "$user" ] && [ -n "$display" ] || exit 1
 export DISPLAY="$display" DBUS_SESSION_BUS_ADDRESS="$bus" HOME="$home" LANG="${lang:-en_US.UTF-8}"
+if [ -n "$xauth" ]; then export XAUTHORITY="$xauth"; else unset XAUTHORITY; fi
 if [ "$uid" = 0 ]; then
 	exec "$@"
 else

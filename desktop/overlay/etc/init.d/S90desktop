@@ -3,6 +3,8 @@
 # After logging in, my-login starts the desktop as that user.
 # The text console stays on terminal 1: Ctrl+Alt+F1 to get there, Ctrl+Alt+F7 back.
 # If the X server or the login screen crash, my-keepalive starts them again.
+# (1.18.0) login-screen gives every X server a cookie of its own (-auth) and
+# starts a new X server for every session.
 # Log: /var/log/desktop.log
 PIDFILE=/run/desktop.keepalive
 
@@ -15,7 +17,7 @@ start)
 	fi
 	printf "Starting login screen: "
 	PATH=/sbin:/bin:/usr/sbin:/usr/bin LANG=en_US.UTF-8 \
-		/usr/bin/my-keepalive -a xinit /usr/bin/my-login -- /usr/bin/Xorg :0 vt7 \
+		/usr/bin/my-keepalive -a /usr/lib/my-distro/login-screen :0 vt7 \
 		</dev/null >/var/log/desktop.log 2>&1 &
 	echo $! > $PIDFILE
 	echo "OK"
@@ -25,6 +27,7 @@ stop)
 	[ -f $PIDFILE ] && kill "$(cat $PIDFILE)" 2>/dev/null
 	rm -f $PIDFILE
 	killall xinit 2>/dev/null
+	rm -f /run/my-login/xauth-0 /run/my-login/xauth-0-kbd
 	echo "OK"
 	;;
 *)

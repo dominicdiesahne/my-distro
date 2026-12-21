@@ -1,0 +1,49 @@
+#!/bin/sh
+# login-screen :N vtM [--once] (1.18.0): an X server on console M showing
+# my-login, with a cookie of its own (login/xauth-file.h). S90desktop runs
+# "login-screen :0 vt7" under my-keepalive; second-login (Switch user) runs
+# "login-screen :N vtM --once".
+#
+# Until 1.17.0 the X servers ran without -auth: any account could open any
+# display, read the screen and read or type keys. Now, for every X server:
+#   1. my-login --new-auth :N writes a new random cookie to
+#      /run/my-login/xauth-N (root's, 0600),
+#   2. xinit starts Xorg with "-auth" that file and my-login (XAUTHORITY),
+#   3. my-login gives the session the cookie in a file of the user's own
+#      (~/.Xauthority) and ends after one session,
+#   4. the file is removed; without --once it starts again from 1: a new X
+#      server with a new cookie for every session, so whoever logged out
+#      can't watch the next one with the cookie they had.
+# -novtswitch: between two X servers console 7 stays shown (no flash of the
+# text console). An X server that ends within 5 seconds, 5 times in a row:
+# login-screen ends (my-keepalive starts it again, and gives up in the end).
+display=${1:?usage: login-screen :N vtM [--once]}
+vt=${2:?usage: login-screen :N vtM [--once]}
+once=${3:-}
+case "$display" in :[0-9]) ;; *) exit 2 ;; esac
+n=${display#:}
+case "$vt" in vt[0-9]|vt[0-9][0-9]) ;; *) exit 2 ;; esac
+case "$once" in '' | --once) ;; *) exit 2 ;; esac
+auth=/run/my-login/xauth-$n
+
+fast=0
+while :; do
+	started=$(date +%s)
+	/usr/bin/my-login --new-auth "$display" || exit 1
+	if [ -n "$once" ]; then
+		XAUTHORITY=$auth xinit /usr/bin/my-login --once -- \
+			/usr/bin/Xorg "$display" "$vt" -auth "$auth" -nolisten tcp
+	else
+		XAUTHORITY=$auth xinit /usr/bin/my-login -- \
+			/usr/bin/Xorg "$display" "$vt" -auth "$auth" -nolisten tcp -novtswitch
+	fi
+	rm -f "$auth" "$auth-kbd"
+	[ -n "$once" ] && exit 0
+	if [ $(($(date +%s) - started)) -lt 5 ]; then
+		fast=$((fast + 1))
+		[ "$fast" -ge 5 ] && exit 1
+		sleep 1
+	else
+		fast=0
+	fi
+done

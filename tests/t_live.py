@@ -331,6 +331,43 @@ check('OpenGL on the desktop (GLX)', as_user('glxinfo -B 2>&1 | grep -E "OpenGL 
       'vendor string: Mesa')
 check('EGL', as_user('eglinfo -B 2>&1 | grep -m3 -E "EGL vendor|renderer|Error"'), 'Mesa')
 
+# 1.18.0: the X server lets in only who has its cookie (login/xauth-file.h):
+# login-screen started it with -auth /run/my-login/xauth-0 (root's, 0600),
+# my-login gave the session the same cookie in ~/.Xauthority (dominic's,
+# 0600, XAUTHORITY). Another account (xspy, made here) can't open :0 nor
+# read either file; dominic can, and not without the cookie; root with the
+# server's file; a sandboxed program (my-sandbox: the file in its /tmp).
+# /etc/xopen-test.py DISPLAY says X=open or X=refused (in /etc: the
+# sandbox sees /etc, not /tmp).
+XOPEN_PY = '''import ctypes, sys
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p; x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+print("X=open" if x.XOpenDisplay(sys.argv[1].encode()) else "X=refused")
+'''
+vm.run('printf %s ' + base64.b64encode(XOPEN_PY.encode()).decode() +
+       ' | base64 -d > /etc/xopen-test.py; chmod 644 /etc/xopen-test.py', 30)
+XSPY_ADD = 'adduser -D -s /bin/sh xspy >/dev/null 2>&1; true'
+XSPY_DEL = 'deluser --remove-home xspy >/dev/null 2>&1; true'
+vm.run(XSPY_ADD, 30)
+XCOOKIE = 'xauth -f %s list | awk "{print \\$3}"'
+check('(1.18.0) the X server :0 runs with -auth',
+      'for p in $(pidof Xorg); do tr "\\0" " " </proc/$p/cmdline; echo; done', ':0 vt7 -auth /run/my-login/xauth-0 -nolisten tcp')
+check('... its cookie file is root\'s, 0600', 'ls -ln /run/my-login/xauth-0 | awk "{print \\$1, \\$3, \\$4}"', '-rw------- 0 0')
+check('... the session\'s ~/.Xauthority is dominic\'s, 0600', 'ls -ln /home/dominic/.Xauthority | awk "{print \\$1, \\$3}"',
+      '-rw------- 1000')
+check('... the session has XAUTHORITY', 'tr "\\0" "\\n" </proc/$(pidof openbox | cut -d" " -f1)/environ | grep ^XAUTHORITY=',
+      'XAUTHORITY=/home/dominic/.Xauthority')
+check('... the same cookie (16 bytes)', 'A=$(' + XCOOKIE % '/run/my-login/xauth-0' + '); B=$(' + XCOOKIE % '/home/dominic/.Xauthority' +
+      '); [ "$A" = "$B" ] && [ ${#A} = 32 ] && echo SA""ME', 'SAME')
+check('... another account (xspy) can\'t open :0', 'su xspy -c "python3 /etc/xopen-test.py :0" 2>&1', 'X=refused')
+check('... nor read the cookie files', 'su xspy -c "A=read; B=read; head -c1 /run/my-login/xauth-0 >/dev/null 2>&1 || A=no; '
+      'head -c1 /home/dominic/.Xauthority >/dev/null 2>&1 || B=no; echo SERVER=\\$A SESSION=\\$B"', 'SERVER=no SESSION=no')
+check('... dominic can (his session\'s cookie)', as_user('python3 /etc/xopen-test.py :0'), 'X=open')
+check('... but not without the cookie', as_user('XAUTHORITY=/nonexistent python3 /etc/xopen-test.py :0 2>&1'), 'X=refused')
+check('... root with the server\'s file', 'XAUTHORITY=/run/my-login/xauth-0 python3 /etc/xopen-test.py :0', 'X=open')
+check('... a program in my-sandbox (its own home folder)', as_user('my-sandbox python3 /etc/xopen-test.py :0 2>&1'), 'X=open')
+vm.run(XSPY_DEL, 30)
+
 # 1. PipeWire
 check('XDG_RUNTIME_DIR made by my-login', 'ls -ld /run/user/1000', 'dominic')
 # 1.4.0: the session in the user's own control group (limits for podman)
@@ -2893,7 +2930,7 @@ time.sleep(40)
 vm.shot(SHOTS + '/09-settings-french.png')
 vm.run('killall my-settings; true', 30)
 # Users and system's new pages (as root)
-vm.run('DISPLAY=:0 my-setup --manage >/dev/null 2>&1 &', 30)
+vm.run('DISPLAY=:0 XAUTHORITY=/run/my-login/xauth-0 my-setup --manage >/dev/null 2>&1 &', 30)
 time.sleep(40)
 vm.shot(SHOTS + '/10-users-and-system.png')
 vm.run('killall my-setup; true', 30)
@@ -2904,6 +2941,10 @@ vm.run('killall my-setup; true', 30)
 # typed with AltGr, the dead key and a Backspace; then his own again.
 vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "%s" | openssl passwd -6 -stdin); '
        'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow' % PW8, 30)
+# (1.18.0) the cookie of the session that ends, kept (as someone who logged
+# out could have kept it): the next session's X server has another
+vm.run('cp /home/dominic/.Xauthority /tmp/old-xauth; chmod 644 /tmp/old-xauth; '
+       'echo $(pidof Xorg) > /tmp/old-xorg; ' + XSPY_ADD, 30)
 vm.run(as_user('openbox --exit'), 30)
 time.sleep(25)
 check('(1.15.0) logged out: the login screen is back', 'cat /run/my-login/0', 'waiting')
@@ -2917,6 +2958,13 @@ time.sleep(90)
 vm.shot(SHOTS + '/11-utf8-login.png')
 check('... d, o umlaut, AltGr+E, the dead key and e, a umlaut and Backspace: logged in',
       'echo STATE=$(cat /run/my-login/0) WM=$(pidof openbox | wc -w)', 'STATE=dominic WM=1')
+check('(1.18.0) a new session: a new X server', '[ "$(pidof Xorg)" != "$(cat /tmp/old-xorg)" ] && echo N""EW', 'NEW')
+check('... with a new cookie', 'A=$(' + XCOOKIE % '/run/my-login/xauth-0' + '); B=$(' + XCOOKIE % '/tmp/old-xauth' +
+      '); [ ${#A} = 32 ] && [ "$A" != "$B" ] && echo OTH""ER', 'OTHER')
+check('... the last session\'s cookie doesn\'t open it (xspy with it)',
+      'su xspy -c "XAUTHORITY=/tmp/old-xauth python3 /etc/xopen-test.py :0" 2>&1', 'X=refused')
+check('... the new session\'s does', as_user('python3 /etc/xopen-test.py :0'), 'X=open')
+vm.run('rm -f /tmp/old-xauth /tmp/old-xorg; ' + XSPY_DEL, 30)
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 # (1.16.0) the login screen takes the user's layout: dominic switches the
 # session to "us" (the system's is German), logs out (my-login writes it down
@@ -2925,7 +2973,7 @@ vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 # system's layout, his name again his. His password is "zyzy" meanwhile (on
 # "us" the keys Z, Y, Z, Y; on "de" they would type yzyz). The screen reader
 # says the layout (its log).
-LAY = 'echo L=$(DISPLAY=:0 setxkbmap -query | grep ^layout | tr -s " ")'
+LAY = 'echo L=$(DISPLAY=:0 XAUTHORITY=/run/my-login/xauth-0 setxkbmap -query | grep ^layout | tr -s " ")'
 vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "zyzy" | openssl passwd -6 -stdin); '
        'sed -i "s|^dominic:[^:]*:|dominic:$H:|" /etc/shadow; touch /var/lib/my-distro/login-reader', 30)
 vm.run(as_user('setxkbmap us'), 30)
@@ -2993,6 +3041,7 @@ vm.keys('tab'); time.sleep(3)
 check('... the password again: his', LAY, 'L=layout: us')
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak /var/lib/my-distro/login-reader '
        '/var/lib/my-distro/layouts/dominic', 30)
+vm.run('rm -f /etc/xopen-test.py', 30)
 
 print('\n== SUMMARY')
 for n, ok, _ in results:
