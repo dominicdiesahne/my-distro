@@ -2068,6 +2068,21 @@ nav('ctrl-shift-spc', 'after Escape the key: "Browse mode"', 'Browse mode')
 m = mark(); vm.keys('ctrl-shift-end'); time.sleep(5)
 check('the reading line is at the match: Ctrl+Shift+End reads its paragraph',
       said_x(m, 'Second quokka here'), 'N=1')
+# 1.18.0: also on a busy machine: the reader asked Chromium about the text
+# before it looked at the key, which was too long ago then, and the match
+# wasn't read (most times with six busy loops, now and then without: so
+# three times)
+vm.run('for i in 1 2 3 4 5 6; do (while :; do :; done) & echo $!; done > /tmp/busy.pids', 30)
+for n in (1, 2, 3):
+    vm.keys('esc'); time.sleep(2)
+    vm.run('python3 /tmp/cdp.py find', 60); time.sleep(3)
+    vm.keys('ctrl-f'); time.sleep(4)
+    vm.keys('backspace'); time.sleep(4)          # (the bar has the last word in it, selected)
+    m = mark(); vm.type('quokka'); time.sleep(10)
+    check('(1.18.0) a busy machine, time %d: the first match is read, once' % n,
+          'echo N=$(' + said_since(m) + ' | grep -c " quokka ")', 'N=1')
+vm.run('kill $(cat /tmp/busy.pids); rm -f /tmp/busy.pids', 30)
+vm.keys('esc'); time.sleep(5)
 # 1.12.0: the Settings app's warning that the keyboard couldn't be reserved
 # for the password dialog is an alert and announced: my-reader says it.
 # Another program holds the keyboard (/tmp/grab.py: XGrabKeyboard); giving

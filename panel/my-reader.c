@@ -2384,7 +2384,7 @@ static int match_ss, match_se;       /* its selection then, */
 static int match_from = -1, match_os, match_oe; /* both before the moves not read yet, */
 static int match_lo = -1, match_hi = -1; /* where their text changes carried it, */
 static int match_burst, match_changed; /* moves not read yet, with text changes, */
-static int match_key, match_next;    /* begun just after a key, one that finds the next */
+static int match_key, match_next;    /* just after a key, one that finds the next */
 static int match_hint = -1;          /* the caret a caret event of theirs named */
 static AtspiAccessible *match_field; /* the focus when they began */
 static AtspiAccessible *match_said;  /* the paragraph of a page whose match was read last */
@@ -2915,6 +2915,12 @@ static gboolean match_say(gpointer d)
  * text a Find bar searches, its moves are read once they stop */
 static void match_event(AtspiAccessible *a, int hint, int pos, int len, int inserted)
 {
+	/* (1.18.0) the key is looked at first: match_text asks the program a
+	 * lot, which took up to a second on a busy machine, and the key was
+	 * too long ago then (the match wasn't read) */
+	enum caret_cause cause = caret_cause(g_get_monotonic_time(), key_sym != NoSymbol, key_when, key_held,
+	                                     button_known, button_when, button_held);
+
 	/* (text changes matter in moves that are read: after a key; a page
 	 * that loads while the address bar has the focus has many) */
 	if (!find_field || (len > 0 && !match_burst && !key_recent()) || !match_text(a))
@@ -2926,12 +2932,8 @@ static void match_event(AtspiAccessible *a, int hint, int pos, int len, int inse
 		match_burst = 0;
 	}
 	if (!match_burst) {
-		enum caret_cause cause = caret_cause(g_get_monotonic_time(), key_sym != NoSymbol, key_when, key_held,
-		                                     button_known, button_when, button_held);
-
 		match_burst = 1;
-		match_key = cause == CAUSE_KEY;
-		match_next = match_key && caret_match_next(key_sym, key_mods);
+		match_key = match_next = 0;
 		set_object(&match_field, focused);
 		if (page_text(a))
 			match_at = -1;    /* (Chromium doesn't tell a paragraph's caret) */
@@ -2940,6 +2942,12 @@ static void match_event(AtspiAccessible *a, int hint, int pos, int len, int inse
 		match_oe = match_se;
 		match_changed = 0;
 		match_hint = -1;
+	}
+	/* (1.18.0) moves that go on with the next letters typed are the keys'
+	 * too, also when the first one came late */
+	if (!match_key && cause == CAUSE_KEY) {
+		match_key = 1;
+		match_next = caret_match_next(key_sym, key_mods);
 	}
 	if (len > 0) {
 		match_changed = 1;
