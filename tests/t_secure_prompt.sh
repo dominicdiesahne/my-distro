@@ -11,7 +11,7 @@
 # list that gives something back starts the screen; what it is told is
 # given back; the right password saves, a wrong one is answered and may be
 # typed again (with the waits of 1.11.0), Escape (C), a screen that ends
-# before it showed (5: Settings' fallback) or after (6); a password before
+# before it showed (8, 1.19.0) or after (6); a password before
 # the screen showed is ignored; a saved list that changed meanwhile isn't
 # overwritten; one screen at a time and a pause after it; the screen
 # starts with a clean environment and only the socket; PROMPT_OFF; (1.15.0)
@@ -28,6 +28,9 @@
 # (1.16.0) the session's current group ("Q group: 1", "GROUP": the one it
 # would lock: only 0 to 3 and below the number of layouts) and that the
 # screen lock leaves the layout and group alone (login layouts: t_layouts.sh).
+# (1.19.0) Ctrl+Alt+Del: no password field and nothing taken before it (step
+# "KEY"), the screen of --key (no password asked for, what was shown before),
+# and which keys my-secure-key takes for it (--dry-run).
 # The X server on its own console, the keys not reaching the session, the
 # speech and the console coming back, (1.15.0) the German layout's keys
 # (umlauts, AltGr, a dead key) and a keyboard plugged in are checked in
@@ -146,13 +149,14 @@ same "Escape on the screen (C): 6" "$(printf 'mpv camera=yes\n' | perms ask)" 6
 same "... nothing changed" "$(lines)" "mpv camera=no microphone=no home=none;"
 pause
 steps "send V 12" "exit 1"
-same "the screen ends before it showed (no X server): 5" "$(printf 'mpv camera=yes\n' | perms ask)" 5
+same "the screen ends before it showed (no X server): 8 (1.19.0; Settings asks nothing then)" \
+	"$(printf 'mpv camera=yes\n' | perms ask)" 8
 pause
 steps "send S" "exit 0"
 same "the screen ends after it showed, without an answer: 6" "$(printf 'mpv camera=yes\n' | perms ask)" 6
 pause
 steps "send P right one" "exit 0"
-same "a password before the screen showed is ignored (5)" "$(printf 'mpv camera=yes\n' | perms ask)" 5
+same "a password before the screen showed is ignored (8)" "$(printf 'mpv camera=yes\n' | perms ask)" 8
 same "... nothing changed" "$(lines)" "mpv camera=no microphone=no home=none;"
 pause
 
@@ -213,7 +217,7 @@ same "an unknown command still: 1" "$(printf '' | perms loosen)" 1
 gcc -Wall -Wextra -Werror -I"$SRC/settings" -o "$W/my-perms-prompt" "$SRC/login/my-perms-prompt.c" \
 	"$SRC/settings/settings.c" $(pkg-config --cflags --libs x11 xft xrender) ||
 	{ echo "FAIL my-perms-prompt.c doesn't build (X11, Xft, Xrender headers)"; exit 1; }
-printf 'G mpv camera\nG mpv home=full\nG vlc microphone\nG gimp home=read\nG zoom home=downloads\nG odd frobnicate\nA /usr/bin/my-settings\n\n' |
+printf 'G mpv camera\nG mpv home=full\nG vlc microphone\nG gimp home=read\nG zoom home=downloads\nG odd frobnicate\nA /usr/bin/my-settings\n\nKEY\n' |
 	"$W/my-perms-prompt" --dry-run --lang en_US.UTF-8 >"$W/dry"
 has  "the screen shows its title" "$W/dry" "^SHOW Give permissions back$"
 has  "... the camera" "$W/dry" "^SHOW • mpv: the camera$"
@@ -226,8 +230,9 @@ has  "... who asked" "$W/dry" "^SHOW Asked for by /usr/bin/my-settings$"
 has  "... the password field" "$W/dry" "^SHOW Password$"
 has  "... Cancel and OK" "$W/dry" "^BUTTON Cancel$"
 has  "... that the session can't see it" "$W/dry" "can't see what you type here"
-has  "it says the title, what is given back, who asked and the field" "$W/dry" \
-	"^SAY Give permissions back\. .*mpv: the camera\. mpv: the whole home folder\. .*Asked for by /usr/bin/my-settings\. Password$"
+has  "it says the title, what is given back, who asked and (1.19.0) to press the key" "$W/dry" \
+	"^SAY Give permissions back\. .*mpv: the camera\. mpv: the whole home folder\. .*Asked for by /usr/bin/my-settings\. Press Ctrl+Alt+Del to type your password\. .*power button"
+has  "... then the field" "$W/dry" "^SAY Password$"
 { for i in $(seq 1 12); do echo "G prog$i camera"; done; printf 'A /bin/sh\n\n'; } |
 	"$W/my-perms-prompt" --dry-run >"$W/dry2"
 same "12 programs: 10 shown" "$(grep -c '^SHOW • prog' "$W/dry2")" 10
@@ -241,7 +246,7 @@ has  "a language that isn't one of my-distro's: the system's (English here)" "$W
 
 # --- (1.15.0) the password field: UTF-8 (--dry-run steps) ------------------------
 fields() { grep '^FIELD' "$1" | sed 's/^FIELD *//' | LC_ALL=C awk '{ printf "%d ", length($0) / 3 }'; }  # (a dot: 3 bytes)
-{ printf 'G mpv camera\nA /bin/sh\n\n'
+{ printf 'G mpv camera\nA /bin/sh\n\nKEY\n'
   printf 'TYPE d\303\266\nTYPE \342\202\254\nTYPE \303\237\nBACK\nTYPE \001x\302\205y\033\177\nTYPE \377\303\nENTER\n'; } |
 	"$W/my-perms-prompt" --dry-run --lang en_US.UTF-8 >"$W/dry5"
 same "the field: a dot per character (d, o umlaut, euro sign, sharp s; Backspace; control characters and broken UTF-8 left out)" \
@@ -252,7 +257,7 @@ hasnt "... and never says them" "$W/dry5" "^SAY.*$(printf '\303\266')"
 hasnt "... (nor the euro sign)" "$W/dry5" "^SAY.*$(printf '\342\202\254')"
 has  "... it says Checking" "$W/dry5" "^SAY Checking"
 A126=$(for i in $(seq 1 126); do printf '\303\244'; done)
-printf 'G mpv camera\nA /bin/sh\n\nTYPE %s\nTYPE \342\202\254\nTYPE a\nTYPE b\nTYPE c\nENTER\n' "$A126" |
+printf 'G mpv camera\nA /bin/sh\n\nKEY\nTYPE %s\nTYPE \342\202\254\nTYPE a\nTYPE b\nTYPE c\nENTER\n' "$A126" |
 	"$W/my-perms-prompt" --dry-run >"$W/dry6"
 same "254 bytes at most, whole characters only (126 umlauts: 252; the euro sign doesn't fit, a and b do, c not)" \
 	"$(fields "$W/dry6")" "126 126 127 128 128 0 "
@@ -291,7 +296,7 @@ has  "... its rules" "$W/dry7" '^CONF     Option "XkbRules" "evdev"$'
 has  "... its model" "$W/dry7" '^CONF     Option "XkbModel" "pc105"$'
 has  "... its layouts" "$W/dry7" '^CONF     Option "XkbLayout" "de,us"$'
 has  "... its variants" "$W/dry7" '^CONF     Option "XkbVariant" "nodeadkeys,"$'
-has  "... its options, without srvrkeys (Ctrl+Alt+F1..F12 must still leave it)" "$W/dry7" \
+has  "... its options, without srvrkeys" "$W/dry7" \
 	'^CONF     Option "XkbOptions" "grp:alt_shift_toggle,compose:ralt"$'
 printf 'G mpv camera\nA /bin/sh\n\nQ rules:      evdev\nQ layout:     at\nCONF\n' | "$W/my-perms-prompt" --dry-run >"$W/dry8"
 has  "... no variant nor options: empty ones (not the system's)" "$W/dry8" '^CONF     Option "XkbVariant" ""$'
@@ -339,6 +344,69 @@ hasnt "... never on the session's display (only the query opens it)" \
 # the screen lock runs in the session, on its X server: it never changes the layout or group
 hasnt "the screen lock leaves the keyboard layout and group alone (it runs in the session)" \
 	"$SRC/login/my-lock.c" 'XkbLockGroup\|XkbLatchGroup\|XkbSelectEvents\|exec.*setxkbmap'
+
+# --- (1.19.0) Ctrl+Alt+Del: no password field before it ---------------------------
+printf 'G mpv camera\nA /bin/sh\n\nTYPE secret\nENTER\nBACK\n' |
+	"$W/my-perms-prompt" --dry-run --lang en_US.UTF-8 >"$W/dry10"
+has  "before the key: it asks for Ctrl+Alt+Del" "$W/dry10" "^SHOW Press Ctrl+Alt+Del to type your password\.$"
+has  "... says why" "$W/dry10" "^SHOW Only the system gets these keys\."
+has  "... and the other ways" "$W/dry10" "^SHOW Ctrl+Alt+End works too\..*mouse buttons.*power button"
+has  "... Cancel is there" "$W/dry10" "^BUTTON Cancel$"
+hasnt "... but no password field" "$W/dry10" "^SHOW Password$"
+hasnt "... no OK" "$W/dry10" "^BUTTON OK$"
+hasnt "... nothing typed is taken" "$W/dry10" "^FIELD"
+hasnt "... nor sent" "$W/dry10" "^SEND"
+printf 'G mpv camera\nA /bin/sh\n\nTYPE early\nKEY\nTYPE late\nENTER\n' | "$W/my-perms-prompt" --dry-run >"$W/dry11"
+same "what was typed before the key isn't in the password" "$(grep '^SEND' "$W/dry11")" "SEND P late"
+"$W/my-perms-prompt" --dry-run --key "session anna" --lang en_US.UTF-8 >"$W/key1" </dev/null
+has  "the key without a password screen (--key): the system's own screen" "$W/key1" "^SHOW The system's own screen$"
+has  "... it says that no password is asked for" "$W/key1" "^SHOW The system is not asking for a password\."
+has  "... whose session was shown, and that a login screen there is a copy" "$W/key1" \
+	"^SHOW Before this, the session of anna was shown\. .*login screen"
+has  "... Back" "$W/key1" "^BUTTON Back$"
+hasnt "... no password field" "$W/key1" "^SHOW Password$"
+has  "... it says the same" "$W/key1" "^SAY The system's own screen\. The system is not asking.*session of anna.*go back"
+"$W/my-perms-prompt" --dry-run --key login --lang en_US.UTF-8 >"$W/key2" </dev/null
+has  "... on the login screen: that it is the system's" "$W/key2" "^SHOW Before this, the system's own login screen was shown\.$"
+"$W/my-perms-prompt" --dry-run --key "console 1" --lang en_US.UTF-8 >"$W/key3" </dev/null
+has  "... on a text console: which one" "$W/key3" "^SHOW Before this, the text console 1 was shown\.$"
+
+# --- (1.19.0) my-secure-key: which keys count (--dry-run: "DEVICE CODE VALUE") ----
+# 29/97 Ctrl left/right, 56/100 Alt left/right, 111 Del, 83 Del on the number
+# pad, 107 End, 14 Backspace, 116 power, 272/273 mouse left/right
+gcc -Wall -Wextra -Werror -o "$W/my-secure-key" "$SRC/login/my-secure-key.c" ||
+	{ echo "FAIL my-secure-key.c doesn't build"; exit 1; }
+presses() { printf '%s\n' "$@" | "$W/my-secure-key" --dry-run | grep -c '^KEY$'; }
+same "Ctrl, Alt, Del: the key" "$(presses "0 29 1" "0 56 1" "0 111 1")" 1
+same "... the right ones and the number pad's Del" "$(presses "0 97 1" "0 100 1" "0 83 1")" 1
+same "... Ctrl+Alt+End" "$(presses "0 56 1" "0 29 1" "0 107 1")" 1
+same "... on two keyboards" "$(presses "0 29 1" "0 56 1" "3 111 1")" 1
+same "... held (it repeats): once" "$(presses "0 29 1" "0 56 1" "0 111 1" "0 111 2" "0 111 2" "0 111 0")" 1
+same "... Del pressed twice: twice" "$(presses "0 29 1" "0 56 1" "0 111 1" "0 111 0" "0 111 1")" 2
+same "Del alone: no" "$(presses "0 111 1")" 0
+same "Ctrl+Del: no" "$(presses "0 29 1" "0 111 1")" 0
+same "Alt+Del: no" "$(presses "0 56 1" "0 111 1")" 0
+same "Ctrl let go before Del: no" "$(presses "0 29 1" "0 56 1" "0 29 0" "0 111 1")" 0
+same "... the other Ctrl still held: yes" "$(presses "0 29 1" "0 97 1" "0 56 1" "0 29 0" "0 111 1")" 1
+same "Ctrl+Alt+Backspace: no" "$(presses "0 29 1" "0 56 1" "0 14 1")" 0
+same "the power button: yes" "$(presses "2 116 1" "2 116 0")" 1
+same "... the press that woke the computer up: no, the next one: yes" \
+	"$(presses "SLEPT" "2 116 1" "2 116 0" "WAIT 500" "2 116 1")" 1
+same "both mouse buttons for 3 seconds: yes, once" \
+	"$(presses "1 272 1" "1 273 1" "WAIT 2900" "WAIT 200" "WAIT 5000" "1 272 0")" 1
+same "... for 2 seconds: no" "$(presses "1 272 1" "1 273 1" "WAIT 2000" "1 273 0" "WAIT 5000")" 0
+same "... one of them: no" "$(presses "1 272 1" "WAIT 9000")" 0
+same "... one on each of two mice: no" "$(presses "1 272 1" "4 273 1" "WAIT 9000")" 0
+has  "the kernel hands over only these keys (EVIOCSMASK), else the device isn't read" \
+	"$SRC/login/my-secure-key.c" '!wanted || !only_our_keys(fd)'
+has  "Ctrl+Alt+Del doesn't restart the computer on a text console" \
+	"$SRC/desktop/overlay/etc/sysctl.d/50-my-distro.conf" '^kernel.ctrl-alt-del = 0$'
+if [ "$(id -u)" != 0 ]; then
+	"$W/my-secure-key" 2>/dev/null
+	same "my-secure-key as a user: refused" "$?" 1
+	"$W/my-perms-prompt" --key 3</dev/null >/dev/null 2>&1
+	same "my-perms-prompt --key as a user: refused (5)" "$?" 5
+fi
 
 if [ "$(id -u)" != 0 ]; then
 	"$W/my-perms-prompt" --user "$ME" 3</dev/null >/dev/null 2>"$W/perr"

@@ -1,0 +1,8 @@
+# (1.19.0) Only root (the X servers) may draw on the screen itself. The
+# group "video", which every user is in for the webcam and 3D graphics,
+# could open these two too: while no X server has the graphics card (a text
+# console is shown, or one X server is just handing over to another) a
+# program could take it and paint over the system's own password screen.
+# 3D graphics use /dev/dri/renderD*, which stays open.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", GROUP="root", MODE="0600"
+SUBSYSTEM=="graphics", GROUP="root", MODE="0600"
