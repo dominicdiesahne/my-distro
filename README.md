@@ -2663,7 +2663,9 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   (1.19.0) the wallpaper is shown meanwhile, but the screen is still
   black for a moment when the graphics driver changes over (about 1 second
   instead of 9 to 17 in QEMU without KVM, where everything is slow; not
-  measured on a real computer). With a GPU the new X server can start with
+  measured on a real computer), and longer (3 to 6 seconds there) when the
+  login screen had to wait for console 7: a session that ended behind
+  another console, or after a "Switch user" one. With a GPU the new X server can start with
   the wallpaper (`-background none`): untested, QEMU has none. A session
   started with a home folder that can't be written (or while another
   program holds `~/.Xauthority`'s lock for over 2 seconds) has its cookie in
