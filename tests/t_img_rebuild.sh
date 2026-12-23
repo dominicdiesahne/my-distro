@@ -23,6 +23,13 @@
 # opens it under its crypttab name and makes the initramfs again; no
 # passphrase, or no crypttab entry for it with update-initramfs: not
 # touched; nothing left open. That part needs cryptsetup and lvm (lvm2).
+# (1.19.0) A pretend Linux on a RAID1 and one in LVM in LUKS on a RAID1 (two
+# loop disks): looked at without a byte written to the disks, changed, their
+# initramfs made again, the arrays stopped; a disk missing: not touched.
+# LUKS volumes with their key on a USB stick (a third loop device: not there
+# at first, plugged in, mounted already), on a device itself, with Debian's
+# passdev and decrypt_keyctl, any other keyscript refused; a key from a TPM
+# (a stand-in for luks-token, which t_luks_token.sh tests).
 set -u
 [ "$(id -u)" = 0 ] || { echo "needs root: sudo bash $0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -50,9 +57,29 @@ cleanup() {
 		done
 		losetup -d "$LOOP3"
 	fi
+	if [ -e "$W/disk4.img" ]; then
+		lvm vgchange -an rvg >/dev/null 2>&1
+		for c in rcrypt t4-l $(dmsetup ls 2>/dev/null | awk '$1 ~ /^(luks-|my-install-check)/ { print $1 }'); do
+			[ -e "/dev/mapper/$c" ] && cryptsetup close "$c"
+		done
+		stop4
+		for i in disk4 disk5 stick fat; do
+			for l in $(losetup -j "$W/$i.img" | cut -d: -f1); do losetup -d "$l"; done
+		done
+	fi
 	for l in $(losetup -j "$W/md1.img" | cut -d: -f1) $(losetup -j "$W/md2.img" | cut -d: -f1); do losetup -d "$l"; done
 	[ -n "$LOOP" ] && losetup -d "$LOOP"
 	rm -rf "$W"
+}
+stop4() {   # the arrays of this test's disks, whatever still runs
+	for m in /sys/block/md*; do
+		[ -e "$m/md" ] || continue
+		for h in "$m"/slaves/*; do
+			case "$(cat "/sys/class/block/$(basename "$h" | sed 's/p[0-9]*$//')/loop/backing_file" 2>/dev/null)" in
+			"$W"/*) "$MDBIN/mdadm" --stop "/dev/${m##*/}" >/dev/null 2>&1; break ;;
+			esac
+		done
+	done
 }
 trap cleanup EXIT
 
@@ -65,7 +92,9 @@ for f in conv_devprefix img_inroot img_elfok img_tool img_fstab img_dev img_same
 	conv_scan_dev conv_fix img_rebuild_all img_note \
 	bak_name conv_rootdev conv_pre_crypt conv_pre_luks conv_pre_lvm conv_pre_onedisk conv_files vol_key vol_haskey \
 	vol_key_set vol_vgluks vol_luksdev conv_keys conv_key_read conv_luks_tokens conv_ask_luks conv_unlock_known \
-	conv_scan_vgs conv_check_lvm_vg conv_check_others; do
+	conv_scan_vgs conv_check_lvm_vg conv_check_others \
+	conv_pre_md md_list md_conf md_canon md_running md_dev md_desc md_start md_can md_all md_why md_off vol_base img_mddev \
+	conv_key_try conv_key_bytes conv_key_dev conv_keywait conv_keywait_try conv_keyctl conv_tpm conv_fido conv_token_try; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
@@ -78,6 +107,7 @@ LOG=$W/log
 : >"$LOG"
 IMG_M=$W/other-root
 IMG_TIMEOUT=8
+VOL_MDS=""; MD_DEV=""; MD_WHY=""; LUKS_TOKEN=$W/none; CONV_LOCKED=""; CONV_OPENED=""; CONV_KEYCTL=""
 VOL_VGS=""; VOL_DEV=""; VOL_VGMAP=""; VOL_XCRYPTS=""; NAME=""; CONV_ONEDISK=0
 
 # a disk: 1 the EFI partition, 2 extended, 5 the other Linux's /, 6 its /boot
@@ -135,6 +165,7 @@ done
 /usr/sbin/update-grub
 { echo x >/boot/efi/written; } 2>/dev/null && echo rw >/var/log/esp || echo ro >/var/log/esp
 for d in /dev/mapper/*; do echo "$d"; done >/var/log/fake-mapper
+for d in /dev/md[0-9]* /dev/md/*; do echo "$d"; done >/var/log/fake-md
 case "$mode" in
 esp*)
 	read -r mid </etc/machine-id
@@ -301,7 +332,7 @@ else
 	PATH_KEEP=$PATH; PATH=$MDBIN:$PATH
 	rc=$(run)
 	[ "$rc" = 0 ] && grep -q "^${P}5 ok " "$W/my-install-convert.rebuilt" &&
-		grep -q "^+ mdadm --assemble /dev/md/my-install-1 --uuid=$MDUUID (all 2 disks there)" "$LOG" &&
+		grep -q "^+ mdadm --assemble /dev/md/e-imgtest --uuid=$MDUUID (all 2 disks there)" "$LOG" &&
 		ok "made again with its /usr from the RAID" || bad "RAID /usr (rc $rc): $(cat "$W/my-install-convert.rebuilt"); $(grep -i md "$LOG" | tail -5)"
 	[ "$(mdleft)" = 0 ] && [ "$(left)" = 0 ] && ok "... the RAID stopped, nothing left mounted" || bad "... left: $(cat /proc/mdstat) $(left)"
 	echo "== (1.17.0) one of its disks missing: not put together, it says why"
@@ -635,7 +666,7 @@ EOF
 		ok "its resume file found in the volume group over ${D}1 and ${D}2" || bad "VG over two: $(cat "$W/my-install-convert.refs")"
 	grep -q "${D}3 is encrypted (LUKS) and opens only with a TPM chip" "$W/out" && ! grep -q "passphrase for ${D}3" "$W/out" &&
 		ok "${D}3 (TPM only): explained, not asked for" || bad "TPM only: $(cat "$W/out")"
-	grep -q "Its system opens it with a TPM chip, which this live system can't use; it has a" "$W/out" &&
+	grep -q "Its system opens it with a TPM chip, which gave no key here; it has a" "$W/out" &&
 		grep -q "Skipped: ${D}4 is not looked at" "$W/out" &&
 		ok "${D}4 (TPM and a passphrase): asked for its passphrase" || bad "TPM and passphrase: $(cat "$W/out")"
 	[ "$(left3)" = " 0" ] || [ "$(left3)" = "0" ] && ok "... all closed again" || bad "... left open: $(left3)"
@@ -658,7 +689,233 @@ EOF
 	echo "$out" | grep -q "/dev/mapper/ca " && echo "$out" | grep -q "/dev/mapper/cb " && echo "$out" | grep -q "CT=1" &&
 		ok "... its tool saw ca and cb; its resume file has the new PARTUUID" || bad "... $out"
 	[ "$(left3)" = " 0" ] || [ "$(left3)" = "0" ] && ok "... nothing left open" || bad "... left open: $(left3)"
+
+	echo "== (1.19.0) the key from the TPM chip (a stand-in for luks-token)"
+	cat >"$W/token" <<'EOF'
+import os, sys
+want = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'token-mode')
+mode = open(want).read().strip()
+if mode == 'no':
+    print('its TPM chip gives the key only when that system itself starts (bound to PCR 4)', file=sys.stderr); sys.exit(1)
+if '--pin' not in sys.argv:
+    if mode == 'pin':
+        sys.exit(4)
+elif sys.stdin.readline() != 'my pin\n':
+    print('its TPM chip did not take that PIN', file=sys.stderr); sys.exit(1)
+sys.stdout.write('tpm only')
+EOF
+	LUKS_TOKEN=$W/token
+	CONV_KEYCTL=""
+	nopass; echo yes >"$W/token-mode"
+	conv_ask_luks 3 </dev/null >"$W/out" 2>&1 && [ "$(vol_pass "${D}3")" = "tpm only" ] && grep -q "It opens with that key" "$W/out" &&
+		! grep -q "passphrase for" "$W/out" && ok "${D}3 opens with the TPM's key, nothing asked" || bad "TPM key: $(cat "$W/out")"
+	nopass; echo pin >"$W/token-mode"
+	printf 'my pin\n' >"$W/answers"
+	conv_ask_luks 3 <"$W/answers" >"$W/out" 2>&1 && [ "$(vol_pass "${D}3")" = "tpm only" ] && grep -q "It wants the PIN" "$W/out" &&
+		ok "... with its PIN" || bad "TPM PIN: $(cat "$W/out")"
+	nopass; printf 'wrong\npass of d\n' >"$W/answers"
+	conv_ask_luks 4 <"$W/answers" >"$W/out" 2>&1 && [ "$(vol_pass "${D}4")" = "pass of d" ] && grep -q "No key: its TPM chip did not take that PIN" "$W/out" &&
+		ok "... a wrong PIN: said, then its passphrase asked for" || bad "wrong PIN: $(cat "$W/out")"
+	nopass; echo no >"$W/token-mode"
+	conv_ask_luks 3 </dev/null >"$W/out" 2>&1; rc=$?
+	[ "$rc" = 1 ] && grep -q "No key: its TPM chip gives the key only when that system itself starts (bound to PCR 4)" "$W/out" &&
+		grep -q "opens only with a TPM chip" "$W/out" && ok "... bound to its own start, no passphrase: said" || bad "PCR (rc $rc): $(cat "$W/out")"
+	echo "== (1.19.0) the key from a FIDO2 security key (the same stand-in)"
+	cryptsetup token remove --token-id 0 "${D}4"
+	echo '{"type":"systemd-fido2","keyslots":["1"]}' | cryptsetup token import --json-file - "${D}4" || bad "(the token)"
+	cat >"$W/token" <<'EOF'
+import sys
+if sys.argv[2:] != ['--fido2']:
+    sys.exit('not asked for the security key')
+sys.stdout.write('other key')
+EOF
+	nopass; echo >"$W/answers"
+	conv_ask_luks 4 <"$W/answers" >"$W/out" 2>&1 && [ "$(vol_pass "${D}4")" = "other key" ] && grep -q "Plug the key in" "$W/out" &&
+		! grep -q "passphrase for" "$W/out" && ok "${D}4: asked to plug it in, opens with its key" || bad "FIDO2: $(cat "$W/out")"
+	nopass; printf 'no\npass of d\n' >"$W/answers"
+	conv_ask_luks 4 <"$W/answers" >"$W/out" 2>&1 && [ "$(vol_pass "${D}4")" = "pass of d" ] && grep -q "it has a" "$W/out" &&
+		ok "... not at hand (no): its passphrase asked for" || bad "FIDO2, no: $(cat "$W/out")"
+	LUKS_TOKEN=$W/none
 	losetup -d "$LOOP3"; LOOP3=""
+	P=${LOOP}p
+fi
+
+# --- (1.19.0) a Linux on software RAID, keys on a USB stick and by Debian's keyscripts ---
+if [ -z "$MDBIN" ] || [ ! -e /proc/mdstat ] || ! command -v cryptsetup >/dev/null || ! command -v lvm >/dev/null; then
+	echo "SKIP the Linux on a software RAID: needs mdadm (MDADM_DIR=dir with it), the md driver, cryptsetup, lvm"
+else
+	PATH_KEEP=$PATH; PATH=$MDBIN:$PATH
+	# disk4 (ours) and disk5: 1 and 2 are a RAID1 each: /dev/md0, a Linux with
+	# its /boot; the other one LVM in LUKS. disk4: 3 LUKS (key on the stick),
+	# 5 LUKS (key: the stick's own bytes), 6 LUKS (passdev), 7 and 8 LUKS
+	# (decrypt_keyctl), 9 LUKS (another keyscript)
+	truncate -s 400M "$W/disk4.img"; truncate -s 200M "$W/disk5.img"
+	{
+		printf 'label: dos\nlabel-id: 0x5eed0005\nstart=2048, size=64MiB, type=fd\nstart=133120, size=96MiB, type=fd\n'
+		printf 'start=329728, size=18MiB, type=83\nstart=366592, type=5\n'
+		for i in 0 1 2 3 4; do echo "start=$((368640 + i * 40960)), size=18MiB, type=83"; done
+	} | sfdisk -q "$W/disk4.img" >/dev/null
+	printf 'label: dos\nlabel-id: 0x5eed0006\nstart=2048, size=96MiB, type=fd\nstart=198656, size=64MiB, type=fd\n' |
+		sfdisk -q "$W/disk5.img" >/dev/null
+	A4=$(losetup -f --show -P "$W/disk4.img") && A5=$(losetup -f --show -P "$W/disk5.img") || { echo "FAIL losetup"; exit 1; }
+	P=${A4}p
+	for _ in 1 2 3 4 5; do [ -b "${P}9" ] && [ -b "${A5}p2" ] && break; sleep 1; done
+	PR="pass of raid"; PK="one for both"
+	head -c 96 /dev/urandom >"$W/stick.key"; head -c 4096 /dev/urandom >"$W/raw.key"; printf 'passdev key' >"$W/pd.key"
+	lf4() { cryptsetup luksFormat --type luks2 --luks2-metadata-size 16k --luks2-keyslots-size 256k --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+		--batch-mode --key-file="$1" "$2"; }
+	printf '%s' "$PR" >"$W/pr"; printf '%s' "$PK" >"$W/pk"; printf 'gpg one' >"$W/pg"
+	"$MDBIN/mdadm" --create /dev/md0 --run --quiet --assume-clean --metadata=1.2 --homehost=pretend --name=0 --level=1 --raid-devices=2 "${P}1" "${A5}p2" 2>/dev/null &&
+		"$MDBIN/mdadm" --create /dev/md/crypt --run --quiet --assume-clean --metadata=1.0 --homehost=pretend --name=crypt --level=1 --raid-devices=2 "${P}2" "${A5}p1" 2>/dev/null &&
+		mkfs.ext4 -q -F -E lazy_itable_init=0,lazy_journal_init=0 /dev/md0 && lf4 "$W/pr" /dev/md/crypt &&
+		cryptsetup open --key-file="$W/pr" /dev/md/crypt t4-l && lvm pvcreate -q /dev/mapper/t4-l >/dev/null &&
+		lvm vgcreate -q rvg /dev/mapper/t4-l >/dev/null && lvm lvcreate -q -y -Zn -Wn -l 100%FREE -n root rvg >/dev/null && dmsetup mknodes &&
+		mkfs.ext4 -q -F -E lazy_itable_init=0,lazy_journal_init=0 /dev/mapper/rvg-root &&
+		lf4 "$W/stick.key" "${P}3" && lf4 "$W/raw.key" "${P}5" && lf4 "$W/pd.key" "${P}6" && lf4 "$W/pk" "${P}7" && lf4 "$W/pk" "${P}8" && lf4 "$W/pg" "${P}9" ||
+		{ echo "FAIL making the RAID disks"; exit 1; }
+	MU0=$("$MDBIN/mdadm" --detail --export /dev/md0 | sed -n 's/^MD_UUID=//p'); MU1=$("$MDBIN/mdadm" --detail --export /dev/md/crypt | sed -n 's/^MD_UUID=//p')
+	R4=$W/m4; mkdir -p "$R4"
+	mkroot() {   # a pretend Linux in $R4
+		mkdir -p "$R4/usr/bin" "$R4/usr/sbin" "$R4/etc/initramfs-tools/conf.d" "$R4/etc/mdadm" "$R4/boot" "$R4/proc" "$R4/sys" "$R4/dev" "$R4/run" "$R4/tmp" "$R4/var/log"
+		ln -s usr/bin "$R4/bin"; ln -s usr/sbin "$R4/sbin"
+		cp "$SH" "$R4/usr/bin/sh"
+		for l in $(LD_TRACE_LOADED_OBJECTS=1 "$SH" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }'); do
+			mkdir -p "$R4$(dirname "$l")"; cp -L "$l" "$R4$l"
+		done
+		cp "$W/fake-update-initramfs" "$R4/usr/sbin/update-initramfs"; chmod 755 "$R4/usr/sbin/update-initramfs"
+		echo ok >"$R4/etc/fake-mode"; echo "old initrd" >"$R4/boot/initrd.img-6.1.0-pretend"
+		echo RESUME=PARTUUID=5eed0005-02 >"$R4/etc/initramfs-tools/conf.d/resume"
+		printf 'HOMEHOST <system>\nARRAY /dev/md/0 metadata=1.2 UUID=%s\n   devices=/dev/sda1,/dev/sdb2\nARRAY /dev/md/crypt UUID=%s devices=/dev/sda2,/dev/sdb1\n' "$MU0" "$MU1" \
+			>"$R4/etc/mdadm/mdadm.conf"
+	}
+	mount /dev/md0 "$R4" && mkroot
+	echo "/dev/md0 / ext4 defaults 0 1" >"$R4/etc/fstab"
+	cat >"$R4/etc/crypttab" <<EOF
+onstick UUID=$(cryptsetup luksUUID "${P}3") /keys/stick.key:LABEL=MYSTICK luks
+rawkey UUID=$(cryptsetup luksUUID "${P}5") /dev/disk/by-partuuid/5eed0007-02 luks,keyfile-size=4096
+debian UUID=$(cryptsetup luksUUID "${P}6") LABEL=MYSTICK:/pd.key:5 luks,keyscript=/lib/cryptsetup/scripts/passdev
+both1 UUID=$(cryptsetup luksUUID "${P}7") mykeys luks,keyscript=decrypt_keyctl
+both2 UUID=$(cryptsetup luksUUID "${P}8") mykeys luks,keyscript=decrypt_keyctl
+gpg UUID=$(cryptsetup luksUUID "${P}9") /etc/k.gpg luks,keyscript=/usr/local/sbin/evil
+swap UUID=$(cryptsetup luksUUID "${P}9") /dev/urandom swap
+EOF
+	umount "$R4"
+	mount /dev/mapper/rvg-root "$R4" && mkroot
+	echo "/dev/mapper/rvg-root / ext4 defaults 0 1" >"$R4/etc/fstab"
+	echo "rcrypt UUID=$(cryptsetup luksUUID /dev/md/crypt) none luks" >"$R4/etc/crypttab"
+	umount "$R4"; lvm vgchange -q -an rvg >/dev/null; cryptsetup close t4-l
+	"$MDBIN/mdadm" --stop /dev/md0 >/dev/null 2>&1; "$MDBIN/mdadm" --stop /dev/md/crypt >/dev/null 2>&1; rm -f /dev/md/crypt
+	# the stick: 1 vfat with key files, 2 raw key bytes
+	truncate -s 24M "$W/stick.img"
+	printf 'label: dos\nlabel-id: 0x5eed0007\nstart=2048, size=20MiB, type=c\nstart=43008, size=1MiB, type=da\n' | sfdisk -q "$W/stick.img" >/dev/null
+	ST=$(losetup -f --show -P "$W/stick.img"); for _ in 1 2 3 4 5; do [ -b "${ST}p2" ] && break; sleep 1; done
+	mkfs.fat -n MYSTICK "${ST}p1" >/dev/null && mount "${ST}p1" "$W/e" && mkdir "$W/e/keys" && cp "$W/stick.key" "$W/e/keys/" && cp "$W/pd.key" "$W/e/" &&
+		umount "$W/e" && dd if="$W/raw.key" of="${ST}p2" conv=notrunc 2>/dev/null && sync && losetup -d "$ST" || { echo "FAIL making the stick"; exit 1; }
+	mkdir -p /dev/disk/by-partuuid 2>/dev/null
+	parts4() { cat "${P}1" "${P}2" "${A5}p1" "${A5}p2" | sha256sum | cut -c1-16; }
+	left4() { dmsetup ls 2>/dev/null | awk '$1 ~ /^(rcrypt|luks-|rvg-|my-install-)/ { print $1 }' | tr '\n' ' '; grep -c " $W/conv-check\| $W/conv-key\| $IMG_M" /proc/mounts; grep -c '^md' /proc/mdstat; }
+	none4() { [ "$(left4 | tr -d ' \n')" = 00 ]; }
+	SRO=$(cat /sys/module/md_mod/parameters/start_ro)
+	NAME=""; CONV_ONEDISK=0; DUMP=$(sfdisk -d "$A4"); CONV_N=2; VOL_VGMAP=""
+	sync; before=$(parts4)
+
+	echo "== (1.19.0) a Linux on a RAID1 (md0) and one in LVM in LUKS on another: looked at; the USB stick asked for and plugged in"
+	nopass
+	: >"$LOG"
+	# (the passphrase of 2:md; 3: the stick not there, then plugged in; the one of 7; none for 9)
+	: >"$W/out"
+	said() { for _ in $(seq 180); do grep -q "$1" "$W/out" && return; sleep 1; done; }
+	conv_check_others < <(printf '%s\n' "$PR"; said "Plug it in"; echo; said "It is not found"
+		losetup -f -P "$W/stick.img"; sleep 1; printf '\n%s\n\n' "$PK") >"$W/out" 2>&1
+	sed 's/^/    /' "$W/out"
+	grep -q "^fix 1:md ext4 partuuid - - /etc/initramfs-tools/conf.d/resume PARTUUID 5eed0005-02 -> 5eed0005-05" "$W/my-install-convert.refs" &&
+		ok "the Linux on md0: its resume file found" || bad "RAID root: $(cat "$W/my-install-convert.refs")"
+	grep -q "^fix 1:md ext4 - /dev/sda - /etc/mdadm/mdadm.conf /dev/sda2 -> /dev/sda5" "$W/my-install-convert.refs" &&
+		ok "... its mdadm.conf names /dev/sda2, shown to be this disk by its own devices= (sda1 and sdb2)" ||
+		bad "RAID device names: $(cat "$W/my-install-convert.refs")"
+	grep -q "^fix 2:md:luks:rvg/root ext4 partuuid - - /etc/initramfs-tools/conf.d/resume" "$W/my-install-convert.refs" &&
+		grep -q "Its passphrase for ${P}2 (RAID)" "$W/out" && ok "the one in LVM in LUKS on the RAID too, after its passphrase" || bad "LUKS on RAID: $(cat "$W/my-install-convert.refs")"
+	grep -q "(LABEL=MYSTICK), such as a USB stick, which is not plugged in" "$W/out" && grep -q "It is not found" "$W/out" &&
+		grep -q "(${P}3 opens with the key on LABEL=MYSTICK; my-install uses it.)" "$W/out" && ok "${P}3: the stick asked for, not found, then plugged in: opens" || bad "the stick: $(cat "$W/out")"
+	grep -q "(${P}6 opens with the key on LABEL=MYSTICK; my-install uses it.)" "$W/out" && [ "$(grep -c "Plug it in" "$W/out")" = 2 ] && ok "${P}6: Debian's passdev, the file on the stick" || bad "passdev"
+	[ "$(grep -c "Its passphrase for" "$W/out")" = 3 ] && grep -q "(${P}8 opens with the passphrase of ${P}7, as in its system.)" "$W/out" &&
+		ok "${P}7 and ${P}8 (decrypt_keyctl): asked once" || bad "decrypt_keyctl"
+	grep -q "opens an encrypted volume with a program of its own" "$W/out" && grep -q "(keyscript=/usr/local/sbin/evil)" "$W/out" &&
+		grep -q "Skipped: ${P}9" "$W/out" && ok "${P}9: another keyscript: said, not run, its passphrase asked for" || bad "keyscript"
+	none4 && ok "... all closed, the arrays stopped" || bad "... left: $(left4)"
+	sync; [ "$(parts4)" = "$before" ] && ok "... not a byte changed on the disks of both arrays" || bad "... the RAID disks changed by looking"
+	[ "$(cat /sys/module/md_mod/parameters/start_ro)" = "$SRO" ] && ok "... start_ro as before" || bad "... start_ro"
+
+	echo "== (1.19.0) the stick is there and mounted already; the key that is a device's own bytes"
+	mount "$(blkid -c /dev/null -o device -t LABEL=MYSTICK)" "$W/e"
+	RAWP=$(blkid -c /dev/null -o device -t PARTUUID=5eed0007-02)
+	PWANT=$(blkid -p -s PART_ENTRY_UUID -o value "$RAWP"); echo "    ($RAWP: $PWANT)"
+	nopass; FIXED=$(grep '^fix ' "$W/my-install-convert.refs")
+	printf '%s\n%s\n\n' "$PR" "$PK" >"$W/answers"
+	conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "(${P}3 opens with the key file /keys/stick.key:LABEL=MYSTICK of the system on ${P}1 (RAID); my-install uses it.)" "$W/out" &&
+		! grep -q "not plugged in" "$W/out" && ok "${P}3 opened with it where it is mounted, nothing asked" || bad "mounted stick: $(cat "$W/out")"
+	grep -q " $W/e " /proc/mounts && ok "... still mounted there" || bad "... the stick was unmounted"
+	grep -q "(${P}5 opens with the key file /dev/disk/by-partuuid/5eed0007-02 of the system" "$W/out" && ok "${P}5 opened with the bytes of the stick's second partition" ||
+		bad "raw key: $(cat "$W/out")"
+	echo "== (1.19.0) a link on the stick that leads out of it"
+	SP1=$(blkid -c /dev/null -o device -t LABEL=MYSTICK); umount "$W/e"
+	for _ in 1 2 3 4 5; do mkfs.ext4 -q -F -L MYSTICK "$SP1" && break; sleep 1; done
+	mount "$SP1" "$W/e" && mkdir "$W/e/keys" && ln -s "$W/stick.key" "$W/e/keys/stick.key" && ln -s "$W" "$W/e/out" && cp "$W/stick.key" "$W/e/real" &&
+		ln -s real "$W/e/inside" && umount "$W/e" || bad "(making the stick with links)"
+	# a whole stick with mkfs.fat's pretend partition table: DEV and DEVp1 are the same filesystem
+	truncate -s 64M "$W/fat.img"; mkfs.fat --mbr=y -n FATSTICK "$W/fat.img" >/dev/null && FL=$(losetup -f -P --show "$W/fat.img") && sleep 1 &&
+		mount "$FL" "$W/e" && cp "$W/stick.key" "$W/e/k" || bad "(making the FAT stick)"
+	[ -b "${FL}p1" ] || bad "(no ${FL}p1)"
+	conv_key_dev "${FL}p1" /k - 0 "" >"$W/key"; rc=$?
+	umount "$W/e"; losetup -d "$FL"
+	[ "$rc" = 0 ] && [ -s "$W/key" ] && ok "a FAT stick mounted as a whole, asked for as its partition 1: read" || bad "the FAT stick (rc $rc)"
+	conv_key_dev "$SP1" /inside - 0 "" >"$W/key" && [ -s "$W/key" ] && ok "a link to a file on it is followed" || bad "a link on the stick"
+	conv_key_dev "$SP1" /keys/stick.key - 0 "" >"$W/key" && bad "a link out of the stick was followed" || ok "not followed (a file link)"
+	conv_key_dev "$SP1" /out/stick.key - 0 "" >"$W/key" && bad "a link out of the stick was followed" || ok "not followed (a directory link)"
+	losetup -d "${SP1%p1}"
+
+	echo "== (1.19.0) conv_fix and img_rebuild_all on the RAIDs: changed and made again, both disks alike, stopped"
+	md_all; vol_pass_set "$(vol_base 2:md)" "$PR"; md_off
+	: >"$LOG"
+	# (the partitions keep their numbers here: 2:md would become 5:md)
+	CONV_FIX=$(echo "$FIXED" | grep '^fix 1:md'); CONV_N=2
+	conv_fix >"$W/out" 2>&1; sed 's/^/    /' "$W/out"
+	mv "$W/my-install-convert.initramfs" "$W/list1"
+	CONV_FIX=$(echo "$FIXED" | grep '^fix 2:md'); CONV_N=99
+	conv_fix >"$W/out" 2>&1; sed 's/^/    /' "$W/out"
+	cat "$W/list1" >>"$W/my-install-convert.initramfs"
+	grep -q "^${P}1:md: /etc/mdadm/mdadm.conf$" "$W/my-install-convert.initramfs" && grep -q "^${P}2:md:luks:rvg/root: /etc/initramfs" "$W/my-install-convert.initramfs" &&
+		grep -q "^${P}2 (RAID, encrypted, LVM rvg/root): /etc/initramfs-tools" "$W/my-install-convert.changed" && ok "conv_fix changed them in there" || bad "conv_fix: $(cat "$W/my-install-convert.initramfs" "$W/my-install-convert.changed")"
+	none4 && ok "... all closed, the arrays stopped" || bad "... left: $(left4)"
+	img_rebuild_all >"$W/out" 2>&1; img_note | vol_human >>"$W/out"; sed 's/^/    /' "$W/out"
+	grep -q "^${P}1:md ok update-initramfs" "$W/my-install-convert.rebuilt" && ok "the initramfs of the Linux on md0 (its fstab: /dev/md0) made again" || bad "rebuild 1:md: $(cat "$W/my-install-convert.rebuilt"); $(tail -20 "$LOG")"
+	grep -q "^${P}2:md:luks:rvg/root ok update-initramfs" "$W/my-install-convert.rebuilt" && ok "... and of the one in LVM in LUKS" || bad "rebuild 2:md: $(cat "$W/my-install-convert.rebuilt"); $(tail -20 "$LOG")"
+	grep -q "the other system on ${P}1 (RAID) was made again" "$W/out" && ok "... the end's note names it" || bad "... the note"
+	none4 && ok "... all closed, the arrays stopped" || bad "... left: $(left4)"
+	md_all; sleep 1
+	mount -o ro,noload /dev/md0 "$R4"
+	grep -q "^/dev/md0$" "$R4/var/log/fake-md" && [ "$(cat "$R4/boot/initrd.img-6.1.0-pretend")" = "rebuilt RESUME=PARTUUID=5eed0005-05" ] &&
+		grep -q "devices=/dev/sda1,/dev/sdb2" "$R4/etc/mdadm/mdadm.conf" && ok "... its tool saw /dev/md0; the new initramfs" || bad "... inside md0: $(cat "$R4/var/log/fake-md" "$R4/boot/initrd.img-6.1.0-pretend")"
+	umount "$R4"
+	st=$("$MDBIN/mdadm" --detail /dev/md0 | sed -n 's/^ *State : //p')
+	echo check >/sys/block/md0/md/sync_action 2>/dev/null; for _ in $(seq 60); do [ "$(cat /sys/block/md0/md/sync_action)" = idle ] && break; sleep 1; done
+	mm=$(cat /sys/block/md0/md/mismatch_cnt); md_off
+	echo "    (state: $st, mismatches: $mm)"
+	case "$st" in clean*|active*) case "$st" in *degraded*) false ;; *) [ "$mm" = 0 ] ;; esac ;; *) false ;; esac && ok "... both disks have the same data" || bad "... the array: $st, mismatches $mm"
+
+	echo "== (1.19.0) a disk of the RAIDs missing: not put together, it says so, nothing changes"
+	losetup -d "$A5"; CONV_N=2; nopass; sync; before=$(cat "${P}1" "${P}2" | sha256sum)
+	printf '\n\n\n\n\n\n' >"$W/answers"
+	conv_check_others <"$W/answers" >"$W/out" 2>&1
+	grep -q "(${P}1 is part of a software RAID (RAID1 of 2 disks, \"pretend:0\") that is not looked at:" "$W/out" &&
+		grep -q "not all disks of its software RAID $MU0 are here" "$W/out" && ok "it says so" || bad "missing disk: $(cat "$W/out")"
+	[ ! -s "$W/my-install-convert.refs" ] && none4 && [ "$(cat "${P}1" "${P}2" | sha256sum)" = "$before" ] &&
+		ok "... nothing started or written" || bad "... $(left4)"
+	: >"$W/my-install-convert.rebuilt"; img_rebuild "${P}1:md" "" </dev/null >"$W/out" 2>&1
+	grep -q "fail: not all disks of its software RAID $MU0" "$W/my-install-convert.rebuilt" && ok "... its initramfs: not made again, says why" || bad "... $(cat "$W/my-install-convert.rebuilt")"
+	losetup -d "$A4"
+	PATH=$PATH_KEEP
 	P=${LOOP}p
 fi
 

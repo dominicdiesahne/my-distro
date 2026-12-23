@@ -1,0 +1,437 @@
+#!/usr/bin/python3 -I
+"""(1.19.0) Opens another Linux's LUKS2 volume with this computer's TPM chip
+or a FIDO2 security key, as that system does: my-install asks for it before
+it asks for the volume's passphrase. Run as root:
+
+    luks-token DEVICE [--pin | --fido2]
+
+It reads the volume's LUKS2 tokens (cryptsetup luksDump
+--dump-json-metadata) and asks the TPM for the key of each one it knows:
+
+  systemd-tpm2  systemd-cryptenroll --tpm2-device= (also --tpm2-with-pin)
+  clevis        clevis luks bind ... tpm2 (not Tang, not sss)
+  systemd-fido2 systemd-cryptenroll --fido2-device= (only with --fido2: the
+                key has to be plugged in; it blinks and wants to be touched)
+
+and writes the key (what cryptsetup takes as the passphrase) to its
+output. Exit code 0: a key; 1: none (why: a line per token on stderr, for
+the user); 4: the key needs the PIN set for it: run again with --pin and the
+PIN on stdin.
+
+A TPM gives a key bound to PCRs only when those have the values of that
+system's own start. PCRs 0-3 and 7 (the firmware and its settings, Secure
+Boot's state) are the same whatever a computer started with BIOS boots;
+4, 5 and 8-15 (the boot loader, the partition table, the kernel, its
+command line) are not, so a key bound to one of those never comes out
+here. Keys without PCRs (Clevis' default) always do. The policy is
+computed with this start's PCRs and compared to the key's own before the
+TPM is asked for it: nothing is tried that can't work, and a PIN isn't asked
+for in vain (wrong PINs lock a TPM). Not supported: a policy signed for a
+PCR value (--tpm2-public-key=, systemd-pcrlock), which is about PCR 11 or
+the start of that system.
+
+It talks to the kernel's TPM device itself (/dev/tpmrm0, which keeps the
+objects of its programs apart and frees them when it is closed): a dozen
+fields of eight commands, instead of the tpm2-tss and tpm2-tools packages.
+The key crosses the bus to a TPM chip of its own unencrypted, as with
+Clevis; systemd encrypts it.
+
+A security key computes the volume's key from a secret it keeps and the salt
+in the token (hmac-secret); libfido2's fido2-assert talks to it and asks for
+its PIN itself (on the terminal)."""
+import base64, ctypes, hashlib, hmac, json, os, struct, subprocess, sys
+
+DEVICE = '/dev/tpmrm0'
+
+# TPM 2.0 Library, part 2 (constants) and part 3 (commands)
+ALG = {'sha1': 0x0004, 'sha256': 0x000b, 'sha384': 0x000c, 'sha512': 0x000d}
+RH_OWNER, RH_NULL, RS_PW = 0x40000001, 0x40000007, 0x40000009
+CC_CREATE_PRIMARY, CC_LOAD, CC_UNSEAL, CC_START_SESSION = 0x131, 0x157, 0x15e, 0x176
+CC_POLICY_PCR, CC_POLICY_PASSWORD, CC_POLICY_DIGEST, CC_FLUSH = 0x17f, 0x18c, 0x189, 0x165
+
+
+class No(Exception):
+    """This token gives no key; the message says why"""
+
+
+class NeedPin(Exception):
+    pass
+
+
+def b2(data):
+    return struct.pack('>H', len(data)) + data
+
+
+def take2(data):
+    """A TPM2B at the start of data: its bytes, the rest"""
+    if len(data) < 2:
+        raise No('its token is damaged')
+    n = struct.unpack('>H', data[:2])[0]
+    if len(data) < 2 + n:
+        raise No('its token is damaged')
+    return data[2:2 + n], data[2 + n:]
+
+
+class Tpm:
+    """One TPM command at a time: command() returns the parameters of the
+    response, after its handle (self.handle) if it has one"""
+
+    def __init__(self):
+        self.fd = self.handle = None
+
+    def open(self):
+        try:
+            self.fd = os.open(DEVICE, os.O_RDWR | os.O_CLOEXEC)
+        except OSError:
+            raise No('no TPM chip was found in this computer') from None
+
+    def transfer(self, data):
+        os.write(self.fd, data)
+        return os.read(self.fd, 4096)
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+
+    def command(self, code, handles, params, auth=None, reply_handle=False):
+        """auth: a list of (session handle, its password), one per handle that needs one"""
+        area = b''
+        if auth is not None:
+            for h, pw in auth:
+                area += struct.pack('>I', h) + b2(b'') + b'\0' + b2(pw)
+            area = struct.pack('>I', len(area)) + area
+        body = b''.join(struct.pack('>I', h) for h in handles) + area + params
+        tag = 0x8001 if auth is None else 0x8002
+        try:
+            r = self.transfer(struct.pack('>HII', tag, 10 + len(body), code) + body)
+        except OSError as e:
+            raise No('the TPM chip did not answer (%s)' % e.strerror) from None
+        if len(r) < 10:
+            raise No('the TPM chip did not answer')
+        rc = struct.unpack('>I', r[6:10])[0]
+        if rc:
+            raise TpmError(rc)
+        r = r[10:]
+        if reply_handle:
+            self.handle = struct.unpack('>I', r[:4])[0]
+            r = r[4:]
+        if auth is not None:
+            n = struct.unpack('>I', r[:4])[0]
+            r = r[4:4 + n]
+        return r
+
+    def flush(self, handle):
+        try:
+            self.command(CC_FLUSH, [], struct.pack('>I', handle))
+        except (No, TpmError):
+            pass
+
+
+class TpmError(Exception):
+    def __init__(self, rc):
+        super().__init__('TPM error 0x%x' % rc)
+        self.rc = rc
+        # (a "format 1" code: the low 6 bits; 0x22 bad auth, 0x0e auth failure)
+        self.bad_auth = bool(rc & 0x80) and rc & 0x3f in (0x0e, 0x22)
+        self.lockout = rc == 0x921
+
+
+def primary_template(key, name_hash):
+    """The storage key tpm2-tools (Clevis) and systemd (before it used the
+    persistent one) make anew each time from the TPM's own seed"""
+    aes = struct.pack('>HHH', 0x0006, 128, 0x0043)             # AES-128, CFB
+    attrs = 0x00030072    # fixed, sensitiveDataOrigin, userWithAuth, restricted, decrypt
+    if key == 'ecc':
+        kind = 0x0023
+        params = aes + struct.pack('>HHH', 0x0010, 0x0003, 0x0010) + b2(b'') + b2(b'')   # P-256
+    elif key == 'rsa':
+        kind = 0x0001
+        params = aes + struct.pack('>HHI', 0x0010, 2048, 0) + b2(b'')
+    else:
+        raise No('its token names a TPM key of an unknown kind')
+    return struct.pack('>HHI', kind, ALG[name_hash], attrs) + b2(b'') + params
+
+
+def unseal(tpm, private, public, parent, key, name_hash, pcrs, bank, pin_auth):
+    """The secret sealed in the object private/public (TPM2B contents) under
+    the persistent key parent, or (None) the primary one made from key and
+    name_hash; its policy: the PCRs pcrs of bank, and the password
+    pin_auth() (None: no PIN)"""
+    if bank not in ALG or name_hash not in ALG:
+        raise No('its token names an unknown hash')
+    if len(public) < 10:
+        raise No('its token is damaged')
+    attrs = struct.unpack('>I', public[4:8])[0]
+    want, _ = take2(public[8:])
+    opened = []
+    tpm.open()
+    try:
+        if parent is None:
+            tpm.command(CC_CREATE_PRIMARY, [RH_OWNER], b2(b2(b'') + b2(b'')) + b2(primary_template(key, name_hash)) +
+                        b2(b'') + struct.pack('>I', 0), [(RS_PW, b'')], True)
+            parent = tpm.handle
+            opened.append(parent)
+        try:
+            tpm.command(CC_LOAD, [parent], b2(private) + b2(public), [(RS_PW, b'')], True)
+        except TpmError:
+            raise No('its key was not made with this TPM chip') from None
+        obj = tpm.handle
+        opened.append(obj)
+        # (userWithAuth and no PCRs: Clevis' default, an empty password)
+        if attrs & 0x40 and not pcrs and pin_auth is None:
+            session, password = RS_PW, b''
+        else:
+            tpm.command(CC_START_SESSION, [RH_NULL, RH_NULL], b2(os.urandom(16)) + b2(b'') + b'\x01' +
+                        struct.pack('>HH', 0x0010, ALG['sha256' if len(want) == 32 else name_hash]), None, True)
+            session, password = tpm.handle, b''
+            opened.append(session)
+            if pcrs:
+                bits = bytearray(3)
+                for n in pcrs:
+                    if not isinstance(n, int) or not 0 <= n < 24:
+                        raise No('its token is damaged')
+                    bits[n // 8] |= 1 << n % 8
+                tpm.command(CC_POLICY_PCR, [session], b2(b'') + struct.pack('>IHB', 1, ALG[bank], 3) + bytes(bits))
+            if pin_auth is not None:
+                # (its place in the policy is the one of PolicyAuthValue)
+                tpm.command(CC_POLICY_PASSWORD, [session], b'')
+            digest, _ = take2(tpm.command(CC_POLICY_DIGEST, [session], b''))
+            # (no policy at all: a digest of zeros)
+            if digest != want and (want or any(digest)):
+                raise No('its TPM chip gives the key only when that system itself starts%s' %
+                         (' (bound to PCR %s)' % ', '.join(map(str, sorted(pcrs))) if pcrs else ''))
+            if pin_auth is not None:
+                password = pin_auth()
+        try:
+            secret, _ = take2(tpm.command(CC_UNSEAL, [obj], b'', [(session, password)]))
+        except TpmError as e:
+            if e.lockout:
+                raise No('its TPM chip is locked for a while after wrong PINs') from None
+            if e.bad_auth:
+                raise No('its TPM chip did not take that PIN') from None
+            raise
+        return secret
+    finally:
+        for h in reversed(opened):
+            tpm.flush(h)
+
+
+def argon2id(token, pin, salt):
+    """64 bytes from a PIN (its costs in the token, the memory in bytes)"""
+    a = ctypes.CDLL('libargon2.so.1')         # (cryptsetup's)
+    out = ctypes.create_string_buffer(64)
+    u32, size = ctypes.c_uint32, ctypes.c_size_t
+    cost, memory, lanes = (int(token['tpm2_argon2id_' + x]) for x in ('iterations', 'memcost', 'lanes'))
+    if memory > os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE'):
+        raise No('there is not enough memory to check its PIN')
+    rc = a.argon2id_hash_raw(u32(cost), u32(memory // 1024), u32(lanes), pin, size(len(pin)), salt, size(len(salt)),
+                             out, size(64))
+    if rc:
+        raise No('there is not enough memory to check its PIN' if rc == -22 else 'its token is damaged')
+    return out.raw
+
+
+def systemd_tpm2(token, tpm, pin):
+    def one(name):
+        # (a list of several: a key split over several policies, systemd 257)
+        v = token.get(name)
+        if isinstance(v, list):
+            if len(v) != 1:
+                raise No('its key is bound to the start of that system in several parts')
+            v = v[0]
+        return v
+    if token.get('tpm2_pubkey') and token.get('tpm2_pubkey_pcrs') or token.get('tpm2_pcrlock'):
+        raise No('its TPM chip gives the key only when that system itself starts (a signed policy)')
+    blob = base64.b64decode(one('tpm2-blob') or '', validate=True)
+    private, rest = take2(blob)
+    public, rest = take2(rest)
+    if any(rest):
+        raise No('its key was made for the TPM chip from outside (--tpm2-device-key=), which is not supported')
+    parent = None
+    if token.get('tpm2_srk'):
+        # (tpm2-tss' ESYS_TR_Serialize: the handle of the persistent key first)
+        srk = base64.b64decode(token['tpm2_srk'], validate=True)
+        if len(srk) < 4 or srk[0] != 0x81:
+            raise No('its token is damaged')
+        parent = struct.unpack('>I', srk[:4])[0]
+    if token.get('tpm2_fido2'):
+        raise No('it opens only with a security key and the TPM chip together')
+    pin_auth, lock = None, []
+    if token.get('tpm2-pin'):
+        def pin_auth():
+            if pin is None:
+                raise NeedPin
+            p = pin
+            if token.get('tpm2_salt'):
+                salt = base64.b64decode(token['tpm2_salt'], validate=True)
+                if 'tpm2_argon2id_memcost' in token:
+                    # (newer versions of systemd: half of it is the TPM's
+                    # password, the other half goes into the key)
+                    k = argon2id(token, p, salt)
+                    lock.append(k[:32])
+                    p = base64.b64encode(k[32:])
+                else:
+                    p = base64.b64encode(hashlib.pbkdf2_hmac('sha256', p, salt, 10000))
+            return hashlib.sha256(p).digest().rstrip(b'\0')
+    secret = unseal(tpm, private, public, parent, token.get('tpm2-primary-alg', 'ecc'), 'sha256',
+                    token.get('tpm2-pcrs') or [], token.get('tpm2-pcr-bank') or 'sha256', pin_auth)
+    if lock:
+        # HKDF-SHA256 (RFC 5869), one block
+        prk = hmac.digest(secret, lock[0], 'sha256')
+        secret = hmac.digest(prk, b'systemd-tpm2-argon2id-lock\x01', 'sha256')
+    return base64.b64encode(secret)
+
+
+def b64url(text):
+    if not isinstance(text, str):
+        raise No('its token is damaged')
+    return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+
+
+def aes_gcm_open(key, iv, aad, data, tag):
+    """AES-256-GCM (Python has none of its own): OpenSSL's libcrypto"""
+    if len(key) != 32 or len(tag) != 16 or not iv:
+        raise No('its token is damaged')
+    c = ctypes.CDLL('libcrypto.so.3')
+    c.EVP_CIPHER_CTX_new.restype = c.EVP_aes_256_gcm.restype = ctypes.c_void_p
+    ctx = ctypes.c_void_p(c.EVP_CIPHER_CTX_new())
+    out = ctypes.create_string_buffer(len(data) + 16)
+    n = ctypes.c_int(0)
+    try:
+        ok = (c.EVP_DecryptInit_ex(ctx, ctypes.c_void_p(c.EVP_aes_256_gcm()), None, None, None) == 1 and
+              c.EVP_CIPHER_CTX_ctrl(ctx, 0x9, len(iv), None) == 1 and
+              c.EVP_DecryptInit_ex(ctx, None, None, key, iv) == 1 and
+              c.EVP_DecryptUpdate(ctx, None, ctypes.byref(n), aad, len(aad)) == 1 and
+              c.EVP_DecryptUpdate(ctx, out, ctypes.byref(n), data, len(data)) == 1 and
+              c.EVP_CIPHER_CTX_ctrl(ctx, 0x11, 16, ctypes.create_string_buffer(tag, 16)) == 1)
+        got = n.value
+        if not ok or c.EVP_DecryptFinal_ex(ctx, ctypes.create_string_buffer(16), ctypes.byref(n)) != 1:
+            raise No('the key from the TPM chip does not open its token')
+        return out.raw[:got]
+    finally:
+        c.EVP_CIPHER_CTX_free(ctx)
+
+
+def clevis(token, tpm, pin):
+    """A Clevis token: a JWE whose key the pin (tpm2) gives"""
+    jwe = token.get('jwe') or {}
+    head = json.loads(b64url(jwe.get('protected')))
+    what = head.get('clevis', {})
+    kind = what.get('pin')
+    if kind == 'tang':
+        raise No('Clevis gets its key from a Tang server on the network, which is not supported')
+    if kind != 'tpm2':
+        raise No('Clevis opens it in a way that is not supported (%s)' % (kind if kind in ('sss', 'pkcs11', 'null') else 'unknown'))
+    if head.get('alg') != 'dir' or head.get('enc') != 'A256GCM' or 'zip' in head:
+        raise No('Clevis encrypted its key in an unknown way')
+    t = what.get('tpm2') or {}
+    private, _ = take2(b64url(t.get('jwk_priv')))
+    public, _ = take2(b64url(t.get('jwk_pub')))
+    ids = t.get('pcr_ids') or ''
+    pcrs = [int(x) for x in (ids if isinstance(ids, list) else str(ids).split(',')) if str(x).strip()]
+    jwk = json.loads(unseal(tpm, private, public, None, t.get('key', 'ecc'), t.get('hash', 'sha256'), pcrs,
+                            t.get('pcr_bank') or 'sha1', None))
+    return aes_gcm_open(b64url(jwk.get('k')), b64url(jwe.get('iv')), jwe['protected'].encode(),
+                        b64url(jwe.get('ciphertext')), b64url(jwe.get('tag')))
+
+
+def systemd_fido2(token):
+    """The key from the first plugged-in security key that has it"""
+    def text(name, value):
+        # (one line each in fido2-assert's input)
+        if not isinstance(value, str) or not value or not value.isprintable():
+            raise No('its token is damaged')
+        return value + '\n'
+    # the client data's hash (systemd: 32 zero bytes), the relying party, the
+    # credential, the salt
+    ask = (base64.b64encode(bytes(32)).decode() + '\n' + text('rp', token.get('fido2-rp', 'io.systemd.cryptsetup')) +
+           text('credential', token.get('fido2-credential')) + text('salt', token.get('fido2-salt')))
+    args = ['-t', 'up=%s' % str(bool(token.get('fido2-up-required', True))).lower()]
+    # (with the PIN or a fingerprint the key's secret is another one: only
+    # when the token says so)
+    if token.get('fido2-clientPin-required', True):
+        args += ['-t', 'pin=true']
+    if token.get('fido2-uv-required', False):
+        args += ['-t', 'uv=true']
+    try:
+        r = subprocess.run(['fido2-token', '-L'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        keys = [line.split(': ')[0] for line in r.stdout.decode(errors='replace').splitlines()]
+        keys = [k for k in keys if k.startswith('/dev/hidraw')]
+        if not keys:
+            raise No('no security key is plugged in')
+        for k in keys:
+            r = subprocess.run(['fido2-assert', '-G', '-h'] + args + [k], input=ask.encode(), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=90)
+            # client data hash, relying party, authenticator data, signature, the secret
+            lines = r.stdout.decode(errors='replace').split()
+            if r.returncode == 0 and len(lines) >= 5:
+                secret = base64.b64decode(lines[-1], validate=True)
+                if len(secret) == 32:
+                    return base64.b64encode(secret)
+    except FileNotFoundError:
+        raise No('this system has no program for security keys') from None
+    except subprocess.TimeoutExpired:
+        raise No('the security key was not touched in time') from None
+    raise No('the security key did not give the key (another one than it was set up with, or a wrong PIN)')
+
+
+KINDS = {'systemd-tpm2': systemd_tpm2, 'clevis': clevis}
+
+
+def token_key(token, pin):
+    """The key a token gives; No (why not) or NeedPin"""
+    if token['type'] == 'systemd-fido2':
+        try:
+            return systemd_fido2(token)
+        except (ValueError, TypeError):
+            raise No('its token is damaged or of a newer kind') from None
+    tpm = Tpm()
+    try:
+        return KINDS[token['type']](token, tpm, pin)
+    except TpmError as e:
+        raise No('the TPM chip refused (%s)' % e) from None
+    except (ValueError, KeyError, TypeError, AttributeError, struct.error):
+        raise No('its token is damaged or of a newer kind') from None
+    finally:
+        tpm.close()
+
+
+def main():
+    args = sys.argv[1:]
+    with_pin = '--pin' in args
+    kinds = ['systemd-fido2'] if '--fido2' in args else list(KINDS)
+    args = [a for a in args if a not in ('--pin', '--fido2')]
+    if len(args) != 1 or not args[0].startswith('/'):
+        sys.exit('usage: luks-token DEVICE [--pin | --fido2]')
+    r = subprocess.run(['cryptsetup', 'luksDump', '--dump-json-metadata', args[0]],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        tokens = json.loads(r.stdout)['tokens']
+    except (ValueError, KeyError):
+        sys.exit(1)                     # (LUKS1, or no LUKS)
+    pin = None
+    if with_pin:
+        pin = sys.stdin.buffer.readline().rstrip(b'\n')
+    need_pin, why = False, []
+    for _, token in sorted(tokens.items()):
+        if token.get('type') not in kinds or not token.get('keyslots'):
+            continue
+        try:
+            key = token_key(token, pin)
+        except NeedPin:
+            need_pin = True
+        except No as e:
+            if str(e) not in why:
+                why.append(str(e))
+        else:
+            sys.stdout.buffer.write(key)
+            return 0
+    if need_pin:
+        return 4
+    for w in why:
+        print(w, file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
