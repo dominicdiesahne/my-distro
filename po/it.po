@@ -2291,6 +2291,14 @@ msgid "Browse mode"
 msgstr "Modalità navigazione"
 
 #, c-format
+msgid "Close %s and open it again, so that the screen reader can read it"
+msgstr "Chiudi %s e riaprilo, così lo screen reader può leggerlo"
+
+#, c-format
+msgid "The screen reader can't read %s: it starts without its accessibility switch"
+msgstr "Lo screen reader non può leggere %s: si avvia senza la sua opzione di accessibilità"
+
+#, c-format
 msgid "Restarting %s for the screen reader"
 msgstr "Riavvio di %s per il lettore di schermo"
 

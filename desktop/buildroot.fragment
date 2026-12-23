@@ -387,6 +387,8 @@ BR2_PACKAGE_LINUX_TOOLS_PERF=y
 # audit system reports (logins, changes to passwords and sudo rules) to
 # /var/lib/audit/audit.log.
 BR2_PACKAGE_BUBBLEWRAP=y
+# 1.19.0: the filter between a sandbox and the accessibility bus (a11y-start)
+BR2_PACKAGE_XDG_DBUS_PROXY=y
 BR2_PACKAGE_AUDIT=y
 
 # Semantic search reads the text of PDFs with pdftotext (poppler)

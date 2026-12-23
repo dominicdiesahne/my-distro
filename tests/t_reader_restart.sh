@@ -32,6 +32,10 @@
 # --cwd, its marks, the accessibility bus while the reader runs.
 # 1.18.0: a restarted process' XAUTHORITY is the reader's (the sandbox's
 # names a copy only the sandbox has).
+# 1.19.0: the bus' filter of a sandbox (xdg-dbus-proxy) led back to its
+# sandbox and the programs in it, a sandbox that has the bus anyway
+# (MY_A11Y_BUS), an Electron program looked at once, and never restarted in
+# a circle. (The filter itself: tests/t_a11y_bus.sh.)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$HERE/..
@@ -134,6 +138,32 @@ int main(int argc, char **argv)
 		printf("%s\n", j);
 		g_free(j);
 		g_strfreev(v);
+	} else if (argc >= 3 && !strcmp(argv[1], "box")) {
+		printf("%d\n", (int)filter_box((pid_t)atoi(argv[2])));
+	} else if (argc >= 4 && !strcmp(argv[1], "inbox")) {
+		printf("%d\n", in_box((pid_t)atoi(argv[2]), (pid_t)atoi(argv[3])));
+	} else if (argc >= 5 && !strcmp(argv[1], "active")) {
+		/* is the program with PID on the bus the one of a window that names PID 3? 4? */
+		active_pid = (pid_t)atoi(argv[3]);
+		printf("%d", is_active_program((guint)atoi(argv[2])));
+		printf("%d", is_active_program((guint)atoi(argv[2])));   /* (as it is remembered) */
+		active_pid = (pid_t)atoi(argv[4]);
+		printf("%d\n", is_active_program((guint)atoi(argv[2])));
+	} else if (argc >= 3 && !strcmp(argv[1], "reads")) {
+		int reads = 0;
+
+		g_free(sandbox_mark((pid_t)atoi(argv[2]), &reads));
+		printf("%d\n", reads);
+	} else if (argc >= 3 && !strcmp(argv[1], "look")) {
+		printf("%d", first_look((pid_t)atoi(argv[2])));
+		printf("%d", first_look((pid_t)atoi(argv[2])));
+		printf("%d\n", first_look(getpid()));
+	} else if (argc >= 2 && !strcmp(argv[1], "circle")) {
+		printf("%d", may_restart("/opt/a/a", 0));   /* the first time */
+		printf("%d", may_restart("/opt/a/a", 0));   /* back without the switch */
+		printf("%d", may_restart("/opt/b/b", 0));   /* another program */
+		may_restart("/opt/a/a", 1);                  /* seen with the switch */
+		printf("%d\n", may_restart("/opt/a/a", 0));
 	} else if (argc >= 3 && !strcmp(argv[1], "treepty")) {
 		printf("%d\n", tree_holds_pty((pid_t)atoi(argv[2])));
 	} else if (argc >= 2 && !strcmp(argv[1], "tell")) {
@@ -508,13 +538,67 @@ case $out in *"--bind $W/sb/home/.local/share/my-sandbox/tool.py $W/sb/home "*"M
 	*) bad "my-sandbox --as --cwd ($out)" ;; esac
 same "my-sandbox --as: not a path (2)" "$(sbx --as a/b /bin/true >/dev/null; echo $?)" 2
 same "my-sandbox --as: not a hidden name (2)" "$(sbx --as .x /bin/true >/dev/null; echo $?)" 2
-case $(sbx /bin/echo hi) in *MY_READER_RUNS*) bad "my-sandbox: the reader's bus without the reader" ;; *) ok "my-sandbox: no accessibility bus while the reader doesn't run" ;; esac
+case $(sbx /bin/echo hi) in *MY_READER_RUNS*) bad "my-sandbox: says the reader runs without it" ;; *) ok "my-sandbox: doesn't say the reader runs while it doesn't" ;; esac
+cp "$SRC/desktop/overlay/usr/lib/my-distro/a11y-start" "$W/sb/a11y-start"
+sed "s#^A11Y=.*#A11Y=$W/sb/a11y-start#" "$SRC/desktop/overlay/usr/bin/my-sandbox" > "$W/sb/my-sandbox"
 sleep 60 & RP=$!
 PIDS="$PIDS $RP"
 echo "$RP" > "$W/sb/run/my-reader.pid"
-out=$(sbx /bin/echo hi)
-case $out in *"--ro-bind $W/sb/run/at-spi $W/sb/run/at-spi "*"--setenv MY_READER_RUNS 1 "*"QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1"*"GTK2_MODULES gail:atk-bridge"*) ok "... while it runs: the bus' socket, MY_READER_RUNS, Qt's and GTK 2's switches" ;;
+out=$(HOME=$W/sb/home XDG_RUNTIME_DIR=$W/sb/run DISPLAY='' PATH=$W/sb/stub:$PATH sh "$W/sb/my-sandbox" /bin/echo hi 2>&1)
+case $out in *"--setenv MY_READER_RUNS 1 "*) ok "... while it runs: MY_READER_RUNS" ;;
 	*) bad "my-sandbox with the reader running ($out)" ;; esac
+
+# --- (1.19.0) the bus' filter of a sandbox, a child of its bubblewrap
+# (pretend ones: python3 named so)
+python3 - "$PY" <<'EOF' &
+import subprocess, sys
+py = sys.argv[1]
+child = ('import subprocess, sys, time; py = sys.argv[1]; '
+         'subprocess.Popen(["xdg-dbus-proxy", "-c", "import time; time.sleep(60)", "box-filter"], executable=py); '
+         'subprocess.Popen([py, "-c", "import time; time.sleep(60)", "box-program"], executable=py); time.sleep(60)')
+subprocess.Popen(['bwrap', '-c', child, py, '--setenv', 'MY_RUN_SANDBOX', 'permissions',
+                  '--setenv', 'MY_A11Y_BUS', '1', 'box-itself'], executable=py).wait()
+EOF
+PIDS="$PIDS $!"
+(exec -a xdg-dbus-proxy "$PY" -c 'import time; time.sleep(60)' box-other) & PIDS="$PIDS $!"
+sleep 2
+last_word() {
+	for d in /proc/[0-9]*; do
+		case "$({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null)" in *" $1 ") echo "${d#/proc/}" ;; esac
+	done
+}
+BX=$(last_word box-itself) BF=$(last_word box-filter) BP=$(last_word box-program) BO=$(last_word box-other)
+if [ -z "$BX" ] || [ -z "$BF" ] || [ -z "$BP" ] || [ -z "$BO" ]; then
+	bad "the filter's test processes didn't start"
+else
+	same "(1.19.0) a filter leads to its sandbox's bubblewrap" "$("$W/t" box "$BF")" "$BX"
+	same "... not a program with another name" "$("$W/t" box "$BP")" 0
+	same "... not a filter of somebody else's (no bubblewrap above it)" "$("$W/t" box "$BO")" 0
+	same "... the program is in that sandbox" "$("$W/t" inbox "$BP" "$BX")" 1
+	same "... another isn't" "$("$W/t" inbox "$BO" "$BX")" 0
+	same "... a sandbox marked MY_A11Y_BUS has the bus: no restart" "$("$W/t" reads "$BP")" 1
+fi
+# a window names the PID in the sandbox: found through the filter (a real
+# PID namespace: user namespaces needed)
+if unshare -Urpf --mount-proc true 2>/dev/null; then
+	python3 - "$PY" <<'EOF' &
+import subprocess, sys
+py = sys.argv[1]
+child = ('import subprocess, sys, time; py = sys.argv[1]; '
+         'subprocess.Popen(["xdg-dbus-proxy", "-c", "import time; time.sleep(60)", "ns-filter"], executable=py); '
+         'subprocess.Popen(["unshare", "-Urpf", "--kill-child", "--mount-proc", py, "-c", "import time; time.sleep(60)", "ns-program"]); time.sleep(60)')
+subprocess.Popen(['bwrap', '-c', child, py], executable=py).wait()
+EOF
+	PIDS="$PIDS $!"
+	sleep 2
+	NF=$(last_word ns-filter)
+	same "a window that names a PID in the sandbox (1) is the filter's program's, one with another (7777) isn't" \
+		"$("$W/t" active "$NF" 1 7777)" 110
+else
+	echo "SKIP a window's PID in a sandbox (user namespaces needed)"
+fi
+same "an Electron program is looked at once, another one again" "$("$W/t" look "$$")" 101
+same "... started again once, not in a circle; again when it came back with its switch" "$("$W/t" circle)" 1011
 
 echo
 if [ "$FAILS" = 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi

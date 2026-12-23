@@ -96,7 +96,7 @@
 
 static Display *dpy;
 static Window root;
-static Atom a_active, a_name, a_utf8, a_reader, a_pid;
+static Atom a_active, a_name, a_utf8, a_reader, a_pid, a_clients;
 static Window last_active;
 static pid_t speaker;            /* the running espeak | aplay, its own group */
 static char voice[32] = "en";
@@ -819,16 +819,85 @@ static int inner_pid(guint pid)
 	return r;
 }
 
+static pid_t parent_of(pid_t pid);
+static char *program_name(pid_t pid);
+
+/* (1.19.0) A program in a sandbox of my-run's or my-sandbox's reaches the
+ * accessibility bus through a filter (xdg-dbus-proxy, a11y-start), so the bus
+ * names the filter's PID. The filter is a child of the sandbox's bubblewrap:
+ * its PID, or 0 if PID is no such filter */
+static pid_t filter_box(pid_t pid)
+{
+	char *name = program_name(pid);
+	pid_t box = 0;
+
+	if (name && !strcmp(name, "xdg-dbus-proxy")) {
+		g_free(name);
+		box = parent_of(pid);
+		name = box > 1 ? program_name(box) : NULL;
+		if (!name || strcmp(name, "bwrap"))
+			box = 0;
+	}
+	g_free(name);
+	return box;
+}
+
+/* (1.19.0) Is process PID below BOX (in the sandbox of that bubblewrap)? */
+static int in_box(pid_t pid, pid_t box)
+{
+	for (int depth = 0; depth < 24 && pid > 1; depth++)
+		if ((pid = parent_of(pid)) == box)
+			return 1;
+	return 0;
+}
+
+/* (1.19.0) Has the sandbox of bubblewrap BOX a process with the PID INNER in
+ * there? */
+static int box_has(pid_t box, int inner)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+	int r = 0;
+
+	while (d && !r && (de = readdir(d))) {
+		int pid = atoi(de->d_name);
+
+		r = pid > 0 && inner_pid((guint)pid) == inner && in_box(pid, box);
+	}
+	if (d)
+		closedir(d);
+	return r;
+}
+
 /* (1.9.0) Is the program AT-SPI says is PID (the bus knows the PID as the
  * system sees it) the active window's? A program in a sandbox (bubblewrap
  * gives it a PID namespace of its own) names its window with its PID in
- * there (inner_pid). */
+ * there (inner_pid). (1.19.0) PID may be a sandbox's filter: then a program
+ * in that sandbox has the window's PID in there (looked for once for each
+ * filter and active window: this is asked for every key in a text) */
 static int is_active_program(guint pid)
 {
+	static struct { guint pid; pid_t active; Window win; int yes; } known[8];
+	static unsigned int next;
+	pid_t box;
+
 	if (active_pid <= 0 || pid == 0 || pid == (guint)-1)
 		return 0;
 	if (pid == (guint)active_pid)
 		return 1;
+	for (size_t i = 0; i < G_N_ELEMENTS(known); i++)
+		if (known[i].pid == pid && known[i].active == active_pid && known[i].win == last_active)
+			return known[i].yes;
+	if ((box = filter_box((pid_t)pid))) {
+		int yes = box_has(box, (int)active_pid);
+		unsigned int i = next++ % G_N_ELEMENTS(known);
+
+		known[i].pid = pid;
+		known[i].active = active_pid;
+		known[i].win = last_active;
+		known[i].yes = yes;
+		return yes;
+	}
 	return inner_pid(pid) == (int)active_pid;
 }
 
@@ -3477,6 +3546,8 @@ static int is_browser(Window w)
 	return r;
 }
 
+static void windows_changed(void);
+
 static void active_window_changed(void)
 {
 	Atom type;
@@ -3612,6 +3683,8 @@ static gboolean on_x(GIOChannel *ch, GIOCondition c, gpointer d)
 			continue;
 		if (e.xproperty.atom == a_active) {
 			active_window_changed();
+		} else if (e.xproperty.atom == a_clients) {
+			windows_changed();         /* (1.19.0) */
 		} else if (e.xproperty.atom == a_reader) {
 			char *t = x_text(root, a_reader);
 
@@ -3978,7 +4051,10 @@ static int was_enabled = -1;
  * Chromium in another mount namespace and starts it again the same way:
  * /usr/bin/chromium (the guard, my-run: your permissions put it back in
  * its sandbox) or my-sandbox with its options. A sandbox without the mark
- * (another program's) still isn't: the reader asks you to start it again. */
+ * (another program's) still isn't: the reader asks you to start it again.
+ * 1.19.0: only for a Chromium that isn't on the bus or doesn't give its
+ * pages when asked: see "Chromium and Electron programs that need no
+ * restart". */
 
 #ifndef CHROMIUM_EXE                    /* (other paths: for trying it outside my-distro) */
 #define CHROMIUM_EXE   "/usr/lib/chromium/chromium"     /* the program */
@@ -4062,7 +4138,8 @@ static char *program_name(pid_t pid)
  * command line; the processes of a sandbox are its children, bubblewrap's
  * own init in its PID namespace and the bubblewrap my-run started.
  * (1.10.0) *READS (if not NULL): 1 if the sandbox was made while the reader
- * ran ("--setenv MY_READER_RUNS 1": it has the accessibility bus' socket).
+ * ran ("--setenv MY_READER_RUNS 1": it has the accessibility bus' socket),
+ * (1.19.0) or has the bus anyway (MY_A11Y_BUS: a11y-start).
  * (1.16.0) bwrap_setenv: the same for another KEY (MY_RUN_PROGRAM) */
 static char *bwrap_setenv(pid_t pid, const char *key, int *reads);
 
@@ -4101,7 +4178,7 @@ static char *bwrap_setenv(pid_t pid, const char *key, int *reads)
 					continue;
 				v = k + kn + 1;
 				vn = (gsize)(v - data) < len ? strlen(v) : 0;
-				if (!strcmp(k, "MY_READER_RUNS")) {
+				if (!strcmp(k, "MY_READER_RUNS") || !strcmp(k, "MY_A11Y_BUS")) {
 					if (reads && vn)
 						*reads = 1;
 					continue;
@@ -4216,7 +4293,8 @@ static gboolean restart_step(gpointer data)
  * bus only so, or when org.a11y.Status says so as it starts. my-run sets the
  * same in the sandboxes it makes while the reader runs; other programs
  * don't mind them. (1.16.0) And GTK 2's: GTK2_MODULES=gail:atk-bridge (see
- * gtk2_bridge). ENVP (taken; NULL: the reader's): the environment to start
+ * gtk2_bridge). (1.19.0) ACCESSIBILITY_ENABLED as the session has it (Chromium
+ * and Electron programs then can be asked, see ask_chromiums). ENVP (taken; NULL: the reader's): the environment to start
  * it with, the process' own for a script (process_environ) */
 static int restart(pid_t pid, char **argv, char *cwd, char **envp)
 {
@@ -4225,7 +4303,7 @@ static int restart(pid_t pid, char **argv, char *cwd, char **envp)
 	r->pid = pid;
 	r->argv = argv;
 	r->cwd = cwd;
-	r->envp = g_environ_unsetenv(envp ? envp : g_get_environ(), "ACCESSIBILITY_ENABLED");
+	r->envp = g_environ_setenv(envp ? envp : g_get_environ(), "ACCESSIBILITY_ENABLED", "1", TRUE);
 	r->envp = g_environ_setenv(r->envp, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1", TRUE);
 	r->envp = g_environ_setenv(r->envp, "QT_ACCESSIBILITY", "1", TRUE);
 	r->envp = g_environ_setenv(r->envp, "GTK2_MODULES", "gail:atk-bridge", TRUE);
@@ -4239,7 +4317,11 @@ static int restart(pid_t pid, char **argv, char *cwd, char **envp)
 
 /* --- Programs that were open before the reader (1.10.0) ------------------------------- */
 
-/* Other programs in a sandbox of my-run's (Settings, Permissions) or
+/* (1.19.0: a sandbox has the accessibility bus from its start, through a
+ * filter: usr/lib/my-distro/a11y-start, MY_A11Y_BUS in bubblewrap's command
+ * line. What follows is for those without it: from before the update, or
+ * whose filter didn't start.)
+ * Other programs in a sandbox of my-run's (Settings, Permissions) or
  * my-sandbox's had the same trouble as Chromium until now: a sandbox made
  * before the reader runs lacks the accessibility bus' socket, so a GTK
  * program in it can't tell the reader anything, not even after the reader
@@ -4992,7 +5074,7 @@ static char **process_environ(pid_t pid)
 {
 	static const char *const drop[] = {
 		"MY_RUN_SANDBOX=", "MY_RUN_PROGRAM=", "MY_READER_RUNS=", "AT_SPI_BUS_ADDRESS=", "MY_GUARD_ALSO=",
-		"MY_SANDBOX_PROGRAM=", "XAUTHORITY=",
+		"MY_SANDBOX_PROGRAM=", "XAUTHORITY=", "MY_A11Y_BUS=",
 	};
 	const char *xa = getenv("XAUTHORITY");
 	char path[64], *data = NULL;
@@ -5310,9 +5392,276 @@ static int under_bwrap(pid_t pid)
 	return 0;
 }
 
+/* --- Chromium and Electron programs that need no restart (1.19.0) ------------------------ */
+
+/* Chromium, and what is made with it (Electron), decides as it starts whether
+ * it goes to the accessibility bus at all: with ACCESSIBILITY_ENABLED=1
+ * (atk_util_auralinux.cc, ShouldEnableAccessibility; Electron uses the same
+ * code) it does. Its windows are on the bus then, but not yet its pages: it
+ * makes those only for a program that asks for what a screen reader asks
+ * for, a window's attributes or relations (ax_platform_node_auralinux.cc,
+ * AtkGetAttributes: "Enables AX mode ... Orca does, which is why it's a good
+ * signal"). The reader never did, so until 1.18.0 it took Chromium for a
+ * program that has to be started again. Now the session has that variable
+ * from its start (session-env; my-run's and my-sandbox's sandboxes too), and
+ * the reader asks each such program: as it is switched on, and later as
+ * windows open. The pages come a moment later, nothing is lost. Only one
+ * that isn't on the bus (started without the variable), or whose pages don't
+ * come within PAGE_TRIES looks, 4 s apart, is started again as before.
+ * Newer ones (tried: Chromium 156) describe the pages without their lines
+ * then (a wrapped paragraph or text field is read as one line), except for
+ * the one screen reader they know: they look for a process of the user with
+ * the word "orca" in its command line (DiscoverOrca in browser_accessibility_
+ * state_impl_auralinux.cc). So the reader runs as "my-reader orca" (main),
+ * and bubblewrap, which is all of it that a sandbox sees, has the word in its
+ * command line (a11y-start). */
+#define PAGE_TRIES 8
+
+enum { WAITS = 1, READS, NO_PAGES };    /* a program that was asked */
+static GHashTable *asked;               /* its PID on the bus -> one of those, looks << 4 */
+
+/* The looks of restart_browsers at the programs: as the reader is switched
+ * on; only at those that were asked and show no pages; only at Electron
+ * programs, as windows open */
+enum { AT_START, AFTER_ASKING, NEW_WINDOWS };
+static gboolean restart_browsers(gpointer pass);
+
+/* Does APP show a page (a web document)? */
+static int has_page(AtspiAccessible *app)
+{
+	GQueue todo = G_QUEUE_INIT;
+	int found = 0, looked = 0;
+
+	g_queue_push_tail(&todo, g_object_ref(app));
+	while (!g_queue_is_empty(&todo)) {
+		AtspiAccessible *a = g_queue_pop_head(&todo);
+
+		if (!found && ++looked < 1500) {
+			if (atspi_accessible_get_role(a, NULL) == ATSPI_ROLE_DOCUMENT_WEB) {
+				found = 1;
+			} else {
+				int n = atspi_accessible_get_child_count(a, NULL);
+
+				for (int i = 0; i < n; i++) {
+					AtspiAccessible *c = atspi_accessible_get_child_at_index(a, i, NULL);
+
+					if (c)
+						g_queue_push_tail(&todo, c);
+				}
+			}
+		}
+		g_object_unref(a);
+	}
+	return found;
+}
+
+/* Those that were asked: are their pages there? */
+static gboolean look_for_pages(gpointer d);
+
+/* Asks the programs on the bus that are Chromium's (their toolkit's name) and
+ * weren't asked yet. Whatever program it is: also one made with Chromium
+ * another way than Electron's */
+static void ask_chromiums(void)
+{
+	static guint timer;
+	AtspiAccessible *desk = atspi_get_desktop(0);
+	int n = desk ? atspi_accessible_get_child_count(desk, NULL) : 0, new = 0;
+
+	if (!asked)
+		asked = g_hash_table_new(g_direct_hash, g_direct_equal);
+	for (int i = 0; i < n; i++) {
+		AtspiAccessible *app = atspi_accessible_get_child_at_index(desk, i, NULL);
+		guint pid = app ? atspi_accessible_get_process_id(app, NULL) : 0;
+		char *kit = NULL;
+
+		if (app && pid && pid != (guint)-1 && !g_hash_table_contains(asked, GUINT_TO_POINTER(pid)) &&
+		    (kit = atspi_accessible_get_toolkit_name(app, NULL)) && !strcmp(kit, "Chromium")) {
+			int m = atspi_accessible_get_child_count(app, NULL);
+
+			for (int j = 0; j < m; j++) {
+				AtspiAccessible *w = atspi_accessible_get_child_at_index(app, j, NULL);
+				GHashTable *at = w ? atspi_accessible_get_attributes(w, NULL) : NULL;
+
+				if (at)
+					g_hash_table_unref(at);
+				if (w)
+					g_object_unref(w);
+			}
+			/* (no window yet: the next time) */
+			if (m > 0) {
+				g_hash_table_insert(asked, GUINT_TO_POINTER(pid), GINT_TO_POINTER(WAITS));
+				new = 1;
+			}
+		}
+		g_free(kit);
+		if (app)
+			g_object_unref(app);
+	}
+	if (desk)
+		g_object_unref(desk);
+	if (new) {
+		if (timer)
+			g_source_remove(timer);
+		timer = g_timeout_add_seconds(4, look_for_pages, &timer);
+	}
+}
+
+static gboolean look_for_pages(gpointer d)
+{
+	AtspiAccessible *desk = atspi_get_desktop(0);
+	int n = desk ? atspi_accessible_get_child_count(desk, NULL) : 0, waits = 0, none = 0;
+	GHashTableIter it;
+	gpointer key, val;
+
+	for (int i = 0; i < n; i++) {
+		AtspiAccessible *app = atspi_accessible_get_child_at_index(desk, i, NULL);
+		guint pid = app ? atspi_accessible_get_process_id(app, NULL) : 0;
+		int v = pid ? GPOINTER_TO_INT(g_hash_table_lookup(asked, GUINT_TO_POINTER(pid))) : 0;
+
+		if ((v & 15) == WAITS) {
+			int looks = (v >> 4) + 1;
+
+			if (has_page(app)) {
+				g_hash_table_insert(asked, GUINT_TO_POINTER(pid), GINT_TO_POINTER(READS));
+				/* (its window in front is said again, now with what has
+				 * the focus) */
+				if (is_active_program(pid)) {
+					last_active = None;
+					active_window_changed();
+				}
+			} else if (looks < PAGE_TRIES) {
+				g_hash_table_insert(asked, GUINT_TO_POINTER(pid), GINT_TO_POINTER(WAITS | looks << 4));
+				waits = 1;
+			} else {
+				g_hash_table_insert(asked, GUINT_TO_POINTER(pid), GINT_TO_POINTER(NO_PAGES));
+				none = 1;
+			}
+		}
+		if (app)
+			g_object_unref(app);
+	}
+	if (desk)
+		g_object_unref(desk);
+	/* (those that ended: their PIDs may be used again) */
+	g_hash_table_iter_init(&it, asked);
+	while (g_hash_table_iter_next(&it, &key, &val))
+		if (!alive((pid_t)GPOINTER_TO_UINT(key)))
+			g_hash_table_iter_remove(&it);
+	if (none)
+		restart_browsers(GINT_TO_POINTER(AFTER_ASKING));
+	if (waits)
+		return G_SOURCE_CONTINUE;
+	*(guint *)d = 0;
+	return G_SOURCE_REMOVE;
+}
+
+/* What became of asking process PID (its own PID on the bus, or its sandbox's
+ * filter's): one of the above; 0: not asked, it isn't on the bus */
+static int asked_state(pid_t pid)
+{
+	GHashTableIter it;
+	gpointer key, val;
+
+	if (!asked)
+		return 0;
+	if ((val = g_hash_table_lookup(asked, GUINT_TO_POINTER((guint)pid))))
+		return GPOINTER_TO_INT(val) & 15;
+	g_hash_table_iter_init(&it, asked);
+	while (g_hash_table_iter_next(&it, &key, &val)) {
+		pid_t box = filter_box((pid_t)GPOINTER_TO_UINT(key));
+
+		if (box && in_box(pid, box))
+			return GPOINTER_TO_INT(val) & 15;
+	}
+	return 0;
+}
+
+/* Is a Chromium or Electron process PID left as it is in this look (PASS)? */
+static int left_running(pid_t pid, int pass)
+{
+	int state = asked_state(pid);
+
+	return pass == AFTER_ASKING ? state != NO_PAGES : state != 0;
+}
+
+/* Is process PID itself on the accessibility bus (not through a filter)? */
+static int on_bus(pid_t pid)
+{
+	AtspiAccessible *desk = atspi_get_desktop(0);
+	int n = desk ? atspi_accessible_get_child_count(desk, NULL) : 0, r = 0;
+
+	for (int i = 0; i < n && !r; i++) {
+		AtspiAccessible *app = atspi_accessible_get_child_at_index(desk, i, NULL);
+
+		r = app && atspi_accessible_get_process_id(app, NULL) == (guint)pid;
+		if (app)
+			g_object_unref(app);
+	}
+	if (desk)
+		g_object_unref(desk);
+	return r;
+}
+
+/* A window opened or closed: Chromium's and Electron's programs are looked at
+ * a moment later (once for several windows) */
+static gboolean new_windows(gpointer timer)
+{
+	*(guint *)timer = 0;
+	ask_chromiums();
+	restart_browsers(GINT_TO_POINTER(NEW_WINDOWS));
+	return G_SOURCE_REMOVE;
+}
+
+static int started;                     /* (the look as the reader is switched on is done) */
+
+static void windows_changed(void)
+{
+	static guint timer;
+
+	if (started && !timer)
+		timer = g_timeout_add_seconds(3, new_windows, &timer);
+}
+
+/* An Electron program is looked at once with a window (what was said about
+ * it, or that it was left, stays so): 1 the first time for this process
+ * (its PID and when it started) */
+static int first_look(pid_t pid)
+{
+	static GHashTable *seen;
+	char path[64], *stat = NULL, *p, *key;
+	unsigned long long start = 0;
+
+	if (!seen)
+		seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	if (g_file_get_contents(path, &stat, NULL, NULL) && (p = strrchr(stat, ')')))
+		sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu", &start);
+	g_free(stat);
+	key = g_strdup_printf("%d %llu", (int)pid, start);
+	return g_hash_table_add(seen, key);
+}
+
+/* Never in a circle: a program that comes back without the switch (its own
+ * starter drops it) isn't started again a second time. PROGRAM (its path):
+ * SWITCHED 1 when a process of it with the switch was seen, 0 as it is about
+ * to be started again. 1: it may be */
+static int may_restart(const char *program, int switched)
+{
+	static GHashTable *tried;
+
+	if (!tried)
+		tried = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	if (switched)
+		return g_hash_table_remove(tried, program);
+	return g_hash_table_add(tried, g_strdup(program));
+}
+
 /* (1.16.0) What restart_browsers says about the other programs: lists of
  * names, ", " between them */
 struct told {
+	int pass;                           /* (1.19.0) which look this is */
+	GString *close;                     /* (1.19.0) to be closed and opened again by hand */
+	GString *noswitch;                  /* (1.19.0) Electron that comes back without its switch */
 	GString *restarted, *unsaved, *refused;
 	GString *silent;                    /* drawn with a toolkit that tells a reader nothing */
 	GString *terminals;                 /* a terminal runs in them */
@@ -5395,11 +5744,20 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		g_strfreev(args);
 		args = words;
 		name = (char *)base_name(args[0]);
-		for (int i = 1; args[i]; i++)
+		for (int i = 1; args[i]; i++) {
+			if (!strcmp(args[i], "--force-renderer-accessibility"))
+				may_restart(*exe ? exe : args[0], 1);
 			if (g_str_has_prefix(args[i], "--type=") || g_str_has_prefix(args[i], "--headless") ||
 			    !strcmp(args[i], "--force-renderer-accessibility"))
 				goto out;
+		}
+		/* (1.19.0) one that was asked for its pages needs no restart */
+		if (left_running(pid, t->pass))
+			goto out;
 	}
+	/* (1.19.0) later looks are for Electron programs only */
+	if (t->pass != AT_START && !electron)
+		goto out;
 	if (inside && (mark = sandbox_mark(pid, &reads))) {
 		my_sandbox = strcmp(mark, "permissions") != 0;
 		/* (1.17.0) my-sandbox's own sandbox (not a guarded program's):
@@ -5494,6 +5852,8 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 			goto out;
 		windows = unnamed;
 	}
+	if (electron && !first_look(pid) && t->pass == NEW_WINDOWS)
+		goto out;
 	if (talks < 0)
 		talks = talks_at_spi(pid, args[0], &toolkit, &terminal, &pty);
 	if (!talks && !electron) {
@@ -5539,6 +5899,11 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 			g_free(prog);
 			goto out;
 		}
+		if (!may_restart(*exe ? exe : args[0], 0)) {
+			g_free(prog);
+			tell(t->noswitch, shown);
+			goto out;
+		}
 		g_free(args[0]);
 		args[0] = prog;
 		args = with_accessibility(args);
@@ -5556,7 +5921,16 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		cwd = NULL;                       /* (taken) */
 		goto out;
 	}
-	if (!mark || reads)
+	/* (1.19.0) a sandbox that isn't my-run's nor my-sandbox's, or one of
+	 * my-sandbox's own from before 1.17.0: it has no mark, so the reader
+	 * doesn't know how to make it again; said, if the program isn't on the
+	 * bus. An Electron program needs its switch in a sandbox with the bus too */
+	if (!mark) {
+		if (!on_bus(pid))
+			tell(t->close, shown);
+		goto out;
+	}
+	if (reads && !electron)
 		goto out;
 	/* (1.16.0) a terminal in it (or a terminal's library, and the reader
 	 * can't see whether one runs): left, and said */
@@ -5573,9 +5947,8 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 		back = again = 1;
 	if (!back) {
 		/* (an interpreter whose script can't be started again is named,
-		 * not left silently; other programs as before) */
-		if (interp)
-			tell(t->refused, shown);
+		 * not left silently; other programs too since 1.19.0) */
+		tell(interp ? t->refused : t->close, shown);
 		goto out;
 	}
 	if (dirty) {
@@ -5598,6 +5971,10 @@ static void restart_other(pid_t pid, const char *exe, const char *mine, struct t
 	}
 	/* through my-sandbox with its options, or my-run (the guard's path:
 	 * my-guard-exec; else my-run's permissions for the program) */
+	if (electron && !may_restart(*exe ? exe : args[0], 0)) {
+		tell(t->noswitch, shown);
+		goto out;
+	}
 	if (electron)
 		args = with_accessibility(args);
 	argv = g_ptr_array_new();
@@ -5652,7 +6029,8 @@ out:
 	g_free(cwd);
 }
 
-static gboolean restart_browsers(gpointer d)
+/* (1.19.0) PASS: which look (AT_START, AFTER_ASKING, NEW_WINDOWS) */
+static gboolean restart_browsers(gpointer pass)
 {
 	DIR *dir = opendir("/proc");
 	struct dirent *de;
@@ -5662,9 +6040,15 @@ static gboolean restart_browsers(gpointer d)
 	GString *said;
 	ssize_t n;
 
-	(void)d;
 	if (!dir)
 		return G_SOURCE_REMOVE;
+	t.pass = GPOINTER_TO_INT(pass);
+	if (t.pass == AT_START) {
+		ask_chromiums();                  /* (1.19.0) */
+		started = 1;
+	}
+	t.close = g_string_new(NULL);
+	t.noswitch = g_string_new(NULL);
 	t.restarted = g_string_new(NULL);
 	t.unsaved = g_string_new(NULL);
 	t.refused = g_string_new(NULL);
@@ -5706,7 +6090,9 @@ static gboolean restart_browsers(gpointer d)
 			if (g_str_has_prefix(args[i], "--type=") || g_str_has_prefix(args[i], "--headless") ||
 			    !strcmp(args[i], "--force-renderer-accessibility"))
 				skip = 1;
-		if (skip) {
+		/* (1.19.0) one that was asked for its pages isn't started again;
+		 * one that opens later has the switch from its starter */
+		if (skip || t.pass == NEW_WINDOWS || left_running(pid, t.pass)) {
 			g_strfreev(args);
 			continue;
 		}
@@ -5808,8 +6194,27 @@ static gboolean restart_browsers(gpointer d)
 		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
 		g_free(s);
 	}
-	say(said->str);
+	if (t.close->len) {
+		/* (1.19.0) */
+		char *s = g_strdup_printf(_("Close %s and open it again, so that the screen reader can read it"),
+		                          t.close->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	if (t.noswitch->len) {
+		/* (1.19.0) */
+		char *s = g_strdup_printf(_("The screen reader can't read %s: it starts without its accessibility switch"),
+		                          t.noswitch->str);
+
+		g_string_append_printf(said, "%s%s", said->len ? ". " : "", s);
+		g_free(s);
+	}
+	if (said->len)
+		say(said->str);
 	g_string_free(said, TRUE);
+	g_string_free(t.close, TRUE);
+	g_string_free(t.noswitch, TRUE);
 	g_string_free(t.restarted, TRUE);
 	g_string_free(t.unsaved, TRUE);
 	g_string_free(t.refused, TRUE);
@@ -5911,6 +6316,7 @@ static int run(void)
 	a_utf8 = XInternAtom(dpy, "UTF8_STRING", False);
 	a_reader = XInternAtom(dpy, "_MY_READER_TEXT", False);
 	a_pid = XInternAtom(dpy, "_NET_WM_PID", False);
+	a_clients = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
 	XSelectInput(dpy, root, PropertyChangeMask);
 	/* (1.7.0) XInput 2, for the keys that stop "read all" */
 	if (!XQueryExtension(dpy, "XInputExtension", &xi_opcode, &ev, &err) ||
@@ -5968,7 +6374,7 @@ static int run(void)
 	say(_("Screen reader on"));
 	active_window_changed();
 	/* (after "Screen reader on" has been heard) */
-	g_timeout_add_seconds(2, restart_browsers, NULL);
+	g_timeout_add_seconds(2, restart_browsers, GINT_TO_POINTER(AT_START));
 	loop = g_main_loop_new(NULL, FALSE);
 	g_main_loop_run(loop);
 	return 0;
@@ -6007,13 +6413,24 @@ int main(int argc, char **argv)
 			return 0;
 	} else if (!strcmp(mode, "--toggle")) {
 		remember(1);
-	} else if (mode[0]) {
+	} else if (mode[0] && strcmp(mode, "orca") != 0) {
 		fprintf(stderr, "usage: my-reader [--toggle | --autostart | --stop]\n");
 		return 2;
 	}
 	/* on its own, in the background */
-	if (strcmp(mode, "") != 0 && fork() > 0)
+	if (strcmp(mode, "") != 0 && strcmp(mode, "orca") != 0 && fork() > 0)
 		return 0;
 	setsid();
+	/* (1.19.0) as "my-reader orca": Chromium looks for that word (see
+	 * "Chromium and Electron programs that need no restart") */
+	if (strcmp(mode, "orca") != 0) {
+		char self[512];
+		ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+
+		if (n > 0) {
+			self[n] = '\0';
+			execl(self, argv[0], "orca", (char *)NULL);
+		}
+	}
 	return run();
 }

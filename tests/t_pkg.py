@@ -484,8 +484,12 @@ for i in range(0, len(ws), C.sizeof(C.c_long)):
         # its guard, like the Start menu does), the reader not running yet
         vm.run(x_user('my-reader --stop; { grep -v "^#" %s 2>/dev/null; '
                       'echo "pixeltool camera=no microphone=yes home=read"; } | my-perms tighten; my-run --sync' % PERMS), 60)
+        # (1.19.0: without the sandboxes' bus filter, as before it: with it
+        # nothing has to be restarted, which tests/t_live.py checks)
+        vm.run('mv /usr/bin/xdg-dbus-proxy /usr/bin/xdg-dbus-proxy.away', 30)
         vm.run(x_user('(my-run /usr/bin/pixeltool >/tmp/pixeltool.log 2>&1 &)'), 30)
         time.sleep(30)
+        vm.run('mv /usr/bin/xdg-dbus-proxy.away /usr/bin/xdg-dbus-proxy', 30)
         vm.shot('/tmp/pkg-pixeltool.png')
         PIX_BOX = (procs('MY_RUN_SANDBOX permissions') +
                    'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/pixeltool | head -1')
@@ -540,8 +544,10 @@ for i in range(0, len(ws), C.sizeof(C.c_long)):
         # the reader, then started again by the reader and read
         vm.run(x_user('my-reader --stop; { grep -v "^#" %s 2>/dev/null; '
                       'echo "qdbusviewer camera=no microphone=yes home=read"; } | my-perms tighten; my-run --sync' % PERMS), 60)
+        vm.run('mv /usr/bin/xdg-dbus-proxy /usr/bin/xdg-dbus-proxy.away', 30)
         vm.run(x_user('(my-run /usr/bin/qdbusviewer >/tmp/qdbusviewer.log 2>&1 &)'), 30)
         time.sleep(30)
+        vm.run('mv /usr/bin/xdg-dbus-proxy.away /usr/bin/xdg-dbus-proxy', 30)
         vm.shot('/tmp/pkg-qdbusviewer.png')
         DBV_BOX = (procs('MY_RUN_SANDBOX permissions') +
                    'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/qdbusviewer | head -1')
