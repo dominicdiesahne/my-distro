@@ -23,6 +23,11 @@
 # and double click, a drag over the wrap); 5000 saved lines; scrollTtyOutput
 # off; my-term under a program named xterm (-sl, -cc, -xrm from its command
 # line); the questions to xterm after a Ctrl click and a reset in its answers.
+# (1.19.0) What the image's xterm says itself (a socket, as desktop/patches/xterm
+# makes it: scrolled back, resets, "Show Alternate Screen"); a dash whose
+# /proc files my-term may not read (as under su) waiting for a line; prompts
+# of another width after Ctrl+L (zsh); the image's bash, which puts the marks
+# in itself (desktop/patches/bash; MYBASH=path, or the build's).
 # The same in xterm with BusyBox ash and the real reader: tests/t_live.py.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -46,7 +51,7 @@ set enable-bracketed-paste off
 "\e[3~": delete-char
 EOF
 cat > "$W/drive.py" <<'EOF'
-import fcntl, os, pty, select, signal, stat, struct, subprocess, sys, termios, time
+import fcntl, os, pty, select, signal, socket, stat, struct, subprocess, sys, termios, time
 
 term, work, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 # mode: plain (PS1 "$ ", no markers: the 1.13.0 fallback), bash / ash (the
@@ -136,7 +141,44 @@ elif mode == 'zshclock':
                 "my-clear() { zle clear-screen; zle reset-prompt }\nzle -N my-clear\nbindkey '^L' my-clear\n")
     env['ZDOTDIR'] = work
     shell = ['zsh', '--no-globalrcs', '-i']
+elif mode in ('zshwidth', 'zshdigits', 'zshfolder'):
+    # (1.19.0) prompts without marks that are wider or narrower as Ctrl+L
+    # draws them again: with the cursor put elsewhere in the command line;
+    # with another command line and a longer number; ... another folder
+    ps1, widget = {
+        'zshwidth': ('p=(a bbbbbb cccc); n=0\nPS1=\'${p[$((n++ % 3 + 1))]} %# \'\n', 'zle beginning-of-line'),
+        'zshdigits': ('t="it is 9:59"\nPS1=\'$t %# \'\n', 't="it is 10:00"; BUFFER="other words"; CURSOR=0'),
+        'zshfolder': ('w=/usr\nPS1=\'at $w %# \'\n', 'w=/var/lib/dpkg; BUFFER="other words"; CURSOR=0'),
+    }[mode]
+    with open(os.path.join(work, '.zshrc'), 'w') as f:
+        f.write('setopt promptsubst\n%smy-clear() { %s; zle clear-screen; zle reset-prompt }\n'
+                "zle -N my-clear\nbindkey '^L' my-clear\n" % (ps1, widget))
+    env['ZDOTDIR'] = work
+    shell = ['zsh', '--no-globalrcs', '-i']
+elif mode == 'dash':
+    # (1.19.0) a program that may only be run, not read: like another user's
+    # (su) its /proc/PID/syscall can't be read
+    shell = [sys.argv[4], '-i']
+elif mode == 'mybash':
+    # (1.19.0) the image's bash: a PROMPT_COMMAND that drops ours and sets
+    # PS1 itself, and a DEBUG trap of the user's
+    rc = os.path.join(work, 'rc')
+    with open(rc, 'w') as f:
+        f.write('. "%s"\n' % os.path.join(work, 'prompt-marks.bash'))
+        f.write("PROMPT_COMMAND=\"PS1='first> '\"\ntrap 'ut=$((ut+1))' DEBUG\n")
+    shell = [sys.argv[4], '--rcfile', rc, '--noprofile', '-i']
 argv, exe = [term] + shell, None
+kw = {}
+if mode == 'chan':
+    # (1.19.0) as desktop/patches/xterm: a pair of connected sockets, one for my-term
+    xt, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    env['MY_TERM_CHANNEL'] = str(theirs.fileno())
+    kw['pass_fds'] = [theirs.fileno()]
+elif mode == 'plain':
+    # (one that isn't from the xterm that runs my-term: not taken)
+    pr, pw = os.pipe()
+    env['MY_TERM_CHANNEL'] = str(pr)
+    kw['pass_fds'] = [pr]
 if mode == 'opts':
     # (1.17.0) my-term run by a program named xterm with xterm's options
     # (/proc/PPID/cmdline): -sl, -cc and -xrm win over my-reader's C line
@@ -148,8 +190,10 @@ if mode == 'opts':
             '-xrm', 'XTerm*vt100.multiClickTime: 900', '-e'] + argv
     exe = sys.executable
 proc = subprocess.Popen(argv, executable=exe, stdin=s, stdout=s,
-                        stderr=s, env=env, cwd=work, start_new_session=True)
+                        stderr=s, env=env, cwd=work, start_new_session=True, **kw)
 os.close(s)
+if mode == 'chan':
+    theirs.close()
 fails = 0
 pending = b''
 raw = b''                            # everything my-term wrote to the terminal
@@ -262,7 +306,9 @@ if mode == 'plain':
     check('alternate screen: its output isn\'t read as it comes',
           [g for g in key(b'\r') if 'full screen' in g], [])
     check_in('back on the normal screen: output is said', key(b'echo back\r'), 'back')
-elif mode in ('click', 'opts'):
+    check('(1.19.0) a MY_TERM_CHANNEL that isn\'t the xterm\'s is not taken: xterm is asked (DECRQM)',
+          [b'\x1b[?1010$p' in raw], [True])
+elif mode in ('click', 'opts', 'chan'):
     # (1.15.0) clicks: what my-reader writes to my-term's fifo (the pointer in
     # xterm's text window: cells of 9 x 18, a border of 2) and what my-term says
     cfifo = os.path.join(work, 'my-term.42')
@@ -309,6 +355,7 @@ elif mode in ('click', 'opts'):
         clock[0] += 1000
         return pump(0.3)
 
+    screen60 = b"printf '\\033[H\\033[2J'; seq -f 'line %g' 1 60; "
     pump(2.5)
     check('the click fifo is there while my-term runs', [stat.S_ISFIFO(os.stat(cfifo).st_mode)], [True])
     if mode == 'opts':
@@ -330,6 +377,78 @@ elif mode in ('click', 'opts'):
         check('... -xrm "XTerm*vt100.multiClickTime: 900": clicks 700 ms apart are a double click',
               pump(1.5), ['s:line'])
         os.killpg(proc.pid, signal.SIGTERM)  # (the fake xterm and my-term)
+        proc.wait(5)
+        sys.exit(1 if fails else 0)
+    if mode == 'chan':
+        def say(text):
+            xt.send(text.encode())
+            pump(0.3)
+        say('V 0 1024 0')
+        check('(1.19.0) with xterm\'s channel my-term doesn\'t ask it (DECRQM)', [b'$p' in raw], [False])
+        check_in('... the program gets no MY_TERM_CHANNEL', key(b'echo ch=${MY_TERM_CHANNEL-none}\r'), 'ch=none')
+        check_in('... nor the socket', key(b'echo so=$(ls -l /proc/$$/fd | grep -c socket)\r'), 'so=0')
+        screen = b"printf '\\033[H\\033[2J\\033[3J'; seq -f 'line %g' 1 60\r"
+        key(screen, 2)               # (the screen shows from line 38 on)
+        click(5, 5, button=4)
+        check('... the wheel isn\'t counted (xterm didn\'t say it scrolled)', click(0, 2), ['line 38'])
+        say('V -7 1024 0')
+        check('... scrolled back 7 lines, as xterm says', click(0, 2), ['line 31'])
+        say('V 0 1024 0')
+        check('... at the bottom again', click(0, 2), ['line 38'])
+        say('V -30 20 0')
+        check('... saveLines 20 as xterm says: a line further back isn\'t there, nothing said', click(0, 2), [])
+        check('... one that is, is read', click(12, 2), ['line 20'])
+        say('V 0 1024 0')
+        # soft reset: only the modes (the scrolling region)
+        key(b"printf '\\033[2;5r\\033[H'\r")
+        say('R s %d' % len(raw))
+        check('... "Do Soft Reset": the text stays', click(10, 2), ['line 49'])
+        key(b"seq -f 'soft %g' 1 40\r", 2)
+        check('... the scrolling region is gone (all the screen scrolled)', click(10, 2), ['soft 28'])
+        # full reset with the cursor at the top: the case that couldn't be seen
+        key(screen, 2)
+        key(b"printf '\\033[H'; read -r a\r")
+        say('R h %d' % len(raw))
+        check('... "Do Full Reset" with the cursor at the top: the copy is cleared', click(5, 2), [''])
+        say('V -7 1024 0')
+        check('... the lines saved before it are still read', click(0, 2), ['line 32'])
+        say('V 0 1024 0')
+        key(b'\r')
+        # output xterm got to only after the reset
+        key(screen, 2)
+        key(b"printf '\\033[Hold text'; read -r a\r")
+        n0 = len(raw)
+        key(b"\r")
+        key(b"printf '\\033[Hnew text\\033[K'; read -r a\r")
+        said = (xt.send(('R h %d' % n0).encode()), pump(0.5))[1]
+        check('... a reset while output was on its way: what came after it is there',
+              click(0, 2), ['new text'])
+        check('... what was before it is not', click(12, 2), [''])
+        check('... and it isn\'t said again', said, [])
+        key(b'\r')
+        key(screen, 2)
+        say('R c %d' % len(raw))
+        say('V -7 1024 0')
+        check('... "Reset and Clear Saved Lines": the saved lines are gone', click(0, 2), [])
+        say('V 0 1024 0')
+        check('... the screen is blank', click(10, 2), [''])
+        # the alternate screen
+        key(b"printf '\\033[?1049h\\033[Hleft on it'; sleep 0.3; printf '\\033[?1049l\\033[H\\033[2Jnormal one\\n'\r", 2)
+        check('... after a full-screen program: the normal screen', click(0, 2), ['normal one'])
+        say('A 1 %d' % len(raw))
+        check('... "Show Alternate Screen": what the program left there', click(0, 2), ['left on it'])
+        say('A 0 %d' % len(raw))
+        check('... and the normal one again', click(0, 2), ['normal one'])
+        say('V 0 1024 1')
+        check_in('... "Enable Alternate Screen Switching" off: a program stays on the normal screen, its output is said',
+                 key(b"printf '\\033[?1049hstill normal\\033[?1049l\\n'\r"), 'still normal')
+        say('V 0 1024 0')
+        xt.close()                   # (as if it had gone: worked out as without it)
+        pump(0.3)
+        key(screen, 2)
+        click(5, 5, button=4)
+        check('... the channel gone: the wheel is counted again', click(0, 2), ['line 33'])
+        proc.terminate()
         proc.wait(5)
         sys.exit(1 if fails else 0)
     key(b"printf '\\033[H\\033[2J'; printf 'alpha beta_1 gamma\\nsecond line here\\npath/to-file.txt end\\n'\r", 1.5)
@@ -429,7 +548,15 @@ elif mode in ('click', 'opts'):
     check('... output (scrollTtyOutput again): the bottom, read again', click(0, 2), ['line 41'])
     click(5, 5, button=2, state=8)
     click(5, 5, button=4)
-    check('... Alt+middle click (clear-saved-lines): no scrollback any more', click(0, 2), ['line 41'])
+    check('... Alt+middle click (clear-saved-lines): no scrollback any more, the screen blank (1.19.0: xterm resets it too)',
+          click(0, 2) + click(9, 2), ['', ''])
+    # (1.19.0) RIS clears the saved lines too, DECSTR only the modes
+    key(screen60 + b"printf '\\033c'; echo after ris\r", 2)
+    click(5, 5, button=4)
+    check('(1.19.0) ... ESC c (reset): the saved lines are gone too', click(0, 2), ['after ris'])
+    key(b"printf '\\033[2;4r\\033[!p'; " + screen60 + b'\r', 2)
+    check('... ESC [ ! p (soft reset): the scrolling region is gone', click(0, 2), ['line 38'])
+    config()
     key(b"seq -f 'more %g' 1 30; printf '\\033[3J'\r", 2)
     click(5, 5, button=4)
     check('... ESC [3J erases it too: the wheel stays at the bottom',
@@ -559,6 +686,63 @@ elif mode == 'zshclock':
     check('... Ctrl+A after Ctrl+L with a command line typed: its first character', key(b'\x01'), ['c:a'])
     check('... the prompt did change', [b'aa %' in raw and b'bb %' in raw], [True])
     key(b'\x03')
+elif mode in ('zshwidth', 'zshdigits', 'zshfolder'):
+    pump(3)
+    key(b'echo one\r')
+    if mode == 'zshfolder':
+        key(b'w=/home\r')            # (two prompts seen: "at " and " % " the same)
+    key(b'abc def')
+    key(b'\x0c')
+    check('(1.19.0) ' + {
+        'zshwidth': 'a prompt of another width, the cursor elsewhere in the command line: Up reads only the command',
+        'zshdigits': 'a prompt with a longer number (9:59, 10:00), another command line: Up reads only the command',
+        'zshfolder': 'a prompt with another folder, another command line: Up reads only the command'}[mode],
+          key(UP), ['w=/home' if mode == 'zshfolder' else 'echo one'])
+    key(b'\x03')
+elif mode == 'dash':
+    pump(2)
+    pid = [p for p in os.listdir('/proc') if p.isdigit() and
+           os.path.exists('/proc/%s/stat' % p) and open('/proc/%s/stat' % p).read().rsplit(')', 1)[1].split()[1] == str(proc.pid)]
+    try:
+        open('/proc/%s/syscall' % pid[0]).read()
+        hidden = False
+    except PermissionError:
+        hidden = True
+    check('(1.19.0) dash: its /proc/PID/syscall can\'t be read (as another user\'s)', [hidden], [True])
+    # output, a pause, more output and the prompt on the same line: the
+    # pause isn't the shell waiting (until 1.18.0 the command line was taken
+    # to start at the cursor there)
+    key(b"printf abc; sleep 2; printf 'def '\r", 3.5)
+    check('... a command that pauses isn\'t taken for the shell waiting: Up reads what is after the prompt',
+          key(UP), ['^[[A'])
+    key(b'\x03')
+    check('... and the next prompt too', key(UP), ['^[[A'])
+    key(b'\x03')
+elif mode == 'mybash':
+    first = pump(2.5)
+    a, o, b = raw.find(b'\x1b]133;A'), raw.find(b'first> '), raw.find(b'\x1b]133;B')
+    check('(1.19.0) the image\'s bash: the first prompt has the marks, with a PROMPT_COMMAND that drops ours and sets PS1 '
+          'and a DEBUG trap of the user\'s', [0 <= a < o < b], [True])
+    key(b'echo one\r')
+    key(b'\x0c')
+    check('... after Ctrl+L Up reads only the command', key(UP), ['echo one'])
+    key(b'\x03')
+    key(b'false\r')
+    check_in('... $? stays the command\'s', key(b'echo st=$?\r'), 'st=1')
+    n0 = len(raw)
+    key(b"PROMPT_COMMAND=\"PS1='late> '\"\r")
+    got = raw[n0:]
+    check('... set at the prompt: the very next prompt has them',
+          [0 <= got.find(b'\x1b]133;A') < got.rfind(b'late> ') < got.rfind(b'\x1b]133;B')], [True])
+    n0 = len(raw)
+    key(b'readonly PS1; PROMPT_COMMAND=\r')
+    key(b'\r')
+    check('... a readonly PS1: no error', [b'readonly variable' in raw[n0:]], [False])
+    n0 = len(raw)
+    key(b"unset -f __my_prompt_marks_ps1; trap - DEBUG; " + sys.argv[4].encode() + b" --norc --noprofile\r", 2)
+    key(b"PS1='bare> '\r")
+    check('... a bash without prompt-marks.bash: PS1 as it is, no marks',
+          [b'bare> ' in raw[n0:], b'133;B' in raw[n0:].split(b"PS1='bare> '", 1)[1]], [True, False])
 else:
     # (1.14.0) the prompt is marked (OSC 133): the command line starts where 133;B arrives
     def clean(name, lines):
@@ -606,8 +790,9 @@ EOF
 cp "$SRC/desktop/overlay/etc/profile.d/prompt.sh" "$W/prompt.sh"
 RC=0
 python3 "$W/drive.py" "$W/my-term" "$W" plain || RC=1
-mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z" "$W/p" "$W/l" "$W/u" "$W/o" "$W/k"
-for d in b m a c r y e z p l u o k; do
+mkdir "$W/b" "$W/m" "$W/a" "$W/c" "$W/r" "$W/y" "$W/e" "$W/z" "$W/p" "$W/l" "$W/u" "$W/o" "$W/k" \
+	"$W/n" "$W/d" "$W/q" "$W/w1" "$W/w2" "$W/w3"
+for d in b m a c r y e z p l u o k n d q w1 w2 w3; do
 	cp "$W/inputrc" "$W/prompt.sh" "$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.bash" \
 		"$SRC/desktop/overlay/usr/lib/my-distro/prompt-marks.sh" "$SRC/desktop/overlay/etc/zshrc" "$W/$d/"
 done
@@ -617,6 +802,23 @@ echo "--- bash with a two-line prompt in colours"
 python3 "$W/drive.py" "$W/my-term" "$W/m" multi || RC=1
 echo "--- (1.15.0) clicks: the line, a word, lines, a drag"
 python3 "$W/drive.py" "$W/my-term" "$W/c" click || RC=1
+echo "--- (1.19.0) what the image's xterm says itself"
+python3 "$W/drive.py" "$W/my-term" "$W/n" chan || RC=1
+DASH=$(command -v dash)
+if [ -n "$DASH" ] && [ "$(id -u)" != 0 ]; then
+	echo "--- (1.19.0) dash, its /proc files closed to my-term (as another user's)"
+	install -m 111 "$DASH" "$W/d/dash-closed"
+	python3 "$W/drive.py" "$W/my-term" "$W/d" dash "$W/d/dash-closed" || RC=1
+else
+	echo "SKIP dash (not installed, or run as root)"
+fi
+MB=${MYBASH:-$HOME/my-distro-build-hw/desktop-out/build/bash-5.2.37/bash}
+if [ -x "$MB" ] && grep -q '133;D' "$MB" && "$MB" -c 'exit 0' 2>/dev/null; then
+	echo "--- (1.19.0) the image's bash ($MB): it puts the marks in itself"
+	python3 "$W/drive.py" "$W/my-term" "$W/q" mybash "$MB" || RC=1
+else
+	echo "SKIP the image's bash (not built with desktop/patches/bash/0002: set MYBASH=/path/to/bash)"
+fi
 echo "--- (1.17.0) my-term under a program named xterm with -sl, -cc, -xrm"
 python3 "$W/drive.py" "$W/my-term" "$W/o" opts || RC=1
 echo "--- (1.15.0) bash with a PS1 of the user's own, PROMPT_COMMAND appended after ours"
@@ -638,6 +840,10 @@ if command -v zsh >/dev/null; then
 	python3 "$W/drive.py" "$W/my-term" "$W/z" zsh || RC=1
 	echo "--- (1.17.0) zsh without marks, a prompt that changes as Ctrl+L draws it again"
 	python3 "$W/drive.py" "$W/my-term" "$W/k" zshclock || RC=1
+	echo "--- (1.19.0) zsh without marks, prompts of another width as Ctrl+L draws them again"
+	python3 "$W/drive.py" "$W/my-term" "$W/w1" zshwidth || RC=1
+	python3 "$W/drive.py" "$W/my-term" "$W/w2" zshdigits || RC=1
+	python3 "$W/drive.py" "$W/my-term" "$W/w3" zshfolder || RC=1
 else
 	echo "SKIP zsh (not installed)"
 fi
