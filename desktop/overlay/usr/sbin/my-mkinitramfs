@@ -31,6 +31,12 @@ ESP_UUID=$(conf esp_partuuid | tr 'A-F' 'a-f')
 # when it changes there), else the one chosen at installation
 LAYOUT=$(sed -n 's/^[^#]*"XkbLayout"[[:space:]]*"\([a-z]*\).*/\1/p' \
 	"$R/etc/X11/xorg.conf.d/00-keyboard.conf" 2>/dev/null | head -n 1)
+# (1.19.0: with its variant, "XkbVariant" set there by hand, if the
+# consoles have a keymap for it: "de-nodeadkeys")
+VARIANT=$(sed -n 's/^[^#]*"XkbVariant"[[:space:]]*"\([a-z0-9_-]*\)[",].*/\1/p' \
+	"$R/etc/X11/xorg.conf.d/00-keyboard.conf" 2>/dev/null | head -n 1)
+[ -n "$LAYOUT" ] && [ -n "$VARIANT" ] && [ -f "$R/usr/share/my-distro/keymaps/$LAYOUT-$VARIANT.map" ] &&
+	LAYOUT=$LAYOUT-$VARIANT
 [ -n "$LAYOUT" ] || LAYOUT=$(conf keyboard)
 
 W=$(mktemp -d /tmp/initramfs.XXXXXX) || exit 1

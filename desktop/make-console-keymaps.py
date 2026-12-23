@@ -27,6 +27,16 @@ Caps Lock chooses and whether X makes it a capital). The keyboard's Caps
 Lock light follows that lock (its LED trigger kbd-shiftllock, set by
 my-console-keymap and a udev rule).
 
+Variants (1.19.0): X's variants of these layouts ("de(nodeadkeys)",
+"us(intl)", ...) that are common (VARIANTS) have a file too,
+LAYOUT-VARIANT.map ("de-nodeadkeys"). Most change a few keys of their
+layout, so their file is loaded after the layout's ("# on: de") and has
+only what differs; one whose letters are elsewhere (Dvorak, Bepo) starts
+from another keymap of kbd's, and one whose dead keys would not fit into
+the layout's full table any more is made whole. Where X's Caps Lock key is
+a Backspace (Colemak), the console's is too. Ctrl and Alt with a letter
+are the letter's, wherever the variant puts it (Ctrl+Z on Y's key).
+
 Run on the build machine after a build, when kbd or xkeyboard-config
 changed; it uses the image's own programs (loadkeys, xkbcomp) through the
 image's dynamic linker, and writes the files into the overlay:
@@ -63,6 +73,41 @@ LAYOUTS = {
     "ro": "i386/qwerty/ro",
     "tr": "i386/qwerty/trq",
 }
+
+# X's variants with a file of their own (1.19.0) and the kbd keymap each
+# starts from (None: the layout's). Not here, as the console can't do them
+# or they are rare: levels beyond Shift and AltGr (neo), other scripts,
+# mac and the odd ones; they get the layout without its variant.
+VARIANTS = {
+    "de": {"nodeadkeys": None, "deadacute": None, "deadgraveacute": None, "deadtilde": None,
+           "qwerty": None, "us": None, "e1": None, "e2": None, "dvorak": "i386/dvorak/dvorak-de"},
+    "at": {"nodeadkeys": None},
+    "ch": {"de_nodeadkeys": None, "fr": None, "fr_nodeadkeys": None},
+    "us": {"intl": None, "alt-intl": None, "altgr-intl": None, "euro": None,
+           "dvorak": "i386/dvorak/dvorak", "dvorak-intl": "i386/dvorak/dvorak",
+           "colemak": None, "colemak_dh": None, "workman": None},
+    "gb": {"extd": None, "intl": None, "dvorak": "i386/dvorak/dvorak-uk", "colemak": None},
+    "fr": {"nodeadkeys": None, "oss": None, "oss_nodeadkeys": None, "latin9": None,
+           "latin9_nodeadkeys": None, "azerty": None, "afnor": None, "bepo": "i386/bepo/fr-bepo",
+           "us": "i386/qwerty/us"},
+    "it": {"nodeadkeys": None, "winkeys": None, "us": None, "intl": None},
+    "es": {"nodeadkeys": None, "winkeys": None, "deadtilde": None, "cat": None},
+    "nl": {"us": None, "std": None},
+    "pl": {"legacy": None, "qwertz": None, "dvorak": "i386/dvorak/dvorak"},
+    "cz": {"bksl": None, "qwerty": None, "qwerty_bksl": None, "ucw": None},
+    "hu": {"standard": None, "nodeadkeys": None, "qwerty": None},
+    "ro": {"std": None, "winkeys": None},
+    "tr": {"f": "i386/fgGIod/trf", "alt": None, "intl": None},
+}
+
+
+def all_maps():
+    """(file name, X's name, kbd's keymap, the layout) of each file"""
+    for layout, base in LAYOUTS.items():
+        yield layout, layout, base, layout
+        for v, b in VARIANTS.get(layout, {}).items():
+            yield layout + "-" + v, "%s(%s)" % (layout, v), b or base, layout
+
 
 # The keys that type characters: the number row, the three letter rows and
 # the key left of Z on European keyboards (Linux key codes; X's are 8 more)
@@ -150,11 +195,16 @@ def xsym(name, ks):
     return None
 
 
+# X's Caps Lock key when it is another one (Colemak): kbd's word, the value
+CAPS_KEYS = {"BackSpace": ("Delete", 0x007F)}
+
+
 def xkb_layout(img, layout, ks, caps=None):
     """The X layout's levels per Linux key code (xkbcomp, as the X server
     makes it with the evdev rules: pc + LAYOUT + inet(evdev)). CAPS (a
     dict), if given, gets per key code what X types with Caps Lock on the
-    four levels (x_caps)."""
+    four levels (x_caps), and as caps["key"] the symbol of the Caps Lock
+    key (1.19.0)."""
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "in.xkb")
         with open(src, "w") as f:
@@ -185,6 +235,8 @@ def xkb_layout(img, layout, ks, caps=None):
         if s and m.group(1) in codes:
             k = codes[m.group(1)]
             keys[k] = [xsym(x.strip(), ks) for x in s.group(1).split(",")]
+            if caps is not None and k == CAPS_LOCK_KEY:
+                caps["key"] = s.group(1).split(",")[0].strip()
             t = re.search(r'type(?:\[\w+\])?\s*=\s*"(\w+)"', m.group(2))
             if caps is not None:
                 caps[k] = [x_caps(keys[k], types.get(t.group(1)) if t else None, lv)
@@ -308,13 +360,39 @@ def kbd_value(x, m):
     return ("+" if plus else "") + "U+%04X" % x
 
 
-def make(img, layout, base, ks, seqs):
-    path = img.keymap(base)
+def letter_mods(maps, xkb):
+    """(1.19.0) Ctrl and Alt with a letter where keymaps MAPS have another
+    key's: (keymap, key, kbd's word, value). Only the letters a to z."""
+    out = []
+    for k in KEYS:
+        x = (xkb.get(k) or [None])[0]
+        if not isinstance(x, int) or not 0x61 <= x <= 0x7A:
+            continue
+        c = chr(x)
+        for m, word, v in [(4, "Control_" + c, x - 0x60), (5, "Control_" + c, x - 0x60),
+                           (8, "Meta_" + c, 0x0800 | x), (9, "Meta_" + c.upper(), 0x0800 | (x - 0x20)),
+                           (12, "Meta_Control_" + c, 0x0800 | (x - 0x60))]:
+            if m in maps and maps[m][k] != v and is_letter_mod(maps[m][k]):
+                out.append((m, k, word, v))
+    return out
+
+
+def is_letter_mod(v):
+    """A keymap value that is Ctrl, Alt or both with a key, or nothing (not:
+    a character, as kbd's Polish keymap has on Alt)"""
+    return v == K_HOLE or v >> 8 == 8 or v < 0x20
+
+
+def make(img, layout, base, ks, seqs, xname=None, on=None):
+    """LAYOUT's file; (1.19.0) XNAME: X's name of a variant ("de(us)"), ON:
+    the layout whose file (already made) is loaded before it. Returns the
+    text and how many dead key combinations found no room."""
+    paths = [img.keymap(base)] + ([os.path.join(OUT, on + ".map")] if on else [])
     caps = {}
-    xkb = xkb_layout(img, layout, ks, caps)
+    xkb = xkb_layout(img, xname or layout, ks, caps)
     if not xkb:
         sys.exit("xkbcomp gave no keys for " + layout)
-    table = accent_table(img.run("usr/bin/loadkeys", "-m", "-u", path).decode("latin-1"))
+    table = accent_table(img.run("usr/bin/loadkeys", "-m", "-u", *paths).decode("latin-1"))
 
     def load(lines):
         """the keymaps loadkeys makes of kbd's keymap and these lines"""
@@ -322,20 +400,29 @@ def make(img, layout, base, ks, seqs):
             ours = os.path.join(d, layout + ".map")
             with open(ours, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
-            return bkeymap(img.run("usr/bin/loadkeys", "-b", "-u", path, ours))
+            return bkeymap(img.run("usr/bin/loadkeys", "-b", "-u", *paths, ours))
+
+    caps_key = CAPS_KEYS.get(caps.get("key"))
 
     # The keymaps: kbd's, Shift+AltGr's (1.17.0: kbd's keymaps mostly have
     # none), and each of them again with Caps Lock (CAPS). kbd fills the new
     # ones with what its one-value lines say (Shift, Ctrl, a letter's keys).
     have = sorted(load([]))
-    if any(m & CAPS for m in have):
+    if on:                                     # (that layout's file made them)
+        have = [m for m in have if not m & CAPS]
+    elif any(m & CAPS for m in have):
         sys.exit("%s: kbd's %s has keymaps with shiftl (%s), our Caps Lock's" % (layout, base, have))
     new = []
     if any(len(xkb.get(k, [])) > 3 and xkb[k][3] is not None for k in KEYS) and 3 not in have:
         new = [3]
     have = sorted(have + new)
-    lines = ["keymaps " + ",".join(str(m) for m in new + [m | CAPS for m in have]),
-             "keycode %d = ShiftL_Lock" % CAPS_LOCK_KEY]
+    lines = []
+    if not on or new:
+        lines.append("keymaps " + ",".join(str(m) for m in new + [m | CAPS for m in have if not on or m in new]))
+    if caps_key:
+        lines.append("keycode %d = %s" % (CAPS_LOCK_KEY, caps_key[0]))
+    elif not on:
+        lines.append("keycode %d = ShiftL_Lock" % CAPS_LOCK_KEY)
     maps = load(lines)
     levels = [(lv, word) for lv, word in LEVELS if lv in maps]
 
@@ -354,6 +441,9 @@ def make(img, layout, base, ks, seqs):
             lines.append("%s keycode %3d = %s" % (word, k, kbd_value(x, lv)))
             final[lv][k] = x
 
+    for m, k, word, _ in letter_mods(load(lines), xkb):
+        lines.append("%s keycode %3d = %s" % (mods_words(m), k, word))
+
     # Caps Lock's keymaps: the same as without it, but what X types with
     # Caps Lock on the four levels. Loaded again until nothing differs (a
     # line of ours can change what kbd fills in for a one-value line).
@@ -368,7 +458,7 @@ def make(img, layout, base, ks, seqs):
                         caps[k][m] is not None:
                     want = caps[k][m]
                 # (a hole can't be written: kbd fills it again)
-                if typed(maps[m | CAPS][k]) != want and want != ("raw", K_HOLE):
+                if not caps_key and typed(maps[m | CAPS][k]) != want and want != ("raw", K_HOLE):
                     more.append("%s keycode %3d = %s" % (mods_words(m | CAPS), k,
                                                          kbd_value(want, m | CAPS)))
         if not more:
@@ -412,19 +502,22 @@ def make(img, layout, base, ks, seqs):
             added.append("compose %s %s to U+%04X" % (lit(d), lit(ch), r))
 
     head = [
-        "# The text console's keyboard layout \"%s\" (my-distro 1.16.0), made by" % layout,
+        "# The text console's keyboard layout \"%s\" (my-distro %s), made by" %
+        (layout, "1.19.0" if xname and xname != layout else "1.16.0"),
         "# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.",
         "# my-console-keymap loads it after kbd's keymap below (loadkeys -u).",
         "# base: " + base,
+    ] + (["# on: " + on] if on else []) + [
         "# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps %d-%d" % (CAPS, CAPS + 15),
         "# are the others with Caps Lock on, as X types then.",
+    ] + (["# (1.19.0) The Caps Lock key is X's %s: those keymaps are not used." % caps["key"]] if caps_key else []) + [
     ]
     if clash:
         head.append("# kbd's table has these differently: " + ", ".join(clash))
     if full:
         head.append("# Not in the kernel's full table: " +
                     ", ".join("%d of dead_%s" % (c, n) for n, c in sorted(full.items())))
-    return "\n".join(head + lines + added) + "\n"
+    return "\n".join(head + lines + added) + "\n", sum(full.values())
 
 
 def lit(c):
@@ -443,9 +536,18 @@ def main():
     seqs = compose_seqs(os.path.join(img.target, "usr/share/X11/locale/en_US.UTF-8/Compose"), ks)
     os.makedirs(OUT, exist_ok=True)
     changed = 0
-    for layout, base in LAYOUTS.items():
-        text = make(img, layout, base, ks, seqs)
-        path = os.path.join(OUT, layout + ".map")
+    for name, xname, base, layout in all_maps():
+        # A variant of the layout's own keymap: on the layout's file, unless
+        # its dead keys have more room without (that table is full of others)
+        if name != layout and base == LAYOUTS[layout]:
+            text, left = make(img, name, base, ks, seqs, xname, layout)
+            if left:
+                whole, left2 = make(img, name, base, ks, seqs, xname)
+                if left2 < left:
+                    text = whole
+        else:
+            text, _ = make(img, name, base, ks, seqs, xname)
+        path = os.path.join(OUT, name + ".map")
         old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
         if old == text:
             continue

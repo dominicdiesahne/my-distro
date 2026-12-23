@@ -1,0 +1,11 @@
+# The text console's keyboard layout "it-winkeys" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/it
+# on: it
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: breve dead_breve
+# Not in the kernel's full table: 1 of dead_cedilla, 16 of dead_circumflex, 2 of dead_diaeresis, 1 of dead_doubleacute, 1 of dead_horn, 1 of dead_ogonek, 3 of dead_tilde
+altgr keycode   6 = U+20AC
+shiftl altgr keycode   6 = U+20AC

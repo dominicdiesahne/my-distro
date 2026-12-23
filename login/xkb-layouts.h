@@ -34,7 +34,8 @@
  * not do more than be a name anyway.
  *
  * (1.17.0) kbd_console(): the session's layout for the text consoles, only
- * one of the setup's layouts (see there).
+ * one of the setup's layouts or (1.19.0) a common variant of one; kbd_wish()
+ * and kbd_wanted(): which session's, with more than one (see there).
  *
  * Included by my-login.c only; the test (tests/t_layouts.sh) includes it
  * too, so no X headers here.
@@ -47,6 +48,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #define KBD_MAX 128             /* a name, with the '\0' */
 #define KBD_FILE_MAX 2048       /* a file of names, bytes */
@@ -206,11 +209,14 @@ static void kbd_label(const struct kbd *k, char *out, size_t len)
 /*
  * (1.17.0) The text console's layout for a session. my-login (root) runs
  * my-console-keymap with it while the session runs, so it must be one the
- * console has a keymap of ours for: lower-case letters only, 15 at most,
- * and the file DIR/NAME.map (/usr/share/my-distro/keymaps: the setup's
- * layouts) is there. Anything else: none (the system's layout).
+ * console has a keymap of ours for: the file DIR/NAME.map
+ * (/usr/share/my-distro/keymaps: the setup's layouts and, 1.19.0, common
+ * variants of them, "de-nodeadkeys" for "de(nodeadkeys)") is there, and
+ * NAME is a lower-case letter, then lower-case letters, digits, "_" and "-",
+ * 39 at most (so no path, and never an option of the script's). Anything
+ * else: none (the system's layout).
  */
-#define KBD_CON_MAX 16
+#define KBD_CON_MAX 40
 
 static int kbd_console_ok(const char *name, const char *dir)
 {
@@ -218,25 +224,118 @@ static int kbd_console_ok(const char *name, const char *dir)
 	struct stat sb;
 	size_t n = strlen(name);
 
-	if (!n || n >= KBD_CON_MAX || strspn(name, "abcdefghijklmnopqrstuvwxyz") != n)
+	if (!n || n >= KBD_CON_MAX || name[0] < 'a' || name[0] > 'z' ||
+	    strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") != n)
 		return 0;
 	snprintf(path, sizeof path, "%s/%s.map", dir, name);
 	return lstat(path, &sb) == 0 && S_ISREG(sb.st_mode);
 }
 
-/* The current group's layout of K ("de,us" on group 1: "us"; the variant
- * doesn't count) into OUT if the console has it, else "" and 0 */
+/* The current group's layout of K ("de,us" on group 1: "us") into OUT if
+ * the console has it, else "" and 0. (1.19.0) With its variant
+ * ("de-nodeadkeys") if there is a keymap for that, else without. */
 static int kbd_console(const struct kbd *k, const char *dir, char *out, size_t len)
 {
-	char lay[KBD_MAX];
+	char lay[KBD_MAX], var[KBD_MAX], name[KBD_MAX * 2 + 2];
 
 	kbd_item(k->v[2], k->group, lay, sizeof lay);
-	if (!kbd_console_ok(lay, dir)) {
+	kbd_item(k->v[3], k->group, var, sizeof var);
+	snprintf(name, sizeof name, "%s-%s", lay, var);
+	if (!var[0] || strspn(lay, "abcdefghijklmnopqrstuvwxyz") != strlen(lay) ||
+	    !kbd_console_ok(name, dir))
+		snprintf(name, sizeof name, "%s", lay);
+	if (!kbd_console_ok(name, dir)) {
 		out[0] = '\0';
 		return 0;
 	}
-	snprintf(out, len, "%.15s", lay);           /* (checked: 15 at most) */
+	snprintf(out, len, "%.39s", name);          /* (checked: 39 at most) */
 	return 1;
+}
+
+/*
+ * (1.19.0) Which session's layout the consoles have. RUN/kbd-N
+ * (/run/my-login) is display :N's session's wish: one line, the console
+ * layout's name or empty (the system's); no file: no session there. Its
+ * modification time is not a date but CLOCK_MONOTONIC at the last time that
+ * session came to the front (a changed clock can't mix them up). So the one
+ * with the newest time is the session in front or, while a text console or
+ * a login screen is, the one that was in front last. Until 1.18.0 it was
+ * the one whose layout changed last.
+ */
+
+/* Display N's wish NAME ("": the system's; NULL: its session is over).
+ * FRONT: its session is in front now; else it keeps the time it had (a new
+ * one: the oldest there is) */
+static inline void kbd_wish(const char *run, int n, const char *name, int front)
+{
+	struct timespec t[2] = { { 0, 0 }, { 0, 0 } };
+	char path[512], tmp[520];
+	struct stat sb;
+	FILE *f;
+	int ok;
+
+	snprintf(path, sizeof path, "%s/kbd-%d", run, n);
+	if (!name) {
+		unlink(path);
+		return;
+	}
+	if (front)
+		clock_gettime(CLOCK_MONOTONIC, &t[1]);
+	else if (lstat(path, &sb) == 0 && S_ISREG(sb.st_mode))
+		t[1] = sb.st_mtim;
+	t[0] = t[1];
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	f = fopen(tmp, "w");
+	if (!f)
+		return;
+	ok = fprintf(f, "%s\n", name) > 0 && fflush(f) == 0 && futimens(fileno(f), t) == 0;
+	ok = fclose(f) == 0 && ok;
+	if (!ok || rename(tmp, path) != 0)
+		unlink(tmp);
+}
+
+/* The consoles' layout by all wishes into OUT (KBD_CON_MAX): a name DIR has
+ * a keymap for, or "" (the system's) */
+static inline void kbd_wanted(const char *run, const char *dir, char *out)
+{
+	struct timespec bt = { 0, 0 };
+	char path[512], line[KBD_CON_MAX + 2];
+	int found = 0;
+
+	out[0] = '\0';
+	for (int n = 0; n <= 9; n++) {
+		struct stat sb;
+		FILE *f;
+
+		snprintf(path, sizeof path, "%s/kbd-%d", run, n);
+		if (lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode))
+			continue;
+		if (found && (sb.st_mtim.tv_sec < bt.tv_sec ||
+		              (sb.st_mtim.tv_sec == bt.tv_sec && sb.st_mtim.tv_nsec <= bt.tv_nsec)))
+			continue;
+		if (!(f = fopen(path, "r")))
+			continue;
+		if (!fgets(line, sizeof line, f))
+			line[0] = '\0';
+		fclose(f);
+		line[strcspn(line, "\n")] = '\0';
+		found = 1;
+		bt = sb.st_mtim;
+		snprintf(out, KBD_CON_MAX, "%.39s", kbd_console_ok(line, dir) ? line : "");
+	}
+}
+
+/* The console in front ("tty8": 8) of the text of /sys/class/tty/tty0/active,
+ * or -1 */
+static inline int kbd_vt(const char *active)
+{
+	char *end;
+	long n;
+
+	if (strncmp(active, "tty", 3) || active[3] < '1' || active[3] > '9')
+		return -1;
+	n = strtol(active + 3, &end, 10);
+	return n <= 63 && (*end == '\0' || *end == '\n') ? (int)n : -1;
 }
 
 #endif

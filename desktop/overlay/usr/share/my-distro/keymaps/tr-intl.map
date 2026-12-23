@@ -1,0 +1,31 @@
+# The text console's keyboard layout "tr-intl" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/trq
+# on: tr
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: caron dead_caron
+# Not in the kernel's full table: 6 of dead_caron, 43 of dead_circumflex, 21 of dead_tilde
+altgr keycode   2 = U+00B9
+shift keycode   4 = dead_circumflex
+altgr keycode  13 = U+00F7
+shift altgr keycode  18 = U+00A2
+altgr keycode  27 = dead_tilde
+altgr keycode  31 = U+00A7
+altgr keycode  39 = dead_acute
+altgr keycode  41 = U+00B1
+altgr keycode  43 = dead_grave
+shiftl keycode  40 = U+0049
+shiftl shift keycode   4 = dead_circumflex
+shiftl shift keycode  23 = U+0049
+shiftl shift keycode  40 = U+0130
+shiftl altgr keycode   2 = U+00B9
+shiftl altgr keycode  13 = U+00F7
+shiftl altgr keycode  27 = dead_tilde
+shiftl altgr keycode  31 = U+00A7
+shiftl altgr keycode  39 = dead_acute
+shiftl altgr keycode  41 = U+00B1
+shiftl altgr keycode  43 = dead_grave
+shiftl shift altgr keycode  18 = U+00A2
+shiftl shift altgr keycode  23 = U+00CE

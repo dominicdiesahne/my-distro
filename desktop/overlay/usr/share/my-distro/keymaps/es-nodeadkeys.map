@@ -1,0 +1,528 @@
+# The text console's keyboard layout "es-nodeadkeys" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/es
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+keymaps 3,16,17,18,19,20,22,24,25,28
+keycode 58 = ShiftL_Lock
+shift altgr keycode   2 = U+00A1
+shift altgr keycode   3 = U+215B
+shift altgr keycode   4 = U+00A3
+shift altgr keycode   5 = U+0024
+altgr keycode   6 = U+00BD
+shift altgr keycode   6 = U+215C
+shift altgr keycode   7 = U+215D
+shift altgr keycode   8 = U+215E
+shift altgr keycode   9 = U+2122
+shift altgr keycode  10 = U+00B1
+shift altgr keycode  11 = U+00B0
+shift altgr keycode  12 = U+00BF
+altgr keycode  13 = U+00B8
+shift altgr keycode  13 = U+02DB
+altgr keycode  16 = U+0040
+shift altgr keycode  16 = U+03A9
+altgr keycode  17 = U+017F
+shift altgr keycode  17 = U+00A7
+altgr keycode  18 = U+20AC
+shift altgr keycode  18 = U+00A2
+altgr keycode  19 = U+00B6
+shift altgr keycode  19 = U+00AE
+altgr keycode  20 = U+0167
+shift altgr keycode  20 = U+0166
+altgr keycode  21 = U+2190
+shift altgr keycode  21 = U+00A5
+altgr keycode  22 = U+2193
+shift altgr keycode  22 = U+2191
+altgr keycode  23 = U+2192
+shift altgr keycode  23 = U+0131
+altgr keycode  24 = U+00F8
+shift altgr keycode  24 = U+00D8
+altgr keycode  25 = U+00FE
+shift altgr keycode  25 = U+00DE
+plain keycode  26 = U+0060
+shift keycode  26 = U+005E
+shift altgr keycode  26 = U+00B0
+shift altgr keycode  27 = U+00AF
+altgr keycode  30 = U+00E6
+shift altgr keycode  30 = U+00C6
+altgr keycode  31 = U+00DF
+shift altgr keycode  31 = U+1E9E
+altgr keycode  32 = U+00F0
+shift altgr keycode  32 = U+00D0
+altgr keycode  33 = U+0111
+shift altgr keycode  33 = U+00AA
+altgr keycode  34 = U+014B
+shift altgr keycode  34 = U+014A
+altgr keycode  35 = U+0127
+shift altgr keycode  35 = U+0126
+altgr keycode  36 = dead_hook
+shift altgr keycode  36 = dead_horn
+altgr keycode  37 = U+0138
+shift altgr keycode  37 = U+0026
+altgr keycode  38 = U+0142
+shift altgr keycode  38 = U+0141
+altgr keycode  39 = U+007E
+shift altgr keycode  39 = U+02DD
+plain keycode  40 = U+00B4
+shift keycode  40 = U+00A8
+shift altgr keycode  40 = U+02C7
+shift altgr keycode  41 = U+005C
+shift altgr keycode  43 = U+02D8
+altgr keycode  44 = U+00AB
+shift altgr keycode  44 = U+003C
+altgr keycode  45 = U+00BB
+shift altgr keycode  45 = U+003E
+altgr keycode  46 = U+00A2
+shift altgr keycode  46 = U+00A9
+altgr keycode  47 = U+201E
+shift altgr keycode  47 = U+201A
+altgr keycode  48 = U+201C
+shift altgr keycode  48 = U+2018
+altgr keycode  49 = U+201D
+shift altgr keycode  49 = U+2019
+altgr keycode  50 = U+00B5
+shift altgr keycode  50 = U+00BA
+altgr keycode  51 = U+2022
+shift altgr keycode  51 = U+00D7
+altgr keycode  52 = U+00B7
+shift altgr keycode  52 = U+00F7
+altgr keycode  53 = dead_belowdot
+shift altgr keycode  53 = U+02D9
+altgr keycode  86 = U+007C
+shift altgr keycode  86 = U+00A6
+shiftl keycode   2 = U+0031
+shiftl keycode   3 = U+0032
+shiftl keycode   4 = U+0033
+shiftl keycode   5 = U+0034
+shiftl keycode   6 = U+0035
+shiftl keycode   7 = U+0036
+shiftl keycode   8 = U+0037
+shiftl keycode   9 = U+0038
+shiftl keycode  10 = U+0039
+shiftl keycode  11 = U+0030
+shiftl keycode  12 = U+0027
+shiftl keycode  13 = U+00A1
+shiftl keycode  16 = U+0051
+shiftl keycode  17 = U+0057
+shiftl keycode  18 = U+0045
+shiftl keycode  19 = U+0052
+shiftl keycode  20 = U+0054
+shiftl keycode  21 = U+0059
+shiftl keycode  22 = U+0055
+shiftl keycode  23 = U+0049
+shiftl keycode  24 = U+004F
+shiftl keycode  25 = U+0050
+shiftl keycode  26 = U+0060
+shiftl keycode  27 = U+002B
+shiftl keycode  30 = U+0041
+shiftl keycode  31 = U+0053
+shiftl keycode  32 = U+0044
+shiftl keycode  33 = U+0046
+shiftl keycode  34 = U+0047
+shiftl keycode  35 = U+0048
+shiftl keycode  36 = U+004A
+shiftl keycode  37 = U+004B
+shiftl keycode  38 = U+004C
+shiftl keycode  39 = U+00D1
+shiftl keycode  40 = U+00B4
+shiftl keycode  41 = U+00BA
+shiftl keycode  43 = U+00C7
+shiftl keycode  44 = U+005A
+shiftl keycode  45 = U+0058
+shiftl keycode  46 = U+0043
+shiftl keycode  47 = U+0056
+shiftl keycode  48 = U+0042
+shiftl keycode  49 = U+004E
+shiftl keycode  50 = U+004D
+shiftl keycode  51 = U+002C
+shiftl keycode  52 = U+002E
+shiftl keycode  53 = U+002D
+shiftl keycode  59 = 0x0100
+shiftl keycode  60 = 0x0101
+shiftl keycode  61 = 0x0102
+shiftl keycode  62 = 0x0103
+shiftl keycode  63 = 0x0104
+shiftl keycode  64 = 0x0105
+shiftl keycode  65 = 0x0106
+shiftl keycode  66 = 0x0107
+shiftl keycode  67 = 0x0108
+shiftl keycode  68 = 0x0109
+shiftl keycode  70 = 0x0209
+shiftl keycode  86 = U+003C
+shiftl keycode  87 = 0x010A
+shiftl keycode  88 = 0x010B
+shiftl shift keycode   2 = U+0021
+shiftl shift keycode   3 = U+0022
+shiftl shift keycode   4 = U+00B7
+shiftl shift keycode   5 = U+0024
+shiftl shift keycode   6 = U+0025
+shiftl shift keycode   7 = U+0026
+shiftl shift keycode   8 = U+002F
+shiftl shift keycode   9 = U+0028
+shiftl shift keycode  10 = U+0029
+shiftl shift keycode  11 = U+003D
+shiftl shift keycode  12 = U+003F
+shiftl shift keycode  13 = U+00BF
+shiftl shift keycode  15 = 0x0809
+shiftl shift keycode  16 = U+0071
+shiftl shift keycode  17 = U+0077
+shiftl shift keycode  18 = U+0065
+shiftl shift keycode  19 = U+0072
+shiftl shift keycode  20 = U+0074
+shiftl shift keycode  21 = U+0079
+shiftl shift keycode  22 = U+0075
+shiftl shift keycode  23 = U+0069
+shiftl shift keycode  24 = U+006F
+shiftl shift keycode  25 = U+0070
+shiftl shift keycode  26 = U+005E
+shiftl shift keycode  27 = U+002A
+shiftl shift keycode  30 = U+0061
+shiftl shift keycode  31 = U+0073
+shiftl shift keycode  32 = U+0064
+shiftl shift keycode  33 = U+0066
+shiftl shift keycode  34 = U+0067
+shiftl shift keycode  35 = U+0068
+shiftl shift keycode  36 = U+006A
+shiftl shift keycode  37 = U+006B
+shiftl shift keycode  38 = U+006C
+shiftl shift keycode  39 = U+00F1
+shiftl shift keycode  40 = U+00A8
+shiftl shift keycode  41 = U+00AA
+shiftl shift keycode  43 = U+00E7
+shiftl shift keycode  44 = U+007A
+shiftl shift keycode  45 = U+0078
+shiftl shift keycode  46 = U+0063
+shiftl shift keycode  47 = U+0076
+shiftl shift keycode  48 = U+0062
+shiftl shift keycode  49 = U+006E
+shiftl shift keycode  50 = U+006D
+shiftl shift keycode  51 = U+003B
+shiftl shift keycode  52 = U+003A
+shiftl shift keycode  53 = U+005F
+shiftl shift keycode  59 = 0x010C
+shiftl shift keycode  60 = 0x010D
+shiftl shift keycode  61 = 0x010E
+shiftl shift keycode  62 = 0x010F
+shiftl shift keycode  63 = 0x0110
+shiftl shift keycode  64 = 0x0111
+shiftl shift keycode  65 = 0x0112
+shiftl shift keycode  66 = 0x0113
+shiftl shift keycode  67 = 0x011E
+shiftl shift keycode  68 = 0x011F
+shiftl shift keycode  70 = 0x0203
+shiftl shift keycode  86 = U+003E
+shiftl shift keycode  87 = 0x0120
+shiftl shift keycode  88 = 0x0121
+shiftl shift keycode 104 = 0x020B
+shiftl shift keycode 109 = 0x020A
+shiftl altgr keycode   2 = U+007C
+shiftl altgr keycode   3 = U+0040
+shiftl altgr keycode   4 = U+0023
+shiftl altgr keycode   5 = U+007E
+shiftl altgr keycode   6 = U+00BD
+shiftl altgr keycode   7 = U+00AC
+shiftl altgr keycode   8 = U+007B
+shiftl altgr keycode   9 = U+005B
+shiftl altgr keycode  10 = U+005D
+shiftl altgr keycode  11 = U+007D
+shiftl altgr keycode  12 = U+005C
+shiftl altgr keycode  13 = U+00B8
+shiftl altgr keycode  16 = U+0040
+shiftl altgr keycode  17 = U+0053
+shiftl altgr keycode  18 = U+20AC
+shiftl altgr keycode  19 = U+00B6
+shiftl altgr keycode  20 = U+0166
+shiftl altgr keycode  21 = U+2190
+shiftl altgr keycode  22 = U+2193
+shiftl altgr keycode  23 = U+2192
+shiftl altgr keycode  24 = U+00D8
+shiftl altgr keycode  25 = U+00DE
+shiftl altgr keycode  26 = U+005B
+shiftl altgr keycode  27 = U+005D
+shiftl altgr keycode  30 = U+00C6
+shiftl altgr keycode  31 = U+1E9E
+shiftl altgr keycode  32 = U+00D0
+shiftl altgr keycode  33 = U+0110
+shiftl altgr keycode  34 = U+014A
+shiftl altgr keycode  35 = U+0126
+shiftl altgr keycode  36 = dead_hook
+shiftl altgr keycode  37 = U+0138
+shiftl altgr keycode  38 = U+0141
+shiftl altgr keycode  39 = U+007E
+shiftl altgr keycode  40 = U+007B
+shiftl altgr keycode  41 = U+005C
+shiftl altgr keycode  43 = U+007D
+shiftl altgr keycode  44 = U+00AB
+shiftl altgr keycode  45 = U+00BB
+shiftl altgr keycode  46 = U+00A2
+shiftl altgr keycode  47 = U+201E
+shiftl altgr keycode  48 = U+201C
+shiftl altgr keycode  49 = U+201D
+shiftl altgr keycode  50 = U+039C
+shiftl altgr keycode  51 = U+2022
+shiftl altgr keycode  52 = U+00B7
+shiftl altgr keycode  53 = dead_belowdot
+shiftl altgr keycode  55 = 0x0916
+shiftl altgr keycode  69 = 0x0914
+shiftl altgr keycode  70 = 0x0202
+shiftl altgr keycode  71 = 0x0911
+shiftl altgr keycode  72 = 0x0912
+shiftl altgr keycode  73 = 0x0913
+shiftl altgr keycode  74 = 0x0917
+shiftl altgr keycode  75 = 0x090E
+shiftl altgr keycode  76 = 0x090F
+shiftl altgr keycode  77 = 0x0910
+shiftl altgr keycode  78 = 0x0918
+shiftl altgr keycode  79 = 0x090B
+shiftl altgr keycode  80 = 0x090C
+shiftl altgr keycode  81 = 0x090D
+shiftl altgr keycode  82 = 0x090A
+shiftl altgr keycode  86 = U+007C
+shiftl altgr keycode  96 = 0x0919
+shiftl altgr keycode  98 = 0x0915
+shiftl shift altgr keycode   2 = U+00A1
+shiftl shift altgr keycode   3 = U+215B
+shiftl shift altgr keycode   4 = U+00A3
+shiftl shift altgr keycode   5 = U+0024
+shiftl shift altgr keycode   6 = U+215C
+shiftl shift altgr keycode   7 = U+215D
+shiftl shift altgr keycode   8 = U+215E
+shiftl shift altgr keycode   9 = U+2122
+shiftl shift altgr keycode  10 = U+00B1
+shiftl shift altgr keycode  11 = U+00B0
+shiftl shift altgr keycode  12 = U+00BF
+shiftl shift altgr keycode  13 = U+02DB
+shiftl shift altgr keycode  16 = U+03A9
+shiftl shift altgr keycode  17 = U+00A7
+shiftl shift altgr keycode  18 = U+00A2
+shiftl shift altgr keycode  19 = U+00AE
+shiftl shift altgr keycode  20 = U+0167
+shiftl shift altgr keycode  21 = U+00A5
+shiftl shift altgr keycode  22 = U+2191
+shiftl shift altgr keycode  24 = U+00F8
+shiftl shift altgr keycode  25 = U+00FE
+shiftl shift altgr keycode  26 = U+00B0
+shiftl shift altgr keycode  27 = U+00AF
+shiftl shift altgr keycode  30 = U+00E6
+shiftl shift altgr keycode  31 = U+00DF
+shiftl shift altgr keycode  32 = U+00F0
+shiftl shift altgr keycode  33 = U+00AA
+shiftl shift altgr keycode  34 = U+014B
+shiftl shift altgr keycode  35 = U+0127
+shiftl shift altgr keycode  36 = dead_horn
+shiftl shift altgr keycode  37 = U+0026
+shiftl shift altgr keycode  38 = U+0142
+shiftl shift altgr keycode  39 = U+02DD
+shiftl shift altgr keycode  40 = U+02C7
+shiftl shift altgr keycode  41 = U+005C
+shiftl shift altgr keycode  43 = U+02D8
+shiftl shift altgr keycode  44 = U+003C
+shiftl shift altgr keycode  45 = U+003E
+shiftl shift altgr keycode  46 = U+00A9
+shiftl shift altgr keycode  47 = U+201A
+shiftl shift altgr keycode  48 = U+2018
+shiftl shift altgr keycode  49 = U+2019
+shiftl shift altgr keycode  50 = U+00BA
+shiftl shift altgr keycode  51 = U+00D7
+shiftl shift altgr keycode  52 = U+00F7
+shiftl shift altgr keycode  53 = U+02D9
+shiftl shift altgr keycode  86 = U+00A6
+shiftl control keycode   3 = U+0000
+shiftl control keycode   4 = U+001B
+shiftl control keycode   5 = U+001C
+shiftl control keycode   6 = U+001D
+shiftl control keycode   7 = U+001E
+shiftl control keycode   8 = U+001F
+shiftl control keycode   9 = U+007F
+shiftl control keycode  12 = U+001F
+shiftl control keycode  14 = U+001F
+shiftl control keycode  26 = U+001B
+shiftl control keycode  27 = U+001D
+shiftl control keycode  40 = U+0007
+shiftl control keycode  41 = U+0000
+shiftl control keycode  43 = U+001C
+shiftl control keycode  53 = U+007F
+shiftl control keycode  57 = U+0000
+shiftl control keycode  59 = 0x0122
+shiftl control keycode  60 = 0x0123
+shiftl control keycode  61 = 0x0124
+shiftl control keycode  62 = 0x0125
+shiftl control keycode  63 = 0x0126
+shiftl control keycode  64 = 0x0127
+shiftl control keycode  65 = 0x0128
+shiftl control keycode  66 = 0x0129
+shiftl control keycode  67 = 0x012A
+shiftl control keycode  68 = 0x012B
+shiftl control keycode  70 = 0x0204
+shiftl control keycode  87 = 0x012C
+shiftl control keycode  88 = 0x012D
+shiftl control keycode  99 = U+001C
+shiftl altgr control keycode  83 = 0x020C
+shiftl altgr control keycode 111 = 0x020C
+shiftl alt keycode   1 = 0x081B
+shiftl alt keycode   2 = 0x0831
+shiftl alt keycode   3 = 0x0832
+shiftl alt keycode   4 = 0x0833
+shiftl alt keycode   5 = 0x0834
+shiftl alt keycode   6 = 0x0835
+shiftl alt keycode   7 = 0x0836
+shiftl alt keycode   8 = 0x0837
+shiftl alt keycode   9 = 0x0838
+shiftl alt keycode  10 = 0x0839
+shiftl alt keycode  11 = 0x0830
+shiftl alt keycode  12 = 0x082D
+shiftl alt keycode  13 = 0x083D
+shiftl alt keycode  14 = 0x087F
+shiftl alt keycode  15 = 0x0809
+shiftl alt keycode  26 = 0x085B
+shiftl alt keycode  27 = 0x085D
+shiftl alt keycode  28 = 0x080D
+shiftl alt keycode  39 = 0x083B
+shiftl alt keycode  40 = 0x0827
+shiftl alt keycode  41 = 0x0860
+shiftl alt keycode  43 = 0x085C
+shiftl alt keycode  51 = 0x082C
+shiftl alt keycode  52 = 0x082E
+shiftl alt keycode  53 = 0x082F
+shiftl alt keycode  57 = 0x0820
+shiftl alt keycode  59 = 0x0500
+shiftl alt keycode  60 = 0x0501
+shiftl alt keycode  61 = 0x0502
+shiftl alt keycode  62 = 0x0503
+shiftl alt keycode  63 = 0x0504
+shiftl alt keycode  64 = 0x0505
+shiftl alt keycode  65 = 0x0506
+shiftl alt keycode  66 = 0x0507
+shiftl alt keycode  67 = 0x0508
+shiftl alt keycode  68 = 0x0509
+shiftl alt keycode  70 = 0x0209
+shiftl alt keycode  71 = 0x0907
+shiftl alt keycode  72 = 0x0908
+shiftl alt keycode  73 = 0x0909
+shiftl alt keycode  75 = 0x0904
+shiftl alt keycode  76 = 0x0905
+shiftl alt keycode  77 = 0x0906
+shiftl alt keycode  79 = 0x0901
+shiftl alt keycode  80 = 0x0902
+shiftl alt keycode  81 = 0x0903
+shiftl alt keycode  82 = 0x0900
+shiftl alt keycode  86 = 0x083C
+shiftl alt keycode  87 = 0x050A
+shiftl alt keycode  88 = 0x050B
+shiftl alt keycode  99 = U+001C
+shiftl alt keycode 100 = 0x020E
+shiftl alt keycode 103 = 0x0212
+shiftl alt keycode 105 = 0x0210
+shiftl alt keycode 106 = 0x0211
+shiftl shift alt keycode  43 = 0x087E
+shiftl shift alt keycode  51 = 0x083C
+shiftl shift alt keycode  52 = 0x083E
+shiftl shift alt keycode  86 = 0x087C
+shiftl control alt keycode  59 = 0x0500
+shiftl control alt keycode  60 = 0x0501
+shiftl control alt keycode  61 = 0x0502
+shiftl control alt keycode  62 = 0x0503
+shiftl control alt keycode  63 = 0x0504
+shiftl control alt keycode  64 = 0x0505
+shiftl control alt keycode  65 = 0x0506
+shiftl control alt keycode  66 = 0x0507
+shiftl control alt keycode  67 = 0x0508
+shiftl control alt keycode  68 = 0x0509
+shiftl control alt keycode  83 = 0x020C
+shiftl control alt keycode  87 = 0x050A
+shiftl control alt keycode  88 = 0x050B
+shiftl control alt keycode 111 = 0x020C
+compose '!' 'B' to U+1E04
+compose '!' 'b' to U+1E05
+compose '!' 'D' to U+1E0C
+compose '!' 'd' to U+1E0D
+compose '!' 'H' to U+1E24
+compose '!' 'h' to U+1E25
+compose '!' 'K' to U+1E32
+compose '!' 'k' to U+1E33
+compose '!' 'L' to U+1E36
+compose '!' 'l' to U+1E37
+compose '!' 'M' to U+1E42
+compose '!' 'm' to U+1E43
+compose '!' 'N' to U+1E46
+compose '!' 'n' to U+1E47
+compose '!' 'R' to U+1E5A
+compose '!' 'r' to U+1E5B
+compose '!' 'S' to U+1E62
+compose '!' 's' to U+1E63
+compose '!' 'T' to U+1E6C
+compose '!' 't' to U+1E6D
+compose '!' 'V' to U+1E7E
+compose '!' 'v' to U+1E7F
+compose '!' 'W' to U+1E88
+compose '!' 'w' to U+1E89
+compose '!' 'Z' to U+1E92
+compose '!' 'z' to U+1E93
+compose '!' 'A' to U+1EA0
+compose '!' 'a' to U+1EA1
+compose '?' 'A' to U+1EA2
+compose '?' 'a' to U+1EA3
+compose '!' 'E' to U+1EB8
+compose '!' 'e' to U+1EB9
+compose '?' 'E' to U+1EBA
+compose '?' 'e' to U+1EBB
+compose '?' 'I' to U+1EC8
+compose '?' 'i' to U+1EC9
+compose '!' 'I' to U+1ECA
+compose '!' 'i' to U+1ECB
+compose '!' 'O' to U+1ECC
+compose '!' 'o' to U+1ECD
+compose '?' 'O' to U+1ECE
+compose '?' 'o' to U+1ECF
+compose '!' 'U' to U+1EE4
+compose '!' 'u' to U+1EE5
+compose '?' 'U' to U+1EE6
+compose '?' 'u' to U+1EE7
+compose '!' 'Y' to U+1EF4
+compose '!' 'y' to U+1EF5
+compose '?' 'Y' to U+1EF6
+compose '?' 'y' to U+1EF7
+compose '!' U+0020 to U+0323
+compose '?' 'B' to U+0181
+compose '?' 'b' to U+0253
+compose '?' 'C' to U+0187
+compose '?' 'c' to U+0188
+compose '?' 'D' to U+018A
+compose '?' 'd' to U+0257
+compose '?' 'F' to U+0191
+compose '?' 'f' to U+0192
+compose '?' 'G' to U+0193
+compose '?' 'g' to U+0260
+compose '?' 'h' to U+0266
+compose '?' 'K' to U+0198
+compose '?' 'k' to U+0199
+compose '?' 'M' to U+2C6E
+compose '?' 'm' to U+0271
+compose '?' 'N' to U+019D
+compose '?' 'n' to U+0272
+compose '?' 'P' to U+01A4
+compose '?' 'p' to U+01A5
+compose '?' 'q' to U+02A0
+compose '?' 'r' to U+027C
+compose '?' 's' to U+0282
+compose '?' 'T' to U+01AC
+compose '?' 't' to U+01AD
+compose '?' 'V' to U+01B2
+compose '?' 'v' to U+028B
+compose '?' 'W' to U+2C72
+compose '?' 'w' to U+2C73
+compose '?' 'Z' to U+0224
+compose '?' 'z' to U+0225
+compose '?' U+0020 to U+0309
+compose '!' '!' to U+0323
+compose '?' '?' to U+0309
+compose '!' '+' to U+2A25
+compose '!' '-' to U+2A2A
+compose '!' '=' to U+2A66
+compose '+' 'O' to U+01A0
+compose '+' 'o' to U+01A1
+compose '+' 'U' to U+01AF
+compose '+' 'u' to U+01B0
+compose '+' U+0020 to U+031B
+compose '+' '+' to U+031B

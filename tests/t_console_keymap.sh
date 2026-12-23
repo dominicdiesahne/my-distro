@@ -25,6 +25,8 @@
 # Caps Lock's keymaps, the compose lines alone) and my-console-keymap
 # --bkeymap and --initramfs with the image's loadkeys (ä, € as Unicode,
 # ẞ on Shift+AltGr, Caps Lock, the compose lines).
+# (1.19.0) The variants: their files and names, "# on:" (the layout's file
+# before), XkbVariant, one we have no file for, odd names.
 # What the kernel does with it (typing at the console login, the
 # password) is checked in tests/t_live.py.
 set -u
@@ -52,8 +54,23 @@ for id in $ids; do
 	grep -q "^    \"$id\": \"i386/" "$SRC/desktop/make-console-keymaps.py" || missing="$missing $id(generator)"
 done
 same "every layout of the setup ($(echo $ids | tr ' ' ,)) has a keymap that names kbd's" "$missing" ""
-same "... and no others" "$(ls "$KM" | sed 's/\.map$//' | sort | tr '\n' ' ')" \
+same "... and no others (without a variant)" "$(ls "$KM" | grep -v -e - | sed 's/\.map$//' | sort | tr '\n' ' ')" \
 	"$(printf '%s\n' $ids | sort | tr '\n' ' ')"
+# (1.19.0) the variants: LAYOUT-VARIANT.map of one of these layouts, a name
+# my-login takes (kbd_console_ok), kbd's keymap, "# on:" only the layout
+odd=""
+for f in "$KM"/*-*.map; do
+	v=${f##*/}; v=${v%.map}; l=${v%%-*}
+	echo "$v" | grep -qE '^[a-z][a-z0-9_-]{0,38}$' && [ -f "$KM/$l.map" ] && [ ! -L "$f" ] &&
+		grep -q "^# base: i386/" "$f" || odd="$odd $v"
+	on=$(sed -n 's/^# on: //p' "$f")
+	[ -z "$on" ] || [ "$on" = "$l" ] || odd="$odd $v(on $on)"
+done
+same "(1.19.0) the variants' files: names, layouts, kbd's keymaps" "$odd" ""
+for v in de-nodeadkeys at-nodeadkeys ch-fr us-intl us-altgr-intl us-dvorak us-colemak fr-oss fr-bepo cz-qwerty tr-f; do
+	[ -f "$KM/$v.map" ] && ok "... $v" || bad "... $v: no file"
+done
+same "... all of them small (kB, 1200 at most)" "$([ "$(cat "$KM"/*.map | wc -c)" -le 1228800 ] && echo yes)" yes
 
 # --- my-console-keymap on a pretend root ----------------------------------
 R=$W/root
@@ -120,6 +137,32 @@ conf '    Option "XkbLayout" "de"'
 run fr >/dev/null
 same "a layout asked for (fr) instead of the file's" "$(loads)" \
 	"loadkeys -q -u -C R/dev/tty1 $K/azerty/fr-latin1.map.gz $O/fr.map;"
+
+# (1.19.0) variants
+same "a variant (de-nodeadkeys): loaded (0)" "$(run de-nodeadkeys)" 0
+same "... kbd's keymap, then its file (whole)" "$(loads)" \
+	"loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de-nodeadkeys.map;"
+same "one that only says what differs (de-qwerty): (0)" "$(run de-qwerty)" 0
+same "... kbd's keymap, the layout's file, its own" "$(loads)" \
+	"loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de.map $O/de-qwerty.map;"
+same "a variant we have no file for (de-neo): the layout alone (0)" "$(run de-neo)" 0
+same "... de" "$(loads)" "loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de.map;"
+conf '    Option "XkbLayout" "de,us"' '    Option "XkbVariant" "nodeadkeys,"'
+run >/dev/null
+same "XkbVariant in the file (set by hand): the first one's" "$(loads)" \
+	"loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de-nodeadkeys.map;"
+conf '    Option "XkbLayout" "de,us"' '    Option "XkbVariant" ",intl"'
+run >/dev/null
+same "... none for the first one: de" "$(loads)" "loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de.map;"
+conf '    Option "XkbLayout" "de"' '    Option "XkbVariant" "../us"'
+run >/dev/null
+same "... an odd one: de" "$(loads)" "loadkeys -q -u -C R/dev/tty1 $K/qwertz/de-latin1.map.gz $O/de.map;"
+conf '    Option "XkbLayout" "de"'
+for n in "-b" "de-x/../../us" "de-A" "de b" "1de"; do
+	same "a bad name ($n): refused (2)" "$(run -- "$n" 2>/dev/null; "$W/my-console-keymap" --root "$R" "$n" >/dev/null 2>&1; echo $?)" "2
+2"
+	same "... nothing loaded" "$(loads)" ""
+done
 
 same "a bad name (../de): refused (2)" "$(run ../de)" 2
 same "... nothing loaded" "$(loads)" ""
@@ -190,6 +233,8 @@ has  "my-mkinitramfs makes the passphrase's keymap with it" \
 	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" 'my-console-keymap" --root "$R" --initramfs "$W/etc"'
 has  "... (1.17.0) for the system's layout (00-keyboard.conf), not only the installation's" \
 	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" '"$R/etc/X11/xorg.conf.d/00-keyboard.conf"'
+has  "... (1.19.0) with its variant, if there is a keymap for it" \
+	"$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" '^	LAYOUT=$LAYOUT-$VARIANT$'
 has  "... with kbd's loadkeys in the initramfs" "$SRC/desktop/overlay/usr/sbin/my-mkinitramfs" \
 	'copy /usr/bin/loadkeys'
 has  "... and the initramfs loads it with loadkmap" \
