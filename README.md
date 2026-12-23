@@ -2660,8 +2660,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   that is a link. The login screen's X server is started again after every
   session (a cookie lasts as long as its server, and two servers can't have
   the same display, so the next one can't start before the old one ended):
-  (1.19.0) the wallpaper is shown meanwhile, but the screen is still BLACKTEXT
-  A session
+  (1.19.0) the wallpaper is shown meanwhile, but the screen is still
+  black for a moment when the graphics driver changes over (about 1 second
+  instead of 9 to 17 in QEMU without KVM, where everything is slow; not
+  measured on a real computer). With a GPU the new X server can start with
+  the wallpaper (`-background none`): untested, QEMU has none. A session
   started with a home folder that can't be written (or while another
   program holds `~/.Xauthority`'s lock for over 2 seconds) has its cookie in
   `/run/user/UID/Xauthority`: `su NAME -c 'DISPLAY=:0 ...'` then needs

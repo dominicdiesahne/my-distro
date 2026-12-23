@@ -3069,7 +3069,8 @@ check('... "de(neo)" (no keymap of ours): "de"', CON % 'de', 'K=[de] C=[de] F=1 
 # one in front, on a text console of the one that was last. anna logs in on
 # :1 (console 8). Then dominic's session ends behind hers: she stays in
 # front, and :0's next X server comes when console 7 is shown again.
-vm.run('adduser -D -s /bin/sh anna; printf "anna:anna\\n" | chpasswd', 30)
+vm.run('adduser -D -s /bin/sh anna; H=$(printf "anna" | openssl passwd -6 -stdin); '
+       'sed -i "s|^anna:[^:]*:|anna:$H:|" /etc/shadow', 30)
 vm.run(as_user('my-power switch-user'), 30)
 time.sleep(60)
 vm.keys('shift-tab'); time.sleep(1); vm.keys('esc'); time.sleep(1)
