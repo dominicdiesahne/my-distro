@@ -717,10 +717,11 @@ installation keeps the first one's copies: its own copy is then
 set up with `systemd-cryptenroll --tpm2-device=` or Clevis (`tpm2`) is
 opened with this computer's TPM chip if the chip gives its key to another
 system than that one: one bound to no PCRs always does, and as this only
-comes up on a PC started with BIOS, one bound to PCRs 0-3 or 7 does too
-(they are the same whichever system starts); one bound to what starts (the
-boot loader, the kernel: PCRs 4, 5, 8 and up) never does, and the
-installer says so. Its PIN is asked for once (wrong ones lock the chip).
+comes up on a PC started with BIOS, one bound to PCRs 0-3 or 7 normally
+does too (the firmware, its settings and Secure Boot: not which system
+starts; the USB stick or a changed boot order can still change them); one
+bound to what starts (the boot loader, the kernel: PCRs 4, 5, 8 and up)
+never does, and the installer says so. Its PIN is asked for once (wrong ones lock the chip).
 One set up with `--fido2-device=`: plug the security key in, type its PIN,
 touch it. `/usr/lib/my-distro/luks-token` does both; the key it gets is
 tried with `cryptsetup --test-passphrase` and kept in the installer's

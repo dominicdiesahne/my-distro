@@ -17,8 +17,9 @@ one, vda5. Checks: nothing is asked for the TPM's volume, the stick is asked
 for and plugged in then; the files in all three that name vda4 changed; the
 initramfs of the Linux on the RAID made again, the RAID stopped, both
 halves alike; then the disk started: GRUB's menu finds the other Linux's
-menu on the RAID, and that starts my-distro. And that PCRs 0-3 and 7 are the
-same in both starts (luks-token: keys bound to those come out here too).
+menu on the RAID, and that starts my-distro. And that PCRs 0, 1, 3 and 7 are
+the same in both starts (luks-token: keys bound to those come out here too),
+4 is not. (Not PCR 2, the option ROMs: QEMU's -kernel, the first start, is one.)
 Runs inside WSL, one VM at a time."""
 import sys, time, os, re, subprocess, shutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -111,6 +112,7 @@ vm = VM('raidboot', base + tpm_args() + ['-drive', 'file=%s/tpmvol.img,if=virtio
         '-append', 'rdinit=/sbin/my-init initramfs_options=size=90% console=tty1 console=ttyS0,115200'])
 try:
     login()
+    vm.run('dmesg -n 1', 30)      # (no kernel messages in the middle of the installer's lines)
     # --- the disks -------------------------------------------------------------------
     plug()
     vm.run('for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; mkfs.fat -n STICK /dev/sda; mkdir -p /mnt/w /mnt/s; '
@@ -226,8 +228,8 @@ try:
     pcr2 = check('(this start\'s PCRs)', 'for i in 0 1 2 3 4 5 7; do echo "PCR$i=$(cat /sys/class/tpm/tpm0/pcr-sha256/$i 2>/dev/null)"; done', 'PCR7=')
     if TPM:
         a, b = (dict(re.findall(r'PCR(\d)=([0-9A-F]{64})', x)) for x in (pcr1, pcr2))
-        record('PCRs 0-3 and 7 are the same however it starts with BIOS, 4 is not',
-               len(a) == len(b) == 7 and all(a[i] == b[i] for i in '01237') and a['4'] != b['4'])
+        record('PCRs 0, 1, 3 and 7 are the same however it starts with BIOS, 4 is not',
+               len(a) == len(b) == 7 and all(a[i] == b[i] for i in '0137') and a['4'] != b['4'])
 except TimeoutError as e:
     vm.shot(SHOTS + '/02-disk-boot.png')
     record('the disk starts', False, str(e)[-800:])
