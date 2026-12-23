@@ -410,6 +410,31 @@ check('ALSA UCM profiles (alsa-ucm-conf) for HDA and SOF cards',
 check('alsa-lib has UCM and PipeWire\'s ALSA plugin uses it',
       'echo "alsa=$(grep -q snd_use_case_mgr_open /usr/lib/libasound.so.2 && echo y) '
       'spa=$(grep -q snd_use_case_mgr_open /usr/lib/spa-0.2/alsa/libspa-alsa.so && echo y)"', 'alsa=y spa=y')
+# 1.19.0: AMD laptops (ACP digital microphones) and the speaker amplifiers
+# beside HD Audio. QEMU has neither: only that the image has what they need.
+check('AMD ACP PCI drivers (Renoir, Yellow Carp, ACP 6.3/7, Raphael, legacy)',
+      mods('snd-rn-pci-acp3x snd-pci-acp6x snd-pci-ps snd-rpl-pci-acp6x snd-acp-pci'),
+      'snd-rn-pci-acp3x=1 snd-pci-acp6x=1 snd-pci-ps=1 snd-rpl-pci-acp6x=1 snd-acp-pci=1')
+check('AMD ACP machine drivers (digital microphones, I2S, SoundWire)',
+      mods('snd-acp3x-rn snd-soc-acp6x-mach snd-soc-ps-mach snd-acp-legacy-mach snd-acp-sdw-legacy-mach soundwire-amd'),
+      'snd-acp3x-rn=1 snd-soc-acp6x-mach=1 snd-soc-ps-mach=1 snd-acp-legacy-mach=1 snd-acp-sdw-legacy-mach=1 soundwire-amd=1')
+check('udev can load them (PCI and platform aliases)',
+      'echo "pci=$(grep -c "v00001022d000015E2.* snd_" /lib/modules/*/modules.alias) '
+      'mic=$(grep -c -E "^alias platform:(acp_pdm_mach|acp_yc_mach|acp_ps_mach|acp-pdm-mach) " /lib/modules/*/modules.alias)"',
+      'pci=5 mic=4')
+check('speaker amplifier drivers (Cirrus, TI) and AMD SPI',
+      mods('serial-multi-instantiate snd-hda-scodec-cs35l41-i2c snd-hda-scodec-cs35l41-spi '
+           'snd-hda-scodec-cs35l56-i2c snd-hda-scodec-tas2781-i2c spi-amd'),
+      'serial-multi-instantiate=1 snd-hda-scodec-cs35l41-i2c=1 snd-hda-scodec-cs35l41-spi=1 '
+      'snd-hda-scodec-cs35l56-i2c=1 snd-hda-scodec-tas2781-i2c=1 spi-amd=1')
+check('amplifier firmware, its links followed',
+      'cd /lib/firmware; echo AMP $(for f in cirrus/cs35l41-dsp1-spk-prot.wmfw cirrus/cs35l41-dsp1-spk-prot.bin '
+      'TAS2XXX3870.bin TAS2XXX0C94.bin realtek/rt1320/rt1320-patch-code-vc.bin; do [ -s $f.xz ] && echo ok; done) '
+      'broken=$(find -L cirrus ti TAS* -type l | wc -l)', 'AMP ok ok ok ok ok broken=0')
+check('ALSA UCM profiles for AMD ACP cards',
+      'cd /usr/share/alsa/ucm2; echo UCM $(for f in HDA/HiFi-acp.conf conf.d/acp/acp.conf conf.d/acp6x/acp6x.conf '
+      'conf.d/acp63/acp63.conf conf.d/acp-pdm-mach/acp-pdm-mach.conf conf.d/amd-soundwire/amd-soundwire.conf; do '
+      '[ -s $f ] && echo ok; done)', 'UCM ok ok ok ok ok ok')
 check('legacy HD Audio stays the driver of QEMU\'s sound card (snd_intel_dspcfg)',
       'basename $(readlink /sys/class/sound/card0/device/driver)', 'snd_hda_intel')
 vm.run(as_user('(speaker-test -t sine >/dev/null 2>&1 &) ; sleep 3; my-sound >/dev/null 2>&1 &'), 60)

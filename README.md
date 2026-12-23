@@ -1073,6 +1073,38 @@ command line. If a laptop shows no sound card or only "Dummy Output",
 `dmesg | grep -i sof` tells which firmware or topology file it could not
 find (a very new laptop may need a newer sof-bin than this image has).
 
+**AMD laptops' microphones (ACP, 1.19.0).** From Ryzen 4000 (Renoir) on,
+the built-in digital microphones of most AMD laptops are on the chipset's
+audio coprocessor (ACP), while speakers and headset stay on HD Audio. The
+image has the drivers (modules, `desktop/linux-gui.fragment`; udev loads the
+one for the PC's ACP): Renoir/Cezanne, Yellow Carp/Rembrandt (Ryzen
+6000/7035), Phoenix/Hawk Point and Strix (ACP 6.3 and 7.x), with their
+machine drivers for the microphones, the SoundWire ones (Realtek codecs) and
+the legacy I2S ones (RT5682, NAU8825, ES8336). Raphael gets its ACP driver,
+which only saves power. These need no firmware. The UCM profiles above
+(`acp`, `acp6x`, `acp63`, `acp-pdm-mach`, `amd-soundwire`) put the digital
+microphone and the HD Audio card together; it is the default microphone, and
+a headset's takes over while it is plugged in (from WirePlumber's and UCM's
+rules; not tried on a real card. An HD Audio microphone input that can't
+tell whether something is plugged in would stay the default; the Sound
+window switches). On Yellow Carp/Rembrandt and Ryzen 7035
+the kernel only sets up the microphone of laptops it lists by name (or whose
+BIOS announces it).
+
+Sound Open Firmware on AMD is left out: only Chromebooks, the Steam Deck and
+some ACP 7 BIOS settings ask for it, and neither linux-firmware nor sof-bin
+has its firmware. Also left out: the Steam Deck's (Van Gogh) and older
+Chromebooks' drivers.
+
+**Speaker amplifiers (1.19.0).** Many ASUS, Lenovo and HP laptops (AMD and
+Intel) drive their speakers through separate amplifiers next to the HD Audio
+codec: Cirrus CS35L41/CS35L5x and TI TAS2781/TAS2563, on I2C or SPI. The
+image has their drivers and `serial-multi-instantiate`, AMD's SPI controller
+(`spi-amd`), and their firmware and tunings from linux-firmware
+(`desktop/external.mk`: `cirrus/`, `ti/audio/`, plus `realtek/rt1320`). The
+AMD drivers add about 1 MB and this firmware about 4 MB to the image. A
+laptop model without a tuning file in linux-firmware may stay quiet.
+
 ### Printing
 
 `cupsd` listens on `localhost:631` and its socket only, so the firewall
@@ -2647,8 +2679,12 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   profiles. Added but untested on a real SOF laptop: QEMU has no such DSP,
   and the tests only check that the files are in the image. A laptop whose
   codec or microphone setup the kernel (6.18) or the firmware release doesn't
-  know still has no microphone. AMD laptops (their ACP audio) are not
-  covered.
+  know still has no microphone.
+- (1.19.0) AMD laptops' microphones (ACP) and the speaker amplifiers (see
+  [Sound](#sound)) are untested on real hardware: QEMU has neither, and the
+  tests only check that the drivers and files are in the image. Sound Open
+  Firmware on AMD (Chromebooks, Steam Deck) is not supported. On Intel
+  laptops, amplifiers on SPI still lack the Intel SPI controller driver.
   Bluetooth headset microphones (HFP) and Bluetooth audio in general are
   untested on real hardware.
 - The screen reader is small (see [Screen reader](#screen-reader)): in

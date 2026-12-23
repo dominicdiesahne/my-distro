@@ -57,3 +57,13 @@ define QT6TOOLS_REMOVE_PIXELTOOL
 	rm -f $(TARGET_DIR)/usr/bin/pixeltool
 endef
 QT6TOOLS_POST_INSTALL_TARGET_HOOKS += QT6TOOLS_REMOVE_PIXELTOOL
+
+# (1.19.0) Firmware of the speaker amplifiers beside the HD Audio codec
+# (Cirrus CS35L41/CS35L5x, TI TAS2781/TAS2563; kernel part in
+# linux-gui.fragment) and of the Realtek RT1320 SoundWire amplifier of AMD
+# laptops, ~4 MB in the image (xz). Buildroot's linux-firmware has no options for
+# these, so they are added to its list (the links the drivers ask for come
+# from WHENCE, as for the others). One line per variable: the Makefile
+# compares these lines to know when to build linux-firmware again.
+LINUX_FIRMWARE_DIRS += cirrus ti/audio/tas2781 ti/audio/tas2563 ti/audio/tas257x realtek/rt1320
+LINUX_FIRMWARE_ALL_LICENSE_FILES += LICENSES/LICENSE.cirrus LICENSES/LICENCE.ti-tspa LICENSES/LICENSE.rt1320

@@ -262,6 +262,11 @@ desktop: $(BR_DIR)/Makefile
 >               <(grep -E "^BR2_PACKAGE_$${v}" $(BR_OUT)/.config.last); then \
 >     $(BR_MAKE) $$n-dirclean; fi; \
 > done
+> # Nor more firmware asked for in desktop/external.mk (1.19.0: the speaker
+> # amplifiers'): linux-firmware packs its files only while it is built
+> if ls -d $(BR_OUT)/build/linux-firmware-[0-9]* >/dev/null 2>&1 && \
+>    ! cmp -s <(grep ^LINUX_FIRMWARE_ desktop/external.mk) <(grep ^LINUX_FIRMWARE_ $(BR_OUT)/.external.mk 2>/dev/null); then \
+>   $(BR_MAKE) linux-firmware-dirclean; fi
 > # Packages taken out of the image (1.6.0: NetSurf, Chromium came instead)
 > # leave their files in the root filesystem: remove what their file list
 > # names, then their build folder, so this happens once.
@@ -277,6 +282,7 @@ desktop: $(BR_DIR)/Makefile
 > $(BR_MAKE)
 > cp desktop/linux-gui.fragment $(BR_OUT)/.linux-gui.fragment
 > cp desktop/busybox.fragment $(BR_OUT)/.busybox.fragment
+> cp desktop/external.mk $(BR_OUT)/.external.mk
 > for f in $(BR_OUT)/.patches-*.now; do [ -f "$$f" ] && mv "$$f" "$${f%.now}"; done; true
 > mv $(BR_OUT)/.my-chromium.now $(BR_OUT)/.my-chromium
 > cp $(BR_OUT)/.config $(BR_OUT)/.config.last

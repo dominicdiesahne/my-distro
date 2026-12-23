@@ -283,6 +283,50 @@ CONFIG_SND_SOC_INTEL_SOF_CS42L42_MACH=m
 CONFIG_SND_SOC_INTEL_SOF_ES8336_MACH=m
 CONFIG_SND_SOC_INTEL_SOF_NAU8825_MACH=m
 CONFIG_SND_SOC_INTEL_SOF_SSP_AMP_MACH=m
+# (1.19.0) Sound of AMD laptops: from Renoir (Ryzen 4000) on, the digital
+# microphones sit on the chipset's audio coprocessor (ACP), not on HD Audio
+# (which stays for speakers and headset). Each ACP generation has its own
+# PCI driver, they all match the same PCI ID and take only their revision:
+# Renoir/Cezanne, Yellow Carp/Rembrandt, Raphael (0x62, power only),
+# Phoenix (6.3) and Strix (7.x). The ACP_COMMON ones take the laptops the
+# kernel marks as "legacy" (some Huawei) and ACP 7 without a BIOS setting;
+# with them the legacy machine driver (I2S codecs RT5682/NAU8825/ES8336) and
+# the SoundWire one. All modules, loaded by udev. Left out: SOF on AMD
+# (only Chromebooks and the Steam Deck use it, and neither linux-firmware
+# nor sof-bin has its firmware), Van Gogh (Steam Deck) and the Chromebooks'
+# older ACP drivers.
+CONFIG_SOUNDWIRE_AMD=m
+CONFIG_SND_SOC_AMD_RENOIR=m
+CONFIG_SND_SOC_AMD_RENOIR_MACH=m
+CONFIG_SND_SOC_AMD_ACP6x=m
+CONFIG_SND_SOC_AMD_YC_MACH=m
+CONFIG_SND_SOC_AMD_RPL_ACP6x=m
+CONFIG_SND_SOC_AMD_ACP63_TOPLEVEL=m
+CONFIG_SND_SOC_AMD_PS=m
+CONFIG_SND_SOC_AMD_PS_MACH=m
+CONFIG_SND_SOC_AMD_ACP_COMMON=m
+CONFIG_SND_SOC_AMD_ACP_PCI=m
+CONFIG_SND_AMD_ASOC_RENOIR=m
+CONFIG_SND_AMD_ASOC_REMBRANDT=m
+CONFIG_SND_AMD_ASOC_ACP63=m
+CONFIG_SND_AMD_ASOC_ACP70=m
+CONFIG_SND_SOC_AMD_LEGACY_MACH=m
+CONFIG_SND_SOC_AMD_LEGACY_SDW_MACH=m
+# (1.19.0) Speaker amplifiers beside the HD Audio codec (many ASUS, Lenovo
+# and HP laptops, AMD and Intel): Cirrus CS35L41/CS35L5x and TI TAS2781,
+# on I2C or SPI. Without their driver the built-in speakers stay silent or
+# very quiet. SERIAL_MULTI_INSTANTIATE makes one device per amplifier from
+# the single entry in the ACPI tables; SPI_AMD is AMD's SPI controller.
+# Their firmware: desktop/external.mk.
+CONFIG_SERIAL_MULTI_INSTANTIATE=m
+CONFIG_SPI_MEM=y
+CONFIG_SPI_AMD=m
+CONFIG_SND_HDA_SCODEC_CS35L41_I2C=m
+CONFIG_SND_HDA_SCODEC_CS35L41_SPI=m
+CONFIG_SND_HDA_SCODEC_CS35L56_I2C=m
+CONFIG_SND_HDA_SCODEC_CS35L56_SPI=m
+CONFIG_SND_HDA_SCODEC_TAS2781_I2C=m
+CONFIG_SND_HDA_SCODEC_TAS2781_SPI=m
 # The hardware clock: S48time writes the time from the internet into it, so
 # it is right at the next start even without a network.
 CONFIG_RTC_CLASS=y
