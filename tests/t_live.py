@@ -2797,6 +2797,22 @@ check('(1.19.0) ... once, and said', 'echo N=$(grep -c "Restarting el-direct for
 vm.run(kill_f('/usr/local/el-direct/el-direct') + '; ' + as_user('my-reader --stop; ' + perms_del('a11y-pipe') + '; my-run --sync'), 60)
 vm.run('rm -rf /usr/local/el-menu /usr/local/el-direct', 30)
 vm.run('rm -f /tmp/fdc.b64 /tmp/fds.before /tmp/fds.after /tmp/old-my-run /home/dominic/a11y-*', 30)
+# ... the filter's bounds, with the reader off: the same questions about
+# another program (the desktop's, pcmanfm) from outside a sandbox (answered)
+# and from inside one (refused)
+vm.run('printf "%s\\n" "A=unix:path=/run/user/1000/at-spi/bus_0; R=/org/a11y/atspi/accessible/root; I=org.a11y.atspi" '
+       '"q() { dbus-send --bus=\\$A --print-reply --reply-timeout=8000 \\"\\$@\\" >/dev/null 2>&1 && echo \\$L=OPEN || echo \\$L=NO; }" '
+       '"L=own; q --dest=\\$I.Registry /org/a11y/atspi/registry \\$I.Registry.GetRegisteredEvents" '
+       '"L=list; q --dest=\\$I.Registry \\$R \\$I.Accessible.GetChildren" '
+       '"L=other; q --dest=\\$1 \\$R \\$I.Accessible.GetChildren" '
+       '> /usr/bin/a11y-ask; chmod 755 /usr/bin/a11y-ask', 30)
+ASK = ('N=$(dbus-send --bus=unix:path=/run/user/1000/at-spi/bus_0 --print-reply --dest=org.a11y.atspi.Registry '
+       '/org/a11y/atspi/accessible/root org.a11y.atspi.Accessible.GetChildren | grep -o ":1[.][0-9]*" | tail -1); '
+       'echo ASK=$(%s sh /usr/bin/a11y-ask $N)')
+check('(1.19.0) outside a sandbox the accessibility bus answers about other programs', as_user(ASK % ''), 'ASK=own=OPEN list=OPEN other=OPEN')
+check('(1.19.0) ... in one it answers what a program needs itself, nothing about others',
+      as_user(ASK % 'my-sandbox'), 'ASK=own=OPEN list=NO other=NO')
+vm.run('rm -f /usr/bin/a11y-ask', 30)
 # ... and Chromium in a sandbox: asked for its page instead of restarted
 vm.run('cp /tmp/page.html /home/dominic/Downloads/page.html; chown dominic /home/dominic/Downloads/page.html', 30)
 vm.run(as_user('(my-sandbox chromium --no-first-run file:///home/dominic/Downloads/page.html >/dev/null 2>&1 &)'), 30)
