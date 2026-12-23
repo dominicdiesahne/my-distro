@@ -17,6 +17,13 @@ LIBFIDO2_CONF_OPTS = \
 	-DBUILD_TESTS=OFF \
 	-DUSE_PCSC=OFF
 
+# It sets _FORTIFY_SOURCE=2 itself; Buildroot's compiler has set 1 already, and
+# defining it twice is an error with its -pedantic-errors
+define LIBFIDO2_FORTIFY
+	$(SED) 's/ -D_FORTIFY_SOURCE=2/ -U_FORTIFY_SOURCE&/' $(@D)/CMakeLists.txt
+endef
+LIBFIDO2_POST_PATCH_HOOKS += LIBFIDO2_FORTIFY
+
 # (making new credentials is not needed)
 define LIBFIDO2_REMOVE_CRED
 	rm -f $(TARGET_DIR)/usr/bin/fido2-cred
