@@ -80,16 +80,18 @@
  * when the prompt ends, also when it crashed (here, if the prompt's
  * console is still shown). A list that only takes away is saved as with
  * "tighten"; root needs no password ("set"). PROMPT_OFF (root's, made by
- * hand or by the tests) switches the screen off: exit 5, as when it can't
- * be shown, and the Settings app then asks in its window as before (with
- * a warning in red, spoken).
+ * hand or by the tests) switches the screen off: exit 5, and the Settings
+ * app then asks in its window as before (with a warning in red, spoken).
+ * (1.19.0) Only then: a screen that can't be shown is exit 8, and nothing
+ * is asked, so that a password asked for without Ctrl+Alt+Del
+ * (my-secure-key, my-perms-prompt) is never the system's.
  *
  * Exit codes: 0 = saved, 2 = wrong password, 3 = needs the password
  * ("tighten" only), 4 = (1.11.0) too many wrong passwords in a row: not
  * checked, try again in the seconds it says (or another check took too
- * long), 1 = other error; (1.14.0, "ask") 5 = the password screen can't be
- * shown, 6 = cancelled there, 7 = another password screen is open (or
- * one just ended).
+ * long), 1 = other error; (1.14.0, "ask") 5 = the password screen is
+ * switched off, 6 = cancelled there, 7 = another password screen is open (or
+ * one just ended), 8 = (1.19.0) it can't be shown.
  */
 #define _GNU_SOURCE
 #include <crypt.h>
@@ -514,6 +516,19 @@ static void vt_show(int vt)
 	}
 }
 
+/* (1.19.0) The password screen locks the switching between consoles */
+static void vt_unlock(void)
+{
+	int fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC);
+
+	if (fd >= 0) {
+		if (ioctl(fd, VT_UNLOCKSWITCH, 0) != 0) {
+			/* (nothing more to try) */
+		}
+		close(fd);
+	}
+}
+
 /* Who asked: the program that started my-perms (a hint only: a program
  * can also start my-perms from a copy of the Settings app) */
 static void asker(char *buf, size_t len)
@@ -650,7 +665,7 @@ static void prompt_unlock(int fd)
 }
 
 /* Shows the password screen for what DESC gives back and checks what is
- * typed there. 0 = the right password, else the exit code (5, 6, 7, 1). */
+ * typed there. 0 = the right password, else the exit code (5 to 8, 1). */
 static int ask(const struct passwd *pw, const char *desc)
 {
 	char who[256], line[512], reply[64];
@@ -745,14 +760,17 @@ static int ask(const struct passwd *pw, const char *desc)
 		waitpid(pid, &st, 0);
 	}
 	/* the session's console back, if the prompt left its own shown (it
-	 * crashed, or was stopped before it could switch back) */
+	 * crashed, or was stopped before it could switch back; 1.19.0: and the
+	 * consoles locked) */
+	if (prompt_vt > 0)
+		vt_unlock();
 	if (prompt_vt > 0 && orig_vt > 0 && orig_vt != prompt_vt && vt_active() == prompt_vt)
 		vt_show(orig_vt);
 	signal(SIGPIPE, old_pipe);
 	prompt_unlock(lock);
 	if (right)
 		return 0;
-	return shown ? 6 : 5;
+	return shown ? 6 : 8;
 }
 
 /* The list saved at PATH into OLD: the number of programs (0: none saved,

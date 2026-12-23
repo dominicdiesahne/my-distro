@@ -294,7 +294,9 @@ the taskbar, the login screen, the file history daemon and the search indexer.
   (1.14.0) The password is asked on a screen of its own, on another
   console like a login screen, where the programs of your session can't
   see the keys; it says what is given back, speaks with the screen reader
-  and has the on-screen keyboard. Kernel hardening (Yama ptrace scope, Landlock,
+  and has the on-screen keyboard. (1.19.0) It wants Ctrl+Alt+Del first,
+  which only the system gets, so a copy made by a program can't pass for
+  it (see [Permissions](#permissions)). Kernel hardening (Yama ptrace scope, Landlock,
   hidden kernel addresses, protected links in `/tmp`) and an **audit log**
   (auditd: changes to users, passwords, sudo rules, every sudo; *System
   logs*, *Audit*, as root).
@@ -773,6 +775,7 @@ again. If you forget the passphrase, the files are gone.
 | Volume keys, brightness keys, Sleep key | Louder, quieter, mute; brighter, darker; lock and suspend |
 | Alt+Tab, Alt+F4 | Switch / close windows |
 | Ctrl+Alt+F1 / Ctrl+Alt+F7 | Text console / back to the desktop |
+| Ctrl+Alt+Del or Ctrl+Alt+End | (1.19.0) The system's own screen: before you type your password on the [permissions'](#permissions) screen, or to see whether a screen is real. Closes nothing, doesn't restart |
 
 The keyboard layout is German (`desktop/overlay/etc/X11/xorg.conf.d/00-keyboard.conf`).
 
@@ -909,6 +912,7 @@ keeps the group you are on (it never changes the layout).
    udev, `S20zram` (compressed swap), the system D-Bus, `S35firewall`,
    `S40bluetoothd` (Bluetooth), network
    (DHCP), `S45sound`, `S46power` (lid switch, CPU speed, swap file),
+   `S47securekey` (1.19.0: Ctrl+Alt+Del, not in recovery mode),
    `S48time` (clock from the internet), `S49packages` (Software app
    programs after an update), `S50avahi-daemon` (finds printers),
    `S50crond` (scheduled tasks), `S50history` (file history), `S60docker`
@@ -1745,8 +1749,9 @@ does (the same count of wrong passwords and waits): a wrong one can be
 typed again on the screen, the right one saves the list and the screen
 ends; if the saved list changed meanwhile so that the new one would give
 back something else than shown, nothing is saved. Escape or *Cancel*
-cancels, and so do 2 minutes without a key or a click and leaving the
-console (Ctrl+Alt+F7); the console of the session comes back in every
+cancels, and so do 2 minutes without a key or a click (until 1.18.0 also
+leaving the console, Ctrl+Alt+F7; 1.19.0: it can't be left, see
+below); the console of the session comes back in every
 case, also when the password screen crashes (its X server ends with it,
 and `my-perms` checks the console once more). Why this is safer: only the
 X server of the console that is shown reads the keyboard and the mouse
@@ -1804,14 +1809,74 @@ too: its *Keyboard* button, and it comes up by itself when your session
 has one open (it runs as a user number of its own, never as root). One
 password screen at a time, and the next one 3 seconds after the last
 (so a program can't keep it up); `my-perms ask` then says 7 and the
-Settings app asks you to try again. Exit codes: 0 saved, 5 the screen
-can't be shown, 6 cancelled, 7 another one is open. Only when the screen
-can't be shown (no free console, the X server doesn't start, or switched
-off by root with `/etc/my-distro/perms-prompt-off`) the Settings app asks
-in its window as in 1.11.0, with a warning in red at the top that the
-screen reader says ("The password can't be asked on a screen of its own
-now..."); you can cancel there. Until 1.13.0 that dialog was the only
-way. Until 1.9.0 the list was
+Settings app asks you to try again. Exit codes: 0 saved, 5 the screen is
+switched off, 6 cancelled, 7 another one is open, (1.19.0) 8 it can't be
+shown. Only when root switched it off (`/etc/my-distro/perms-prompt-off`)
+the Settings app asks in its window as in 1.11.0, with a warning in red at
+the top that the screen reader says ("The password can't be asked on a
+screen of its own now..."); you can cancel there. (1.19.0) When the screen
+can't be shown (no free console, its X server or `my-secure-key` doesn't
+run) nothing is asked and nothing changes; until 1.18.0 that dialog came
+then too, an exception a program could have copied. Until 1.13.0 that
+dialog was the only way.
+
+(1.19.0) **Ctrl+Alt+Del: the real screen or a copy.** A program of your
+session can't see the password screen, but it can draw a copy of it. So
+the real one shows what is given back and then "Press Ctrl+Alt+Del to type
+your password"; only after these keys it has a password field. The rule:
+**press Ctrl+Alt+Del before you type your password there, every time.** On
+the real screen the field appears; on a copy the keys bring up the
+system's own screen in front of it, which says that the system is not
+asking for a password, and what was shown before: the session of whom, the
+login screen or a text console. So it also tells a real login screen from
+a copy somebody left running in their session. *Back* (Enter, Escape, or
+2 minutes) returns to it; nothing is closed, changed or restarted. The
+other ways: Ctrl+Alt+End (when a virtual machine's host keeps Ctrl+Alt+Del
+for itself), both mouse buttons held for 3 seconds, or a short press on
+the power button (without a keyboard, or if three keys at once are
+difficult: the on-screen keyboard's keys don't count, see below). The
+screen reader says all of it.
+
+Why a daemon that reads the keyboards: `my-secure-key`
+(`login/my-secure-key.c`, started by `S47securekey`) reads
+`/dev/input/event*` itself, also of keyboards plugged in later. The other
+candidates are weaker: a key binding (openbox) or a key grab lives in the
+session's X server, where any program can change the keyboard map, hold
+the keyboard or be first; the kernel's own handling of Ctrl+Alt+Del is off
+while an X server is shown; its SAK key kills what runs on the console,
+and with it your work. Raw key codes come before all of that: `setxkbmap`,
+keyboard grabs and shortcuts don't matter, and keys made by a program
+(XTEST, so the on-screen keyboard's too) never get there. `/dev/input` is
+for root and the group `input` (nobody is in it) and `/dev/uinput` is
+root's, so no program of yours can take a keyboard for itself, change its
+key codes or make one. A faked press would only bring up the real screen
+anyway. X itself doesn't grab the keyboards either (libinput).
+
+It is no key logger: the kernel hands it only Ctrl, Alt, Del, End, the
+power button and the two mouse buttons (`EVIOCSMASK`; a keyboard where
+that fails isn't read), it remembers only which of Ctrl, Alt and the
+buttons are down, and it logs nothing about keys. The part that reads
+runs as a user number of its own with the group `input`, without
+capabilities or network, with `/dev/input` as its whole file system and
+few system calls (seccomp); it can only say "pressed" to the root part,
+which tells the open password screen (over a socket only root can reach)
+or starts `my-perms-prompt --key`.
+
+Nothing can get in front of these screens: the console is taken first
+(black, before its X server is up) and then switching consoles is locked
+(`VT_LOCKSWITCH`) until the screen ends, as a program can press
+Ctrl+Alt+F1 with XTEST even while its X server is in the back. So
+Ctrl+Alt+F1..F12 do nothing there; use Escape. If the screen hangs or
+crashes, it is ended and the consoles are unlocked. The screen itself
+(`/dev/dri/card*`, `/dev/fb*`) is root's now
+(`etc/udev/rules.d/70-my-screen.rules`): it belonged to the group `video`,
+which every user is in, and while a text console was shown a program could
+take it over and paint what it liked. 3D graphics (`/dev/dri/renderD*`)
+and the webcam are as before. On a text console Ctrl+Alt+Del used to
+restart the computer at once, without saving (the kernel's default); now
+it brings up the screen there too (`kernel.ctrl-alt-del = 0`).
+
+Until 1.9.0 the list was
 `~/.config/my-distro/permissions`, which any program running as you could
 change, and so give itself back what you took from it. `my-perms` writes
 only what it understood (comments, odd program names and lines that take
@@ -2364,7 +2429,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 |---|---|
 | `Makefile` | `make desktop` (ISO and update package), `make release-files` (signature), `make packages` / `make release-packages` (Software app), `make run-iso`; `make` / `make run` for the minimal version |
 | `init/init.c` | PID 1 |
-| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users; (1.16.0) `libs PID`: the toolkit libraries one of the caller's own programs loaded, for the screen reader), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0), `my-perms-prompt` (their password screen, 1.14.0) |
+| `login/` | Login screen `my-login`, screen lock `my-lock` with `my-checkpass`, lid switch `my-lidd`, `my-power` (reboot, power off, suspend, brightness, eject USB sticks for normal users; (1.16.0) `libs PID`: the toolkit libraries one of the caller's own programs loaded, for the screen reader), `my-admin` (root password check for Users and system, Disks, Backup and the Software app), `my-vpnctl` (the VPN window's root part), `my-wificert` (the Wi-Fi window's: certificate files), `my-perms` (app permissions, 1.10.0), `my-perms-prompt` (their password screen, 1.14.0), `my-secure-key` (Ctrl+Alt+Del for it, 1.19.0) |
 | `settings/my-bluetooth.c`, `my-printers.c`, `my-disks.c`, `my-backup-gui.c` | The Bluetooth, Printers (and Scan), Disks and Backup windows |
 | `desktop/overlay/usr/lib/my-distro/disk-tool`, `usr/bin/my-backup` | What Disks does as root (format, fsck); the backup command |
 | `panel/my-zoom.c`, `panel/my-speak.c`, `desktop/overlay/usr/bin/my-keyboard` | Magnifier, read aloud, on-screen keyboard |
@@ -2408,7 +2473,9 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin`; (1.16.0) `--as NAME [--cwd DIR]` with another program's permissions (the screen reader's restart of a script given as code) |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
-| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in; (1.16.0) the session's current group |
+| `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in; (1.16.0) the session's current group; (1.19.0) no password before Ctrl+Alt+Del, `--key`: the system's own screen when none is asked for |
+| `login/my-secure-key.c`, `desktop/overlay/etc/init.d/S47securekey` | (1.19.0) Ctrl+Alt+Del, read from the keyboards themselves (a reader without rights, a root part that tells the password screen or starts one) |
+| `desktop/overlay/etc/udev/rules.d/70-my-screen.rules` | (1.19.0) Only root may take over the screen (`/dev/dri/card*`, `/dev/fb*`) |
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
@@ -2519,7 +2586,7 @@ sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop de
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd, marks and the reader's bus; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
-bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
+bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, switched off (5) and not shown (8), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; (1.19.0) nothing taken before Ctrl+Alt+Del, the --key screen, which keys and buttons my-secure-key counts; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
 bash tests/t_xauth.sh         # (1.18.0) the X servers' cookies: xauth-file.h's files (xauth reads them, the right display among several, cut-off and odd files, links), login-screen with stand-ins (-auth, XAUTHORITY, a new cookie every time, gives up when the X server can't start, odd arguments), the cookie in my-sandbox and my-run, -auth and XAUTHORITY where the system uses a display; my-login.c builds; no VM, no root (that the X server keeps others out: t_live.py)
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root (1.17.0: my-windows' count without a window manager's list, in t_live.py)
@@ -2796,22 +2863,31 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   time, growing waits), but it can make you wait up to a minute.
   (1.14.0) The password is asked on a screen of its own on another
   console (see [Permissions](#permissions)), so these ways see nothing of
-  it any more. What is left: a program of your session can't see the real
-  screen, but it can draw a copy of it on the session's screen and so get
-  you to type your password there. There is no key that only the system
-  gets (a Secure Attention Key like Windows' Ctrl+Alt+Del): Ctrl+Alt+F1..F12
-  is handled by the session's X server, and any program can change its
-  keyboard map. Signs of the real one: it only comes up right after you
-  changed a permission in Settings yourself, it names what you changed,
-  and it is on its own console, so the session's screen is gone (with a
-  copy, Ctrl+Alt+F1 still shows the text console and Ctrl+Alt+F7 the
-  copy again; on the real one these keys cancel it). A program can also
+  it any more. (1.19.0) A copy of that screen drawn by a program gives
+  itself away: the real one wants Ctrl+Alt+Del first, which only the
+  system gets, and on a copy these keys bring up the system's own screen
+  instead. What is left: that only helps if you press them. A copy that
+  asks for the password at once still gets it from someone who types it
+  without Ctrl+Alt+Del. A program can also see the keys being pressed and
+  has the time the session's X server takes to let its console go (a
+  moment; longer if the program keeps it busy) to show something: type
+  only once the screen has gone black and the password field is there. The
+  screen lock runs in your session, so the keys can't tell it from a copy
+  (they do for the login screen); the windows that ask for a password in
+  the session (*Users and system*, `sudo` in a terminal) don't use them.
+  The system's screen doesn't end the program that made a copy: do that in
+  *System monitor* or on the text console. While a password screen is
+  shown you can't switch to a text console (Escape first), and somebody at
+  the keyboard can bring the screen up over yours, as with Ctrl+Alt+F1. A
+  touch screen without a mouse and keyboard has only the power button for
+  it; the first press after sleep only wakes the computer up. Some virtual
+  machines' hosts keep Ctrl+Alt+Del: use Ctrl+Alt+End or the
+  VM's menu. A program can also
   ask for the screen itself (`my-perms ask` with a list of its own): the
   screen then shows what that list gives back and who asked (a hint only:
   a program can start `my-perms` from a copy of the Settings app), so
-  cancel a password screen you didn't ask for. A program can make the
-  screen fail and so get the old dialog in the session only by making the
-  Settings app itself do so (then it could fake anything in it anyway);
+  cancel a password screen you didn't ask for. The old dialog in the
+  session comes only when root switched the screen off;
   that dialog warns in red. (1.15.0) The password screen takes the
   session's keyboard layout and current group as they are when the screen
   comes up, and a program of the session can change the layout it gets

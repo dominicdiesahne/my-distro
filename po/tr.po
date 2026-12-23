@@ -2370,3 +2370,38 @@ msgstr "Parola şu anda ayrı bir ekranda sorulamıyor, bu yüzden bu pencere so
 
 msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
 msgstr "Parola ekranı zaten açık ya da az önce kapatıldı: biraz bekleyip yeniden deneyin. Hiçbir şey değiştirilmedi."
+
+msgid "The system's own screen"
+msgstr "Sistemin kendi ekranı"
+
+msgid "Press Ctrl+Alt+Del to type your password."
+msgstr "Parolanızı yazmak için Ctrl+Alt+Del tuşlarına basın."
+
+msgid "Only the system gets these keys. On a copy of this screen that a program made they bring up the system's own screen, which says so."
+msgstr "Bu tuşları yalnızca sistem alır. Bir programın yaptığı kopyada bu tuşlar sistemin kendi ekranını açar ve bu ekran sizi uyarır."
+
+msgid "Ctrl+Alt+End works too. Without a keyboard, hold both mouse buttons for 3 seconds or press the power button briefly."
+msgstr "Ctrl+Alt+End de çalışır. Klavye yoksa iki fare düğmesini 3 saniye basılı tutun veya güç düğmesine kısaca basın."
+
+msgid "The system is not asking for a password. If a screen for giving permissions back was shown just now, a program made it: don't type your password there."
+msgstr "Sistem parola istemiyor. Az önce izinleri geri verme ekranı göründüyse onu bir program yaptı: parolanızı oraya yazmayın."
+
+#, c-format
+msgid "Before this, the session of %s was shown. If you saw a login screen there, a program made it too."
+msgstr "Bundan önce %s kullanıcısının oturumu gösteriliyordu. Orada bir oturum açma ekranı gördüyseniz onu da bir program yaptı."
+
+msgid "Before this, the system's own login screen was shown."
+msgstr "Bundan önce sistemin kendi oturum açma ekranı gösteriliyordu."
+
+#, c-format
+msgid "Before this, the text console %s was shown."
+msgstr "Bundan önce %s numaralı metin konsolu gösteriliyordu."
+
+msgid "Press Enter or Escape to go back. Nothing was closed or changed."
+msgstr "Geri dönmek için Enter veya Escape tuşuna basın. Hiçbir şey kapatılmadı veya değiştirilmedi."
+
+msgid "The password screen can't be shown now. Nothing was changed."
+msgstr "Parola ekranı şu anda gösterilemiyor. Hiçbir şey değiştirilmedi."
+
+msgid "The system asks for it on a screen of its own, after you press Ctrl+Alt+Del there. A screen for this that takes your password without these keys is a copy made by a program."
+msgstr "Sistem parolayı, siz orada Ctrl+Alt+Del tuşlarına bastıktan sonra kendi ekranında ister. Parolanızı bu tuşlar olmadan kabul eden böyle bir ekran, bir programın yaptığı kopyadır."

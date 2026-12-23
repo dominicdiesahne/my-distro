@@ -2375,3 +2375,38 @@ msgstr "Parola nu poate fi cerută acum pe un ecran separat, așa că o cere ace
 
 msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
 msgstr "Ecranul pentru parolă este deja deschis sau tocmai a fost închis: așteptați puțin și încercați din nou. Nu s-a schimbat nimic."
+
+msgid "The system's own screen"
+msgstr "Ecranul propriu al sistemului"
+
+msgid "Press Ctrl+Alt+Del to type your password."
+msgstr "Apăsați Ctrl+Alt+Del pentru a introduce parola."
+
+msgid "Only the system gets these keys. On a copy of this screen that a program made they bring up the system's own screen, which says so."
+msgstr "Doar sistemul primește aceste taste. Pe o copie a acestui ecran făcută de un program, ele deschid ecranul propriu al sistemului, care vă avertizează."
+
+msgid "Ctrl+Alt+End works too. Without a keyboard, hold both mouse buttons for 3 seconds or press the power button briefly."
+msgstr "Funcționează și Ctrl+Alt+End. Fără tastatură, țineți apăsate ambele butoane ale mouse-ului timp de 3 secunde sau apăsați scurt butonul de pornire."
+
+msgid "The system is not asking for a password. If a screen for giving permissions back was shown just now, a program made it: don't type your password there."
+msgstr "Sistemul nu cere nicio parolă. Dacă tocmai a apărut un ecran pentru redarea permisiunilor, l-a făcut un program: nu introduceți parola acolo."
+
+#, c-format
+msgid "Before this, the session of %s was shown. If you saw a login screen there, a program made it too."
+msgstr "Înainte de aceasta era afișată sesiunea utilizatorului %s. Dacă ați văzut acolo un ecran de autentificare, tot un program l-a făcut."
+
+msgid "Before this, the system's own login screen was shown."
+msgstr "Înainte de aceasta era afișat ecranul de autentificare propriu al sistemului."
+
+#, c-format
+msgid "Before this, the text console %s was shown."
+msgstr "Înainte de aceasta era afișată consola text %s."
+
+msgid "Press Enter or Escape to go back. Nothing was closed or changed."
+msgstr "Apăsați Enter sau Escape pentru a reveni. Nu s-a închis și nu s-a modificat nimic."
+
+msgid "The password screen can't be shown now. Nothing was changed."
+msgstr "Ecranul pentru parolă nu poate fi afișat acum. Nu s-a modificat nimic."
+
+msgid "The system asks for it on a screen of its own, after you press Ctrl+Alt+Del there. A screen for this that takes your password without these keys is a copy made by a program."
+msgstr "Sistemul o cere pe un ecran propriu, după ce apăsați acolo Ctrl+Alt+Del. Un astfel de ecran care acceptă parola fără aceste taste este o copie făcută de un program."

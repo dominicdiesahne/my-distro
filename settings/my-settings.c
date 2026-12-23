@@ -1141,9 +1141,11 @@ static void build_sound(GtkWidget *stack)
  * 1.14.0: the password isn't typed in here any more: "my-perms ask" gets
  * the new list and asks for it on a screen of its own (my-perms-prompt: an
  * X server on another console, where the session's programs can't see the
- * keys), checks it and saves. Only when that screen can't be shown (exit
+ * keys), checks it and saves. Only when root switched that screen off (exit
  * 5) this app asks in its own window as before, with a warning in red
- * that the screen reader says.
+ * that the screen reader says. (1.19.0) Until 1.18.0 also when it couldn't
+ * be shown (now exit 8: nothing is asked): the real screen always wants
+ * Ctrl+Alt+Del first, and there must be no exception a program can copy.
  */
 #define PERM_DIR "/var/lib/my-distro/permissions"
 #define PERM_TOOL "/usr/bin/my-perms"
@@ -1391,14 +1393,15 @@ static void perm_save(void)
 	int r = run_perms("tighten", s->str);
 
 	/* it gives a permission back: (1.14.0) the password on a screen of
-	 * its own (my-perms ask: 0 saved, 6 cancelled, 7 one is open already),
-	 * this window's dialog only if that can't be shown (5) */
+	 * its own (my-perms ask: 0 saved, 6 cancelled, 7 one is open already,
+	 * 1.19.0: 8 it can't be shown), this window's dialog only if root
+	 * switched that off (5) */
 	if (r == 3) {
 		r = run_perms("ask", s->str);
 		if (r == 6)
 			r = -1;
 		else if (r != 5)
-			r = r == 7 ? -7 : r == 4 ? 1 : r;  /* (ask's 4 isn't "set"'s) */
+			r = r == 7 ? -7 : r == 8 ? -8 : r == 4 ? 1 : r;  /* (ask's 4 isn't "set"'s) */
 		else
 			r = 3;
 	}
@@ -1424,6 +1427,9 @@ static void perm_save(void)
 	                   /* (1.14.0) */
 	                   r == -7 ? _("The password screen is open already, or was closed a "
 	                               "moment ago: wait a moment and try again. Nothing was "
+	                               "changed.") :
+	                   /* (1.19.0) */
+	                   r == -8 ? _("The password screen can't be shown now. Nothing was "
 	                               "changed.") :
 	                   _("The permissions could not be saved."));
 	if (r == 0)
@@ -1506,13 +1512,21 @@ static void build_permissions(GtkWidget *stack)
 		"folder it sees only Downloads (or nothing) and keeps its own settings separately."));
 	GtkWidget *l2 = gtk_label_new(_("Taking a permission away needs no password. Giving one "
 		"back asks for yours, so a program can't give itself back what you took from it."));
-	int y = 2;
+	GtkWidget *l3 = gtk_label_new(_("The system asks for it on a screen of its own, after you "
+		"press Ctrl+Alt+Del there. A screen for this that takes your password without these "
+		"keys is a copy made by a program."));      /* (1.19.0) */
+	int y = 3;
 
 	gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(l), 0);
 	gtk_label_set_max_width_chars(GTK_LABEL(l), 60);
 	gtk_style_context_add_class(gtk_widget_get_style_context(l), "dim-label");
 	gtk_grid_attach(GTK_GRID(g), l, 0, 0, 4, 1);
+	gtk_label_set_line_wrap(GTK_LABEL(l3), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(l3), 0);
+	gtk_label_set_max_width_chars(GTK_LABEL(l3), 60);
+	gtk_style_context_add_class(gtk_widget_get_style_context(l3), "dim-label");
+	gtk_grid_attach(GTK_GRID(g), l3, 0, 2, 4, 1);
 	gtk_label_set_line_wrap(GTK_LABEL(l2), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(l2), 0);
 	gtk_label_set_max_width_chars(GTK_LABEL(l2), 60);

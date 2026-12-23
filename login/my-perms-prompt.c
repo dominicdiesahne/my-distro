@@ -4,6 +4,13 @@
  *
  *     my-perms-prompt --user NAME      started by "my-perms ask", as root;
  *                                      file descriptor 3: the socket to it
+ *     my-perms-prompt --key            (1.19.0) started by my-secure-key, as
+ *                                      root: Ctrl+Alt+Del was pressed and no
+ *                                      password is being asked for
+ *     my-perms-prompt --dry-run --key FROM [--lang LANG]
+ *                                      (the tests) what that one shows and
+ *                                      says; FROM: "session NAME", "login"
+ *                                      or "console N"
  *     my-perms-prompt --dry-run [--lang LANG]
  *                                      (the tests) reads what my-perms
  *                                      sends on standard input and prints
@@ -16,7 +23,8 @@
  *                                      (prints the keyboard section),
  *                                      (1.16.0) "Q group: 1" (the session's
  *                                      group), "GROUP" (prints the group
- *                                      it would lock)
+ *                                      it would lock), (1.19.0) "KEY"
+ *                                      (Ctrl+Alt+Del was pressed)
  *
  * Until 1.13.0 the Settings app asked for the password in a window of the
  * session. All programs of a session share its X server, and X11 has ways
@@ -51,8 +59,8 @@
  * Colors are its own (dark, or the high-contrast ones), not the user's
  * theme: a program can change the user's settings, and so could make the
  * text as dark as the background. Escape or "Cancel" cancels, and so do 2
- * minutes without a key or a click, and leaving the console
- * (Ctrl+Alt+F7). When it ends the X server ends too and the console that
+ * minutes without a key or a click. (Until 1.18.0 also leaving the console,
+ * Ctrl+Alt+F7; now it can't be left, see take_console.) When it ends the X server ends too and the console that
  * was shown before comes back (the X server switches back itself; this
  * program and my-perms check it again, also when the other one crashed:
  * the X server ends with this program, PR_SET_PDEATHSIG).
@@ -112,11 +120,23 @@
  * The size follows the user's setting for text (Display, 100 to 200 %) and
  * the screen's pixel density.
  *
- * What it can't do: prove that it is the real one. A program of the
- * session can draw a copy of this screen in the session's X server; there
- * is no key that only the system gets (a Secure Attention Key). The copy
- * can't switch consoles, though (console 12 is root's), so with the copy
- * the session stays on its console: README, Limitations.
+ * (1.19.0) How the user knows that it is the real one: a program of the
+ * session can draw a copy of this screen in the session's X server. So this
+ * screen first asks for Ctrl+Alt+Del, which only the system gets
+ * (my-secure-key reads it from the keyboards themselves and tells this
+ * program over a socket only root can reach), and has no password field
+ * before that. Pressed on a copy, the same keys start this program with
+ * --key: a screen of the system's own comes up in front of the copy and
+ * says that no password was asked for, and whose session (or the login
+ * screen) was shown. Without my-secure-key running it doesn't ask at all.
+ *
+ * Nothing may put itself in front of this screen meanwhile: X's own keys
+ * (Ctrl+Alt+F1..F12) can be pressed by a program through XTEST, also while
+ * its X server is in the back, and a program may have a text console of the
+ * user's. So the console is taken first (black, before the X server is up)
+ * and switching is locked (VT_LOCKSWITCH, root's) until this program ends.
+ * If it hangs, a watchdog ends it (WATCHDOG_S), and my-perms or
+ * my-secure-key unlock the consoles.
  */
 #define _GNU_SOURCE
 #include <X11/XKBlib.h>
@@ -130,6 +150,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/kd.h>
 #include <linux/netlink.h>
 #include <linux/vt.h>
 #include <poll.h>
@@ -139,6 +160,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/fsuid.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -147,6 +169,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -180,6 +203,12 @@
 #define XKB_MAX      128
 #define UDEV_GROUP   2        /* libudev's netlink group: udevd's events */
 #define ITEMS_SHOWN  10
+#define KEY_SOCK     "/run/my-secure-key/sock"                 /* (1.19.0) */
+#define PROMPT_RUN   "/run/my-perms-prompt"  /* my-perms' "lock": one screen at a time */
+#define LOCK_WAIT_MS 3000     /* --key: a screen that is just ending */
+#define EXIT_BUSY    9        /* --key: another one is open (my-secure-key knows it) */
+#define SWITCH_S     30       /* for the session's X server to let its console go */
+#define WATCHDOG_S   30       /* ended when it hangs for so long */
 
 static Display *dpy;
 static int scr, sw, sh;
@@ -197,6 +226,12 @@ static struct rect r_field, r_ok, r_cancel, r_kbd;
 
 static char items[ITEMS_MAX][192], who[256], pass[PASS_MAX + 1], message[256];
 static int nitems, extra, checking, reader, dry_run;
+/* (1.19.0) --key; what was shown before it (FROM_NAME: whose session, or the
+ * console's number); no password field before the key; the socket to
+ * my-secure-key; the console of ours, its keyboard mode before */
+static enum { FROM_OTHER, FROM_LOGIN, FROM_SESSION, FROM_CONSOLE } from;
+static char from_name[64];
+static int key_mode, await_key = 1, key_fd = -1, tty_mine = -1, kb_mode = -1;
 static time_t last_input, reply_until;
 
 static struct settings cfg;
@@ -283,7 +318,7 @@ static int read_request(int fd)
 			if ((unsigned char)*p < 0x20 || *p == 0x7f)
 				*p = '?';
 		if (!strncmp(line, "A ", 2))
-			snprintf(who, sizeof who, "%s", line + 2);
+			snprintf(who, sizeof who, "%.255s", line + 2);
 		else if (sscanf(line, "G %63s %31s", prog, what) == 2)
 			add_item(prog, what);
 	}
@@ -343,8 +378,14 @@ static void set_language(const char *wanted)
 
 static void load_user(const char *name)
 {
-	struct passwd *pw = getpwnam(name);
+	struct passwd *pw = name ? getpwnam(name) : NULL;
 
+	if (!name) {                             /* (1.19.0) --key without a session */
+		settings_load(&cfg, "/nonexistent");
+		set_language(NULL);
+		reader = access(LOGIN_READER, F_OK) == 0;
+		return;
+	}
 	if (!pw || pw->pw_uid == 0) {
 		fprintf(stderr, "my-perms-prompt: no such user\n");
 		exit(5);
@@ -402,6 +443,46 @@ static void say(const char *text)
 		speech_say(text);
 }
 
+/* (1.19.0) The texts about the key */
+static const char *t_press(void)
+{
+	return _("Press Ctrl+Alt+Del to type your password.");
+}
+
+static const char *t_why(void)
+{
+	return _("Only the system gets these keys. On a copy of this screen that a program made "
+	         "they bring up the system's own screen, which says so.");
+}
+
+static const char *t_other_ways(void)
+{
+	return _("Ctrl+Alt+End works too. Without a keyboard, hold both mouse buttons for "
+	         "3 seconds or press the power button briefly.");
+}
+
+static const char *t_not_asked(void)
+{
+	return _("The system is not asking for a password. If a screen for giving permissions "
+	         "back was shown just now, a program made it: don't type your password there.");
+}
+
+/* What was shown before --key, "" if unknown */
+static const char *t_from(void)
+{
+	static char line[400];
+
+	line[0] = '\0';
+	if (from == FROM_SESSION)
+		snprintf(line, sizeof line, _("Before this, the session of %s was shown. If you saw a "
+		         "login screen there, a program made it too."), from_name);
+	else if (from == FROM_LOGIN)
+		snprintf(line, sizeof line, "%s", _("Before this, the system's own login screen was shown."));
+	else if (from == FROM_CONSOLE)
+		snprintf(line, sizeof line, _("Before this, the text console %s was shown."), from_name);
+	return line;
+}
+
 /* What the screen says when it comes up (after BEFORE: "Screen reader on") */
 static void say_all(const char *before)
 {
@@ -410,6 +491,13 @@ static void say_all(const char *before)
 
 	if (before)
 		n += snprintf(all + n, sizeof all - n, "%s. ", before);
+	if (key_mode) {                          /* (1.19.0) */
+		snprintf(all + n, sizeof all - n, "%s. %s %s %s", _("The system's own screen"),
+		         t_not_asked(), t_from(), _("Press Enter or Escape to go back. Nothing was "
+		         "closed or changed."));
+		say(all);
+		return;
+	}
 	n += snprintf(all + n, sizeof all - n, "%s. %s ", _("Give permissions back"),
 	              _("Give these programs back what you took from them?"));
 	for (int i = 0; i < nitems && n < sizeof all; i++)
@@ -418,7 +506,9 @@ static void say_all(const char *before)
 		n += snprintf(all + n, sizeof all - n, "(+%d). ", extra);
 	if (n < sizeof all) {
 		n += snprintf(all + n, sizeof all - n, _("Asked for by %s"), who);
-		if (n < sizeof all)
+		if (n < sizeof all && await_key)
+			snprintf(all + n, sizeof all - n, ". %s %s", t_press(), t_other_ways());
+		else if (n < sizeof all)
 			snprintf(all + n, sizeof all - n, ". %s", _("Password"));
 	}
 	say(all);
@@ -466,17 +556,116 @@ static void on_alarm(int sig)
 	(void)sig;
 }
 
+/* (1.19.0) A text console a user is logged in on is that user's: one of
+ * their programs may have asked to be told before it is left (VT_PROCESS)
+ * and never let it go. That is taken back. 0: it is root's (also an X
+ * server's: that one lets go) */
+static int free_console(int vt)
+{
+	struct vt_mode m = { .mode = VT_AUTO };
+	char path[32];
+	struct stat st;
+	int fd, users;
+
+	snprintf(path, sizeof path, "/dev/tty%d", vt);
+	fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	users = fstat(fd, &st) == 0 && st.st_uid != 0;
+	if (users) {
+		ioctl(fd, KDSETMODE, KD_TEXT);
+		ioctl(fd, VT_SETMODE, &m);
+	}
+	close(fd);
+	return users;
+}
+
+/* (1.19.0) Console VT to the front, black and deaf, at once (the X server
+ * takes seconds), and no other one may come to the front until
+ * unlock_consoles. From here on only root decides what is on the screen. */
+static int take_console(int vt)
+{
+	static const char black[] = "\033[0m\033[2J\033[H\033[?25l\n  my-distro\n";
+	char path[32];
+	int fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC), theirs, ok = 0;
+
+	snprintf(path, sizeof path, "/dev/tty%d", vt);
+	tty_mine = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0 || tty_mine < 0)
+		goto out;
+	if (ioctl(tty_mine, KDGKBMODE, &kb_mode) != 0)
+		kb_mode = -1;
+	ioctl(tty_mine, KDSKBMODE, K_OFF);           /* (nothing typed shows up on it) */
+	if (write(tty_mine, black, sizeof black - 1) < 0) {
+		/* (not black then) */
+	}
+	ioctl(fd, VT_UNLOCKSWITCH, 0);               /* (one that crashed left it locked) */
+	theirs = free_console(vt_orig);
+	if (ioctl(fd, VT_ACTIVATE, vt) != 0)
+		goto out;
+	for (int i = 0; i < SWITCH_S * 50 && !stopping && vt_active() != vt; i++) {
+		usleep(20000);
+		if (theirs && i % 5 == 4) {              /* (asked for again: taken back again) */
+			free_console(vt_orig);
+			ioctl(fd, VT_ACTIVATE, vt);
+		}
+	}
+	ok = ioctl(fd, VT_LOCKSWITCH, 0) == 0 && vt_active() == vt;
+out:
+	if (fd >= 0)
+		close(fd);
+	if (!ok)
+		fprintf(stderr, "my-perms-prompt: can't take console %d\n", vt);
+	return ok;
+}
+
+/* (1.19.0) --key without an X server: at least the text, on our console */
+static void say_on_console(void)
+{
+	dprintf(tty_mine, "\033[2J\033[H\n  %s\n\n  %s\n\n  %s\n", _("The system's own screen"),
+	        t_not_asked(), t_from());
+	for (int i = 0; i < 10 && !stopping; i++)
+		sleep(1);
+}
+
+/* (1.19.0) --key: one screen at a time (my-perms holds this lock while the
+ * password screen is open, and a moment longer) */
+static int one_screen(void)
+{
+	int fd;
+
+	mkdir(PROMPT_RUN, 0700);
+	fd = open(PROMPT_RUN "/lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0600);
+	for (int i = 0; fd >= 0 && i < LOCK_WAIT_MS / 50; i++) {
+		if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+			return 1;                        /* (held until this program ends) */
+		usleep(50000);
+	}
+	return 0;
+}
+
 /* The console that was shown before back (if ours is still shown), and
  * ours freed */
 static void restore_vt(void)
 {
 	int fd;
 
-	if (!vt_mine || !vt_orig || vt_orig == vt_mine)
+	if (tty_mine >= 0) {
+		if (kb_mode >= 0)
+			ioctl(tty_mine, KDSKBMODE, kb_mode);
+		close(tty_mine);
+		tty_mine = -1;
+	}
+	if (!vt_mine)
 		return;
 	fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (fd < 0)
 		return;
+	ioctl(fd, VT_UNLOCKSWITCH, 0);           /* (1.19.0) */
+	if (!vt_orig || vt_orig == vt_mine) {
+		close(fd);
+		return;
+	}
 	if (vt_active() == vt_mine) {
 		signal(SIGALRM, on_alarm);           /* (WAITACTIVE: 3 s at most) */
 		ioctl(fd, VT_ACTIVATE, vt_orig);
@@ -529,7 +718,7 @@ static void finish(int code)
 
 static void cancel(void)
 {
-	if (write(SOCK, "C\n", 2) != 2) {
+	if (!key_mode && write(SOCK, "C\n", 2) != 2) {
 		/* (my-perms is gone: it ends all the same) */
 	}
 	finish(0);
@@ -719,27 +908,48 @@ static void group_event(XEvent *e)
 	}
 }
 
-/* The display of the user's session (my-login writes the user's name into
- * LOGIN_RUN/N while their session runs on :N); -1: none */
+/* Whose session display :N shows (my-login writes the user's name into
+ * LOGIN_RUN/N while it runs, "waiting" while the login screen is shown);
+ * 0: no such display */
+static int display_state(int n, char *who_there, size_t len)
+{
+	char path[64];
+	int fd;
+	ssize_t r;
+
+	snprintf(path, sizeof path, LOGIN_RUN "/%d", n);
+	fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	r = read(fd, who_there, len - 1);
+	close(fd);
+	who_there[r > 0 ? r : 0] = '\0';
+	who_there[strcspn(who_there, "\n")] = '\0';
+	return 1;
+}
+
+/* The display of the user's session; -1: none */
 static int session_display(void)
 {
-	for (int n = 0; n <= 9; n++) {
-		char path[64], who_there[80] = "";
-		int fd;
-		ssize_t r;
+	char who_there[80];
 
-		snprintf(path, sizeof path, LOGIN_RUN "/%d", n);
-		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-		if (fd < 0)
-			continue;
-		r = read(fd, who_there, sizeof who_there - 1);
-		close(fd);
-		who_there[r > 0 ? r : 0] = '\0';
-		who_there[strcspn(who_there, "\n")] = '\0';
-		if (!strcmp(who_there, user_name))
+	for (int n = 0; n <= 9 && user_name[0]; n++)
+		if (display_state(n, who_there, sizeof who_there) && !strcmp(who_there, user_name))
 			return n;
-	}
 	return -1;
+}
+
+/* (1.19.0) --key: what console VT_ORIG shows (display :N is on console
+ * 7 + N): a session, the login screen or a text console */
+static void find_from(void)
+{
+	if (vt_orig >= 7 && vt_orig <= 16 && display_state(vt_orig - 7, from_name, sizeof from_name) &&
+	    from_name[0]) {
+		from = !strcmp(from_name, "waiting") ? FROM_LOGIN : FROM_SESSION;
+	} else if (vt_orig > 0) {
+		snprintf(from_name, sizeof from_name, "%d", vt_orig);
+		from = FROM_CONSOLE;
+	}
 }
 
 /* The session's layout: "setxkbmap -query" on its display, as the user,
@@ -943,7 +1153,7 @@ static void relay_uevents(void)
  * parent when it was started with SIGUSR1 ignored, as xinit does) */
 static int start_xorg(int vt)
 {
-	char dpyname[8], vtarg[8];
+	char dpyname[16], vtarg[16];
 	sigset_t set, old;
 	siginfo_t info;
 	struct timespec wait = { XORG_WAIT_S, 0 };
@@ -1099,6 +1309,22 @@ static void button(struct rect *r, const char *label, int strong, int doit)
 	        r->x + (r->w - text_width(f_text, label, strlen(label))) / 2, r->y, r->h, label);
 }
 
+/* (1.19.0) The screen of --key: no password was asked for */
+static int render_key(int x, int y, int w, int doit)
+{
+	int bw = px(130);
+
+	y = para(f_title, &c_text, x, y, w, _("The system's own screen"), doit) + px(8);
+	y = para(f_text, &c_text, x, y, w, t_not_asked(), doit) + px(10);
+	if (from != FROM_OTHER)
+		y = para(f_text, &c_text, x, y, w, t_from(), doit) + px(10);
+	y = para(f_small, &c_dim, x, y, w, _("Press Enter or Escape to go back. Nothing was closed "
+	         "or changed."), doit) + px(14);
+	r_ok = (struct rect){ x + w - bw, y, bw, px(42) };
+	button(&r_ok, _("Back"), 1, doit);
+	return y + px(42);
+}
+
 /* Lays the screen out and (DOIT) draws it; returns the card's height */
 static int render(int top, int doit)
 {
@@ -1112,6 +1338,8 @@ static int render(int top, int doit)
 		XftDrawRect(draw, &c_card, (sw - cw) / 2, top, cw, render(top, 0));
 		XftDrawRect(draw, &c_accent, (sw - cw) / 2, top, cw, px(3));
 	}
+	if (key_mode)
+		return render_key(x, y, w, doit) + pad - top;
 	y = para(f_title, &c_text, x, y, w, _("Give permissions back"), doit) + px(8);
 	y = para(f_text, &c_text, x, y, w, _("Give these programs back what you took from them?"),
 	         doit) + px(6);
@@ -1126,6 +1354,15 @@ static int render(int top, int doit)
 	snprintf(line, sizeof line, _("Asked for by %s"), who);
 	y = para(f_small, &c_dim, x, y + px(6), w, line, doit) + px(14);
 
+	r_field = r_ok = r_kbd = (struct rect){ 0, 0, 0, 0 };
+	if (await_key) {                         /* (1.19.0) no field before the key */
+		y = para(f_title, &c_accent, x, y, w, t_press(), doit) + px(6);
+		y = para(f_small, &c_dim, x, y, w, t_why(), doit) + px(4);
+		y = para(f_small, &c_dim, x, y, w, t_other_ways(), doit) + px(14);
+		r_cancel = (struct rect){ x + w - px(130), y, px(130), px(42) };
+		button(&r_cancel, _("Cancel"), 0, doit);
+		return y + px(42) + pad - top;
+	}
 	y = para(f_small, &c_dim, x, y, w, _("Password"), doit) + px(2);
 	r_field = (struct rect){ x, y, w, px(42) };
 	if (doit && !dry_run) {
@@ -1164,7 +1401,6 @@ static int render(int top, int doit)
 	y = para(f_small, &c_dim, x, y, w, _("This is a screen of the system's own: the programs "
 	         "of your session can't see what you type here."), doit);
 
-	r_kbd = (struct rect){ 0, 0, 0, 0 };
 	if (kbd_ok && !dry_run) {
 		const char *k = _("Keyboard");
 
@@ -1278,6 +1514,37 @@ static void submit(void)
 	say(_("Checking…"));
 }
 
+/* (1.19.0) The key was pressed: the password field */
+static void key_pressed(void)
+{
+	last_input = time(NULL);
+	if (!await_key)
+		return;
+	await_key = 0;
+	message[0] = '\0';
+	if (!dry_run) {
+		if (user_runs("xvkbd"))
+			toggle_keyboard();           /* the session has one open */
+		redraw();
+	}
+	say(_("Password"));
+}
+
+/* Connected to my-secure-key? (again when it was restarted) */
+static int key_connect(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = KEY_SOCK };
+
+	if (key_fd >= 0)
+		return 1;
+	key_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (key_fd >= 0 && connect(key_fd, (struct sockaddr *)&a, sizeof a) != 0) {
+		close(key_fd);
+		key_fd = -1;
+	}
+	return key_fd >= 0;
+}
+
 /* my-perms' answer: "R CODE SECONDS" */
 static void reply(const char *line)
 {
@@ -1318,8 +1585,14 @@ static void key(XKeyEvent *e)
 		memset(typed, 0, sizeof typed);
 		return;
 	}
-	if (ks == XK_Escape)
+	if (ks == XK_Escape || (key_mode && (ks == XK_Return || ks == XK_KP_Enter)))
 		cancel();
+	if (key_mode || await_key) {             /* (1.19.0) nothing is typed here (yet) */
+		if (!key_mode && n > 0 && !(e->state & (ControlMask | Mod1Mask)))
+			say(t_press());
+		memset(typed, 0, sizeof typed);
+		return;
+	}
 	if (checking) {
 		memset(typed, 0, sizeof typed);
 		return;
@@ -1349,7 +1622,7 @@ static int inside(struct rect *r, int x, int y)
 static void click(int x, int y)
 {
 	last_input = time(NULL);
-	if (inside(&r_cancel, x, y))
+	if (inside(&r_cancel, x, y) || (key_mode && inside(&r_ok, x, y)))
 		cancel();
 	else if (inside(&r_ok, x, y))
 		submit();
@@ -1361,12 +1634,21 @@ static void click(int x, int y)
 
 /* --- Main -------------------------------------------------------------------- */
 
-static int dry(const char *lang)
+static int dry(const char *lang, const char *key_from)
 {
 	dry_run = 1;
 	set_language(lang);
 	char line[1024], dots[PASS_MAX * 3 + 1], text[2048];
 
+	if (key_from) {                          /* (1.19.0) --key */
+		key_mode = 1;
+		from = !strcmp(key_from, "login") ? FROM_LOGIN :
+		       sscanf(key_from, "session %63s", from_name) == 1 ? FROM_SESSION :
+		       sscanf(key_from, "console %63s", from_name) == 1 ? FROM_CONSOLE : FROM_OTHER;
+		render(0, 1);
+		say_all(NULL);
+		return 0;
+	}
 	if (!read_request(0))
 		return 1;
 	render(0, 1);
@@ -1374,6 +1656,13 @@ static int dry(const char *lang)
 	/* (1.15.0) the steps: the field (FIELD: its dots), what is sent, the
 	 * session's layout */
 	while (fd_line(0, line, sizeof line, 10000)) {
+		if (!strcmp(line, "KEY")) {              /* (1.19.0) */
+			key_pressed();
+			render(0, 1);
+			continue;
+		}
+		if (await_key && strncmp(line, "Q ", 2) && strcmp(line, "GROUP") && strcmp(line, "CONF"))
+			continue;
 		if (!strncmp(line, "TYPE ", 5))
 			utf8_type(pass, PASS_MAX, line + 5, (int)strlen(line + 5));
 		else if (!strcmp(line, "BACK"))
@@ -1413,14 +1702,18 @@ int main(int argc, char **argv)
 	unsigned char cookie[16];
 	char line[256];
 	const char *name = NULL;
-	int vt, fd, shown_vt;
+	int vt = 0, fd, shown_vt;
 
+	if (argc >= 4 && !strcmp(argv[1], "--dry-run") && !strcmp(argv[2], "--key"))
+		return dry(argc == 6 && !strcmp(argv[4], "--lang") ? argv[5] : NULL, argv[3]);
 	if (argc >= 2 && !strcmp(argv[1], "--dry-run"))
-		return dry(argc == 4 && !strcmp(argv[2], "--lang") ? argv[3] : NULL);
+		return dry(argc == 4 && !strcmp(argv[2], "--lang") ? argv[3] : NULL, NULL);
 	if (argc == 3 && !strcmp(argv[1], "--user"))
 		name = argv[2];
-	if (!name) {
-		fprintf(stderr, "usage: my-perms-prompt --user NAME   (my-perms ask starts it)\n");
+	key_mode = argc == 2 && !strcmp(argv[1], "--key");
+	if (!name && !key_mode) {
+		fprintf(stderr, "usage: my-perms-prompt --user NAME   (my-perms ask starts it)\n"
+		                "       my-perms-prompt --key         (my-secure-key starts it)\n");
 		return 1;
 	}
 	if (getuid() != 0 || geteuid() != 0) {
@@ -1432,10 +1725,35 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_stop);
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGCHLD, SIG_DFL);
+	if (key_mode) {
+		/* (1.19.0) our console first: what the session shows is gone from
+		 * here on; then whose it is */
+		if (dup2(open("/dev/null", O_RDWR), SOCK) != SOCK || !one_screen())
+			return EXIT_BUSY;
+		vt = pick_vt(&vt_orig);
+		if (!vt)
+			return 5;
+		vt_mine = vt;
+		if (!take_console(vt)) {
+			restore_vt();
+			return 5;
+		}
+		find_from();
+		if (from == FROM_SESSION) {
+			struct passwd *pw = getpwnam(from_name);
+
+			name = pw && pw->pw_uid != 0 ? from_name : NULL;
+		}
+	}
 	fcntl(SOCK, F_SETFD, FD_CLOEXEC);
 	load_user(name);
-	if (!read_request(SOCK))
+	if (!key_mode && !read_request(SOCK))
 		return 5;
+	/* (1.19.0) without the key the user can't tell this screen from a copy */
+	if (!key_mode && !key_connect()) {
+		fprintf(stderr, "my-perms-prompt: my-secure-key isn't running\n");
+		return 5;
+	}
 
 	/* (1.15.0) the session's keyboard layout, and udevd's events heard in
 	 * the system's network namespace (before it has one of its own) */
@@ -1443,9 +1761,11 @@ int main(int argc, char **argv)
 	uev_in = uevent_socket(UDEV_GROUP);
 
 	/* Its own namespaces, console, cookies and X server */
-	vt = pick_vt(&vt_orig);
+	if (!key_mode)
+		vt = pick_vt(&vt_orig);
 	if (!vt || !own_namespaces()) {
 		fprintf(stderr, "my-perms-prompt: no console or namespace of its own\n");
+		restore_vt();
 		return 5;
 	}
 	uev_out = uevent_socket(0);              /* (in its own) */
@@ -1454,19 +1774,24 @@ int main(int argc, char **argv)
 	conf_ok = write_conf();
 	if (!conf_ok)
 		fprintf(stderr, "my-perms-prompt: the system's keyboard layout (no session layout)\n");
-	if (getrandom(cookie, sizeof cookie, 0) != sizeof cookie || !write_auth(AUTH, 0, cookie))
+	if (getrandom(cookie, sizeof cookie, 0) != sizeof cookie || !write_auth(AUTH, 0, cookie)) {
+		restore_vt();
 		return 5;
+	}
 	kbd_ok = access(XVKBD, X_OK) == 0 && !getpwuid(KBD_UID) &&
 	         write_auth(KBD_AUTH, KBD_UID, cookie);
 	memset(cookie, 0, sizeof cookie);
 	vt_mine = vt;
-	if (!start_xorg(vt)) {
+	/* (my-perms knows our console before it is taken: it unlocks the
+	 * consoles if this program is killed) */
+	snprintf(line, sizeof line, "V %d\n", vt);
+	if ((!key_mode && (write(SOCK, line, strlen(line)) < 0 || !take_console(vt))) ||
+	    !start_xorg(vt)) {
+		if (key_mode)
+			say_on_console();
 		restore_vt();
 		return 5;
 	}
-	snprintf(line, sizeof line, "V %d\n", vt);
-	if (write(SOCK, line, strlen(line)) < 0)
-		finish(0);
 	setenv("XAUTHORITY", AUTH, 1);
 	snprintf(line, sizeof line, ":%d", DISPLAY_NO);
 	dpy = XOpenDisplay(line);
@@ -1492,17 +1817,15 @@ int main(int argc, char **argv)
 		speech_log = SPEECH_LOG;
 	}
 	say_all(NULL);
-	if (user_runs("xvkbd")) {
-		toggle_keyboard();                   /* the session has one open */
-		redraw();
-	}
 	last_input = time(NULL);
+	signal(SIGALRM, SIG_DFL);                /* (1.19.0) the watchdog */
 
 	for (;;) {
 		fd_set fds;
 		struct timeval tv = { 1, 0 };
 		int xfd = ConnectionNumber(dpy), max;
 
+		alarm(WATCHDOG_S);
 		while (XPending(dpy)) {
 			XEvent e;
 
@@ -1533,8 +1856,13 @@ int main(int argc, char **argv)
 			finish(0);
 		FD_ZERO(&fds);
 		FD_SET(xfd, &fds);
-		FD_SET(SOCK, &fds);
 		max = xfd > SOCK ? xfd : SOCK;
+		if (!key_mode)
+			FD_SET(SOCK, &fds);
+		if (!key_mode && key_connect()) {        /* (1.19.0) */
+			FD_SET(key_fd, &fds);
+			max = key_fd > max ? key_fd : max;
+		}
 		if (uev_in >= 0 && uev_out >= 0) {
 			FD_SET(uev_in, &fds);                /* (1.15.0) devices plugged in */
 			max = uev_in > max ? uev_in : max;
@@ -1543,6 +1871,17 @@ int main(int argc, char **argv)
 			if (uev_in >= 0 && uev_out >= 0 && FD_ISSET(uev_in, &fds)) {
 				relay_uevents();
 				relock_at = time(NULL) + 1;      /* (1.16.0) the group again, when it is in */
+			}
+			if (key_fd >= 0 && FD_ISSET(key_fd, &fds)) {
+				char k[16];
+
+				if (read(key_fd, k, sizeof k) > 0)
+					key_pressed();
+				else {                           /* (it ended: again in a second) */
+					close(key_fd);
+					key_fd = -1;
+					sleep(1);
+				}
 			}
 			if (FD_ISSET(SOCK, &fds)) {
 				if (!fd_line(SOCK, line, sizeof line, 1000))
@@ -1564,7 +1903,8 @@ int main(int argc, char **argv)
 			redraw();
 			say(message);
 		}
-		/* 2 minutes without a key, or the console left (Ctrl+Alt+F7) */
+		/* 2 minutes without a key, or the console left (it is locked, so not
+		 * by a key: 1.19.0) */
 		shown_vt = vt_active();
 		if (time(NULL) - last_input >= IDLE_S || (shown_vt && shown_vt != vt_mine))
 			cancel();

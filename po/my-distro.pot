@@ -2521,3 +2521,38 @@ msgstr ""
 
 msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
 msgstr ""
+
+msgid "The system's own screen"
+msgstr ""
+
+msgid "Press Ctrl+Alt+Del to type your password."
+msgstr ""
+
+msgid "Only the system gets these keys. On a copy of this screen that a program made they bring up the system's own screen, which says so."
+msgstr ""
+
+msgid "Ctrl+Alt+End works too. Without a keyboard, hold both mouse buttons for 3 seconds or press the power button briefly."
+msgstr ""
+
+msgid "The system is not asking for a password. If a screen for giving permissions back was shown just now, a program made it: don't type your password there."
+msgstr ""
+
+#, c-format
+msgid "Before this, the session of %s was shown. If you saw a login screen there, a program made it too."
+msgstr ""
+
+msgid "Before this, the system's own login screen was shown."
+msgstr ""
+
+#, c-format
+msgid "Before this, the text console %s was shown."
+msgstr ""
+
+msgid "Press Enter or Escape to go back. Nothing was closed or changed."
+msgstr ""
+
+msgid "The password screen can't be shown now. Nothing was changed."
+msgstr ""
+
+msgid "The system asks for it on a screen of its own, after you press Ctrl+Alt+Del there. A screen for this that takes your password without these keys is a copy made by a program."
+msgstr ""

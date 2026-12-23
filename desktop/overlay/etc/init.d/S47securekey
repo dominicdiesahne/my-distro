@@ -1,0 +1,31 @@
+#!/bin/sh
+# (1.19.0) Ctrl+Alt+Del, the key only the system gets: my-secure-key reads
+# it from the keyboards themselves, for the permissions' password screen
+# (my-perms-prompt). It is started again if it crashes.
+# Log (errors only, nothing about keys): /var/log/secure-key.log
+PIDFILE=/run/my-secure-key.keepalive
+
+case "$1" in
+start)
+	# Recovery mode has no desktop, so no screen of its own either
+	grep -qw my-recovery /proc/cmdline && exit 0
+	printf "Starting the secure key (Ctrl+Alt+Del): "
+	/usr/bin/my-keepalive -a /usr/sbin/my-secure-key </dev/null >>/var/log/secure-key.log 2>&1 &
+	echo $! > $PIDFILE
+	echo "OK"
+	;;
+stop)
+	printf "Stopping the secure key: "
+	[ -f $PIDFILE ] && kill "$(cat $PIDFILE)" 2>/dev/null
+	rm -f $PIDFILE
+	echo "OK"
+	;;
+restart)
+	"$0" stop
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

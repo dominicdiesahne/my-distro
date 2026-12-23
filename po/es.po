@@ -2370,3 +2370,38 @@ msgstr "Ahora no se puede pedir la contraseña en una pantalla propia, así que 
 
 msgid "The password screen is open already, or was closed a moment ago: wait a moment and try again. Nothing was changed."
 msgstr "La pantalla de la contraseña ya está abierta o se acaba de cerrar: espere un momento y vuelva a intentarlo. No se cambió nada."
+
+msgid "The system's own screen"
+msgstr "La pantalla propia del sistema"
+
+msgid "Press Ctrl+Alt+Del to type your password."
+msgstr "Pulse Ctrl+Alt+Supr para escribir su contraseña."
+
+msgid "Only the system gets these keys. On a copy of this screen that a program made they bring up the system's own screen, which says so."
+msgstr "Solo el sistema recibe estas teclas. En una copia de esta pantalla hecha por un programa, abren la pantalla propia del sistema, que lo advierte."
+
+msgid "Ctrl+Alt+End works too. Without a keyboard, hold both mouse buttons for 3 seconds or press the power button briefly."
+msgstr "También sirve Ctrl+Alt+Fin. Sin teclado, mantenga pulsados los dos botones del ratón durante 3 segundos o pulse brevemente el botón de encendido."
+
+msgid "The system is not asking for a password. If a screen for giving permissions back was shown just now, a program made it: don't type your password there."
+msgstr "El sistema no está pidiendo ninguna contraseña. Si acaba de ver una pantalla para devolver permisos, la hizo un programa: no escriba allí su contraseña."
+
+#, c-format
+msgid "Before this, the session of %s was shown. If you saw a login screen there, a program made it too."
+msgstr "Antes de esto se mostraba la sesión de %s. Si vio allí una pantalla de inicio de sesión, también la hizo un programa."
+
+msgid "Before this, the system's own login screen was shown."
+msgstr "Antes de esto se mostraba la pantalla de inicio de sesión propia del sistema."
+
+#, c-format
+msgid "Before this, the text console %s was shown."
+msgstr "Antes de esto se mostraba la consola de texto %s."
+
+msgid "Press Enter or Escape to go back. Nothing was closed or changed."
+msgstr "Pulse Intro o Escape para volver. No se ha cerrado ni cambiado nada."
+
+msgid "The password screen can't be shown now. Nothing was changed."
+msgstr "La pantalla de la contraseña no se puede mostrar ahora. No se ha cambiado nada."
+
+msgid "The system asks for it on a screen of its own, after you press Ctrl+Alt+Del there. A screen for this that takes your password without these keys is a copy made by a program."
+msgstr "El sistema la pide en una pantalla propia, después de que pulse allí Ctrl+Alt+Supr. Una pantalla de este tipo que acepte su contraseña sin estas teclas es una copia hecha por un programa."

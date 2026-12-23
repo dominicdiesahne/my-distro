@@ -2089,7 +2089,7 @@ vm.keys('esc'); time.sleep(5)
 # xcalc the camera back (a click on its check box: the pointer isn't
 # grabbed) opens the dialog, which can't get it; after 2 s the warning.
 # (1.14.0) The dialog is only the fallback when the password screen of its
-# own can't be shown: switched off here (/etc/my-distro/perms-prompt-off,
+# own is switched off, as here (/etc/my-distro/perms-prompt-off,
 # root's), so "my-perms ask" says 5; the dialog then says that in red too.
 vm.run(perms_put('xcalc camera=no microphone=yes home=full\\n'), 30)
 vm.run('touch /etc/my-distro/perms-prompt-off', 30)
@@ -2117,6 +2117,7 @@ time.sleep(30)
 vm.shot(SHOTS + '/12c-password-screen-from-settings.png')
 check('... now the password is asked on a console of its own (12)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 check('... which says what is given back', 'cat /run/my-login/perms-prompt-speech.log', 'xcalc: the camera')
+vm.keys('ctrl-alt-delete'); time.sleep(4)        # (1.19.0: no password field before that)
 vm.type('dominic\n'); time.sleep(15)
 check('... the right password: saved, the session\'s console back',
       'echo VT=$(cat /sys/class/tty/tty0/active) N=$(grep -c "^xcalc " ' + PERMS + ') S=$(pidof my-settings | wc -w)',
@@ -2152,10 +2153,32 @@ ASK = ('({ grep -v "^#" ' + PERMS + ' | grep -v "^xcalc "; } | my-perms ask >/de
        'echo $? >/tmp/ask.rc) &')
 STATE = ('echo RC=$(cat /tmp/ask.rc 2>/dev/null) VT=$(cat /sys/class/tty/tty0/active) '
          'N=$(grep -c "^xcalc " ' + PERMS + ')')
-def ask_start(wait=30):
+def ask_start(wait=30, key=True):
+    """my-perms ask, its screen up; KEY: (1.19.0) Ctrl+Alt+Del pressed there"""
     vm.run(perms_put('xcalc camera=no microphone=yes home=full\\n') + '; rm -f /tmp/ask.rc; sleep 4', 30)
     vm.run(as_user('(' + ASK + ')'), 30)
     time.sleep(wait)
+    if key:
+        vm.keys('ctrl-alt-delete'); time.sleep(4)
+# (1.19.0) xtest.py CODES SECONDS: presses the keys (X key codes, together) with
+# XTEST, twice a second: 37 Ctrl, 64 Alt, 67 F1, 119 Del
+XTEST_TOOL = '''import ctypes, sys, time
+x = ctypes.CDLL("libX11.so.6"); t = ctypes.CDLL("libXtst.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p
+d = ctypes.c_void_p(x.XOpenDisplay(None))
+codes = [int(c) for c in sys.argv[1].split(",")]
+end = time.time() + float(sys.argv[2])
+while time.time() < end:
+    for c in codes: t.XTestFakeKeyEvent(d, c, 1, 0)
+    for c in reversed(codes): t.XTestFakeKeyEvent(d, c, 0, 0)
+    x.XSync(d, 0)
+    time.sleep(0.5)
+'''
+b64 = base64.b64encode(XTEST_TOOL.encode()).decode()
+vm.run('rm -f /tmp/xtest.b64', 30)
+for i in range(0, len(b64), 600):
+    vm.run('printf %s ' + b64[i:i + 600] + ' >> /tmp/xtest.b64', 30)
+vm.run('base64 -d /tmp/xtest.b64 > /tmp/xtest.py; chmod 755 /tmp/xtest.py', 30)
 def keys_start(seconds):
     vm.run('rm -f /tmp/keys.log', 30)
     vm.run(as_user('(python3 /tmp/keys.py %d >/tmp/keys.log 2>&1 &)' % seconds), 30)
@@ -2165,7 +2188,7 @@ def keys_start(seconds):
 keys_start(8)
 vm.keys('shift 500'); time.sleep(1); vm.keys('shift 500'); time.sleep(6)
 check('in the session a program on :0 sees the keys (raw events, the key map, RECORD)', 'cat /tmp/keys.log', 'SEES=yes')
-ask_start()
+ask_start(key=False)
 vm.shot(SHOTS + '/12d-password-screen.png')
 check('my-perms ask: the password screen is on console 12', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 check('... its X server (:20) runs as root', procs('Xorg :20 vt12') +
@@ -2173,7 +2196,19 @@ check('... its X server (:20) runs as root', procs('Xorg :20 vt12') +
 check('... in a /tmp of its own: no lock file of :20 in the system\'s', 'echo L=$(ls /tmp/.X20-lock 2>/dev/null | wc -l)', 'L=0')
 check('... it says what is given back, who asked and the field',
       'cat /run/my-login/perms-prompt-speech.log', 'xcalc: the camera')
-check('... (and "Password")', 'echo N=$(grep -c "Password" /run/my-login/perms-prompt-speech.log)', 'N=1')
+# 1.19.0: no password before Ctrl+Alt+Del (my-secure-key)
+check('(1.19.0) ... and to press Ctrl+Alt+Del', 'echo N=$(grep -c "Press Ctrl+Alt+Del to type your password" '
+      '/run/my-login/perms-prompt-speech.log) P=$(grep -c "^Password" /run/my-login/perms-prompt-speech.log)', 'N=1 P=0')
+vm.type('dominic\n'); time.sleep(10)
+check('... the password typed without it: nothing happens', STATE, 'RC= VT=tty12 N=1')
+vm.run(as_user('python3 /tmp/xtest.py 37,64,67 3') + '; sleep 3', 30)
+check('... a program of the session can\'t switch the console away (Ctrl+Alt+F1 with XTEST)', STATE, 'RC= VT=tty12 N=1')
+vm.run(as_user('python3 /tmp/xtest.py 37,64,119 3') + '; sleep 3', 30)
+check('... nor press Ctrl+Alt+Del', 'echo P=$(grep -c "^Password" /run/my-login/perms-prompt-speech.log)', 'P=0')
+vm.keys('ctrl-alt-delete'); time.sleep(4)
+vm.shot(SHOTS + '/12d2-password-screen-key.png')
+check('... Ctrl+Alt+Del: the password field ("Password")',
+      'echo N=$(grep -c "^Password" /run/my-login/perms-prompt-speech.log)', 'N=1')
 check('... my-perms is root\'s altogether now: the user can\'t stop it',
       as_user('P=; for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = my-perms ] && P="$P ${d#/proc/}"; done; '
               'if [ -n "$P" ]; then kill -STOP $P 2>/dev/null; echo RC=$?; else echo NONE; fi'), 'RC=1')
@@ -2186,20 +2221,69 @@ check('... a program on :0 saw none of the keys typed there', 'cat /tmp/keys.log
 vm.type('dominic\n'); time.sleep(15)
 check('... the right password: saved (0), console 7 back', STATE, 'RC=0 VT=tty7 N=0')
 check('... the X server of the screen ended', procs('Xorg :20 vt12') + 'echo N=$(echo $P | wc -w)', 'N=0')
-ask_start()
+ask_start(key=False)
 check('Escape: (the screen is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 vm.keys('esc'); time.sleep(10)
 check('... cancels (6), console 7 back, nothing saved', STATE, 'RC=6 VT=tty7 N=1')
-ask_start()
+ask_start(key=False)
 check('2 minutes without a key: (the screen is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 time.sleep(125)
 check('... cancel it (6), console 7 back', STATE, 'RC=6 VT=tty7 N=1')
-ask_start()
+ask_start(key=False)
 check('a crashed screen: (it is up)', 'echo VT=$(cat /sys/class/tty/tty0/active)', 'VT=tty12')
 vm.run(procs('my-perms-prompt --user') + '[ -n "$P" ] && kill -9 $P', 30)
 time.sleep(15)
 check('... killed (kill -9): cancelled (6), console 7 back', STATE, 'RC=6 VT=tty7 N=1')
 check('... its X server ended with it', procs('Xorg :20 vt12') + 'echo N=$(echo $P | wc -w)', 'N=0')
+# 1.19.0: Ctrl+Alt+Del with no password screen open (my-secure-key): a screen
+# of the system's own says that no password is asked for, whatever the
+# session does with the keyboard; it closes nothing and doesn't restart the
+# computer. SECURE: what it said.
+SECURE = ('echo VT=$(cat /sys/class/tty/tty0/active) N=$(grep -c "not asking for a password.*%s" '
+          '/run/my-login/perms-prompt-speech.log)')
+VT_WM = 'echo VT=$(cat /sys/class/tty/tty0/active) WM=$(pidof openbox | wc -w) UP=$(( $(cut -d. -f1 /proc/uptime) > 300 ))'
+RDR = procs('/usr/sbin/my-secure-key') + 'for p in $P; do grep -q "^Uid:.65531" /proc/$p/status && R=$p; done; '
+check('(1.19.0) my-secure-key: its reader has no rights but the keyboards (its user, group, no capabilities, seccomp)',
+      RDR + 'echo $(grep -E "^(Uid|CapEff|NoNewPrivs|Seccomp):" /proc/$R/status | tr -s "\\t\\n" "  ") '
+      'ROOT=$(readlink /proc/$R/root)',
+      'Uid: 65531 65531 65531 65531 CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2 ROOT=/dev/input')
+check('... a user can\'t read or make keyboards nor take the screen',
+      as_user('for f in /dev/input/event0 /dev/uinput /dev/dri/card0 /dev/fb0; do [ -r $f ] || [ -w $f ] || echo NO; done | '
+              'grep -c NO'), '4')
+vm.run(as_user('(python3 /tmp/grab.py 45 >/tmp/grab.log 2>&1 &)') + '; sleep 3', 30)
+check('... a program of the session holds the keyboard', 'cat /tmp/grab.log', 'GRAB=0')
+for key, what in (('ctrl-alt-delete', 'Ctrl+Alt+Del'), ('ctrl-alt-end', 'Ctrl+Alt+End')):
+    vm.run('rm -f /run/my-login/perms-prompt-speech.log', 30)
+    vm.keys(key); time.sleep(25)
+    vm.shot(SHOTS + '/12e-%s.png' % key)
+    check('... %s all the same: the system\'s own screen, whose session it was' % what, SECURE % 'session of dominic',
+          'VT=tty12 N=1')
+    vm.keys('ctrl-alt-f1'); time.sleep(3)
+    check('... which can\'t be left with Ctrl+Alt+F1', VT_WM, 'VT=tty12')
+    vm.keys('esc'); time.sleep(10)
+    check('... Escape: the session again, as it was', VT_WM, 'VT=tty7 WM=1 UP=1')
+vm.monitor('system_powerdown'); time.sleep(25)
+check('... the power button does the same', VT_WM, 'VT=tty12 WM=1 UP=1')
+vm.run(procs('my-perms-prompt --key') + '[ -n "$P" ] && kill -9 $P', 30)
+time.sleep(12)
+check('... that screen killed: the session again', VT_WM, 'VT=tty7 WM=1')
+vm.monitor('mouse_button 5'); time.sleep(1.5)     # (left 1 + right 4)
+check('... both mouse buttons for a second: nothing', VT_WM, 'VT=tty7')
+time.sleep(25)
+vm.monitor('mouse_button 0'); time.sleep(1)
+check('... for 3 seconds: the system\'s own screen', VT_WM, 'VT=tty12')
+vm.keys('esc'); time.sleep(10)
+vm.run('chvt 1; sleep 3', 30)
+check('... the consoles can be switched again', VT_WM, 'VT=tty1 WM=1')
+vm.keys('ctrl-alt-delete'); time.sleep(25)
+check('... Ctrl+Alt+Del on a text console: that screen, no restart', VT_WM, 'VT=tty12 WM=1 UP=1')
+vm.keys('ret'); time.sleep(10)
+check('... Enter: the text console again', VT_WM, 'VT=tty1 WM=1')
+vm.run('chvt 7; sleep 3', 30)
+vm.run('/etc/init.d/S47securekey stop; sleep 2', 30)
+ask_start(10, key=False)
+check('... without my-secure-key no password is asked (8)', STATE, 'RC=8 VT=tty7 N=1')
+vm.run('/etc/init.d/S47securekey start; sleep 3', 30)
 # 1.15.0: the password takes any character the session's layout types (the
 # live system's German one: o umlaut and a umlaut on their own keys, the
 # euro sign with AltGr, e acute with the dead key), as UTF-8; Backspace takes
