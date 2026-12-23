@@ -30,6 +30,19 @@ if [ -n "$_my_proxy" ]; then
 fi
 unset _my_lang _my_proxy _my_noproxy
 
+# (1.19.0) Every program goes to the accessibility bus as it starts, so that
+# the screen reader can read it whenever it is switched on, without starting
+# it again (panel/my-reader.c). GTK 3 and 4 do anyway; these only when told:
+#   ACCESSIBILITY_ENABLED              Chromium and Electron programs. Their
+#                                      pages are described to the bus only once
+#                                      the reader asks (my-reader.c,
+#                                      ask_chromiums): until then just their
+#                                      windows are there
+#   QT_LINUX_ACCESSIBILITY_ALWAYS_ON   Qt 5 and 6
+#   GTK2_MODULES                       GTK 2 (gail, the at-spi bridge's module)
+# The sandboxes of my-run and my-sandbox get the same (a11y-start).
+export ACCESSIBILITY_ENABLED=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 GTK2_MODULES=gail:atk-bridge
+
 # Programs with limited permissions (Settings, Permissions) start through
 # their starter, wherever they are started by name (1.3.0, see my-run)
 if [ "$(id -u)" != 0 ]; then

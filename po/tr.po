@@ -2291,6 +2291,14 @@ msgid "Browse mode"
 msgstr "Gezinme modu"
 
 #, c-format
+msgid "Close %s and open it again, so that the screen reader can read it"
+msgstr "Ekran okuyucunun okuyabilmesi için %s programını kapatıp yeniden açın"
+
+#, c-format
+msgid "The screen reader can't read %s: it starts without its accessibility switch"
+msgstr "Ekran okuyucu %s programını okuyamaz: erişilebilirlik seçeneği olmadan başlıyor"
+
+#, c-format
 msgid "Restarting %s for the screen reader"
 msgstr "%s ekran okuyucu için yeniden başlatılıyor"
 

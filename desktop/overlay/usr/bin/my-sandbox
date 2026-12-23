@@ -25,8 +25,18 @@
 # gives anything away: that folder is yours anyway, and the limits are the
 # same. The sandbox names itself in bubblewrap's command line (--setenv
 # MY_RUN_SANDBOX with its options, MY_SANDBOX_PROGRAM NAME), as my-run's do,
-# and while the reader runs it gets the accessibility bus as my-run's.
+# and it gets the accessibility bus as my-run's (1.19.0: always, through a
+# filter: a11y-start).
 set -e
+# 1.19.0: for the screen reader (its bus, the switch of Electron programs)
+A11Y=/usr/lib/my-distro/a11y-start
+if [ -f "$A11Y" ]; then
+	. "$A11Y"
+else
+	a11y_bus() { reader=""; }
+	reader_runs() { return 1; }
+	electron_switch() { return 1; }
+fi
 net="--share-net"
 real_home=0
 as=""
@@ -55,6 +65,9 @@ if grep -qs '^# my-run starter' "$prog"; then
 	prog=$(sed -n 's#^exec /usr/bin/my-run \([^ ]*\) .*#\1#p' "$prog")
 	[ -n "$prog" ] || { echo "my-sandbox: $name: a broken starter" >&2; exit 1; }
 fi
+# (1.19.0) an Electron program with Chromium's accessibility switch while
+# the screen reader runs
+electron_switch "$prog" "$@" && set -- --force-renderer-accessibility "$@"
 # 1.7.0: the program behind a guard is in a folder only my-guard-exec may
 # open. It hands it to my-run with --sandbox: the same sandbox as here (no
 # camera, your Downloads unless --home, no network with --no-net), and what
@@ -96,20 +109,10 @@ if [ -n "$XDG_RUNTIME_DIR" ]; then
 	done
 fi
 
-# 1.17.0: while the screen reader runs, the accessibility bus, as in my-run's
-# sandboxes (see there): its socket and address, MY_READER_RUNS, Qt's and
-# GTK 2's accessibility switched on
-reader=""
-rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null) || rp=""
-if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
-	[ -d "$XDG_RUNTIME_DIR/at-spi" ] &&
-		reader="--ro-bind $XDG_RUNTIME_DIR/at-spi $XDG_RUNTIME_DIR/at-spi"
-	s="$XDG_RUNTIME_DIR/at-spi/bus$(printf %s "$DISPLAY" | sed 's/:/_/')"
-	[ -S "$s" ] && reader="$reader --setenv AT_SPI_BUS_ADDRESS unix:path=$s"
-	reader="$reader --setenv MY_READER_RUNS 1"
-	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
-	reader="$reader --setenv GTK2_MODULES gail:atk-bridge"
-fi
+# The accessibility bus, for the screen reader (1.17.0: while it ran; 1.19.0:
+# always, through a filter), as in my-run's sandboxes (see there)
+a11y_bus
+reader_runs && reader="$reader --setenv MY_READER_RUNS 1"
 # 1.17.0: which sandbox this is, for the screen reader (my-reader.c,
 # restart_other): its options, and whose home folder it has
 progmark="--setenv MY_SANDBOX_PROGRAM $name"

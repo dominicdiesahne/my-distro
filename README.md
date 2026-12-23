@@ -1523,7 +1523,8 @@ processes and starts it again through `/usr/bin/chromium` (the guard and
 the sandbox (`_NET_WM_PID`); the reader matches it with `NSpid` in
 `/proc/PID/status`. Only a sandbox without the mark (one that isn't
 my-run's) still isn't restarted; the reader asks you to close it and open
-it again.
+it again. (1.19.0) A Chromium started since the update isn't restarted, so its
+form text stays: see the end of this part.
 
 Other programs in such a sandbox had the same trouble until 1.9.0: a
 sandbox made before the reader ran lacks the accessibility bus' socket, so
@@ -1654,6 +1655,50 @@ sandbox and (like Chromium) outside one, with the session's environment.
 One whose title shows unsaved work ("*", or "●" as in VS Code) or that
 has a terminal open in it or in a process below it (VS Code's terminals run
 in a helper) is left and said, like the others.
+(1.19.0) Programs started since the update need no restart any more when the
+reader is switched on, so nothing in them is lost, and it doesn't matter
+where their code came from (also a pipe, a deleted file, a sandbox's own
+`/tmp`): they are on the accessibility bus from their start, reader or not.
+The rest above is for what isn't.
+- *Sandboxes* always get the bus (`usr/lib/my-distro/a11y-start`, for `my-run`
+  and `my-sandbox`), but not all of it: a filter of its own for each sandbox
+  (`xdg-dbus-proxy`, with the rules Flatpak has for this bus) lets a program
+  only announce itself, answer the reader and learn what it listens to. It
+  can't call other programs over the bus (read or press what is in their
+  windows), get a name on it or send keys through it, which it could until
+  1.18.0 while the reader ran. (The screen, X11, still lets it see and type
+  into other windows, as before.) The filter is a child of the sandbox's
+  bubblewrap and ends with it; the bus names the filter's PID, so the reader
+  finds a window's program through that bubblewrap. If the filter can't start,
+  the sandbox has no bus and its program is restarted or named as before.
+- *Qt and GTK 2 programs* outside a sandbox: `session-env` sets
+  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and `GTK2_MODULES=gail:atk-bridge` for
+  the whole session (until 1.18.0 a Qt program that was open before the
+  reader stayed silent, and wasn't named).
+- *Chromium and Electron programs*: with `ACCESSIBILITY_ENABLED=1` (also in
+  `session-env` and the sandboxes) their windows are on the bus from the
+  start. They describe their pages once a program asks for a window's
+  attributes, so the reader does that when it is switched on and when a
+  window opens (whatever is made with Chromium: by the toolkit's name on the
+  bus). Chromium describes the lines of a wrapped text only for the screen
+  reader it knows, a process with the word `orca` in its command line: the
+  reader runs as `my-reader orca`, and a sandbox's bubblewrap has the word in
+  its options. A program whose pages don't come within about half a minute is
+  restarted as before.
+- *An Electron program started while the reader runs* gets
+  `--force-renderer-accessibility` from `my-run` (the Start menu, a program
+  with permissions, a guarded one) and `my-sandbox`. Started another way (a
+  terminal, a file manager), it is asked for its pages like Chromium; if it
+  isn't on the bus, the reader restarts it with the switch a few seconds
+  after its window opened, by the rules above (unsaved work or a terminal in
+  it: left, and said). Each program is looked at once, and one that comes
+  back without the switch (its own starter drops it) isn't restarted again:
+  the reader says that it can't read it.
+- A program in a sandbox without `my-run`'s or `my-sandbox`'s mark
+  (`my-sandbox`'s own from before 1.17.0, a bubblewrap of your own) or one
+  that wouldn't come back in the same sandbox is named: close it and open it
+  again.
+
 While
 the reader runs, `org.a11y.Status` (IsEnabled) tells programs that a
 screen reader is on. Outside terminals and Chromium it has no commands to
@@ -1826,12 +1871,11 @@ without the sound devices and with only PipeWire's play-only socket
 (microphone, see below), and with the home folder read-only, only
 `~/Downloads`, or nothing (its own settings then live in
 `~/.local/share/my-sandbox/PROGRAM`). Programs without a line start
-normally. (1.9.0) While the [screen reader](#screen-reader) runs, a
-sandbox started then also has the accessibility bus' socket, so the reader
-can read the program; like the screen (X11), which every sandbox has, it
-lets the program see and work other programs' windows. (1.10.0) A GTK
-program in a sandbox made before the reader ran is started again by the
-reader, in the same sandbox (see [Screen reader](#screen-reader)).
+normally. (1.19.0) Each sandbox has the accessibility bus, so that the
+[screen reader](#screen-reader) can read its program, through a filter: the
+program can show itself to the reader but not reach other programs over the
+bus. (1.9.0 to 1.18.0: the whole bus, while the reader ran.) The screen (X11),
+which every sandbox has, does let it see and work other programs' windows.
 
 Other ways to start a program (1.3.0): `my-run --sync` (run by Settings
 after each change and at every login) puts a starter for each program of
@@ -2406,6 +2450,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/lib/my-distro/guard-libs` | (1.12.0) A program's ELF dependencies through the image's libraries: GTK or Qt among them? (for my-guard's `accessible` list; 1.16.0: GTK 2 with its at-spi module, a terminal's library marked) |
 | `desktop/overlay/usr/lib/my-distro/login-session` | Puts the text console login into the user's control group |
 | `desktop/patches/pipewire`, `desktop/patches/podman` | Play-only PulseAudio clients keep their mark; rootless containers in the user's control group |
+| `desktop/overlay/usr/lib/my-distro/a11y-start` | (1.19.0) For `my-run` and `my-sandbox`: the accessibility bus in every sandbox through a filter (`xdg-dbus-proxy`), Chromium's accessibility switch for Electron programs while the screen reader runs |
 | `desktop/overlay/usr/bin/my-run` | Starts programs with their permissions; `--sync` makes their starters in `~/.local/share/my-run/bin`; (1.16.0) `--as NAME [--cwd DIR]` with another program's permissions (the screen reader's restart of a script given as code) |
 | `login/my-perms.c` | Changes the app permissions (1.10.0, setuid root): taking away freely, giving back with the user's password ((1.11.0) one check at a time, growing waits after wrong ones; (1.14.0) `ask`: the password on a screen of its own) |
 | `login/my-perms-prompt.c` | (1.14.0) The permissions' password screen: an X server of its own on another console, started by `my-perms ask` as root; shows what is given back, speaks, on-screen keyboard; (1.15.0) the session's keyboard layout, UTF-8 passwords, devices plugged in; (1.16.0) the session's current group |
@@ -2517,7 +2562,8 @@ bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files,
 sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; (1.16.0) an initramfs and UKI only on the EFI partition (made again, fails: put back); a pretend Linux in LVM in LUKS (passphrase asked, crypttab changed in it, opened by its crypttab name, /var by key file; no passphrase, no crypttab entry); (1.17.0) numbered .my-distro-bak copies, a /usr on NFS and on a RAID1 (assembled, a disk missing, no mdadm; MDADM_DIR=dir with mdadm), initramfs copies on the EFI partition (kernelstub/sdbootutil off), device names through the LVM backup, key files on /boot and by rd.luks.key=, a volume group over two LUKS volumes, TPM-token volumes; no VM, root, cryptsetup and lvm, a few minutes
 sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop devices: RAID1 and single offered and made smaller (only this device), a missing disk, a RAID1 without room refused; (1.17.0) RAID5 and RAID6 made smaller, refused with device errors or no room; no VM, root, a few minutes
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
-bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd, marks and the reader's bus; no VM, no root
+bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd and marks; (1.19.0) a sandbox's bus filter led back to its program, Electron looked at once and not restarted in a circle; no VM, no root
+bash tests/t_a11y_bus.sh     # (1.19.0) the accessibility bus in the sandboxes: its options with and without the reader, a filter that fails, open files; Electron's switch from my-run and my-sandbox; with xdg-dbus-proxy (XDG_DBUS_PROXY=path), bubblewrap, dbus-daemon and dbus-test-tool: what the filter lets through and refuses; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
@@ -2708,27 +2754,19 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   saved before one aren't read), "Show Alternate Screen" shows a blank
   copy of that screen, and a menu chosen more than 6 seconds after the
   Ctrl click isn't asked about. A
-  Chromium that was open when the reader was switched on is restarted (form
-  text that wasn't sent is lost), (1.9.0) one in a sandbox too, back in its
-  sandbox; (1.10.0) other GTK programs in a sandbox too (unsaved work is
-  lost, unless the program shows it with a "*" in its title: then it is
-  left, and you are asked to close and open it); (1.11.0) Qt programs and
-  scripts (Python and other interpreters) too; (1.16.0) also a script by
-  a relative path (only if the folder it runs in now names the same file:
-  one that changed its folder and finds another script of that name there
-  is started as it was, by the same command line in the same folder) and
-  code given with `-c` (the same command line, folder and environment, with
-  the permissions of the sandbox's program); (1.17.0) also code read from
-  standard input or from an open file (`python3 < tool.py`, `python3
-  /dev/fd/3`) if that is a regular file still there under its name, in the
-  home folder or the system's folders, scripts in a my-sandbox sandbox (a
-  guarded program's, with its permissions and my-sandbox's limits;
-  my-sandbox's own, which names itself since 1.17.0) and a sandbox of
-  my-run's from before 1.16.0 (by the program its bubblewrap was started
-  with). Still not: code from a pipe (`python3 <(...)`, `cat tool.py |
-  python3`), a terminal, a deleted file or a sandbox's own `/tmp` (the reader
-  says so), and nothing in a sandbox of my-sandbox's own made before 1.17.0
-  (it has no mark, nor the accessibility bus: the reader says nothing of it).
+  Chromium, a sandboxed, Qt or Electron program that was open when the reader
+  was switched on is read without a restart since 1.19.0, also code from a
+  pipe, a deleted file or a sandbox's own `/tmp`. Only one that isn't on the
+  accessibility bus is restarted (or named, if it can't be): one started
+  before the update to 1.19.0 in a session that still runs, one whose
+  environment was emptied (`env -i`), one in a sandbox whose bus filter
+  didn't start. There, what isn't saved is lost unless the title shows it
+  with a "*" or "●", code that came from a pipe, a terminal, a deleted file
+  or the sandbox's own `/tmp` can't be started again (it is gone once it was
+  read; the reader says so), and a script by a relative path whose folder
+  has another script of that name now starts that one.
+  A program in a sandbox of its own making (your own `bwrap`, without the
+  bus) is only named.
   A sandbox keeps the folder only if it has it; in any other the script
   starts in the home folder. Programs drawn
   with a toolkit that has nothing for a screen reader (SDL, FLTK, Tk, Xaw,
@@ -2738,18 +2776,20 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   nor terminals), and says of a program whose toolkit it doesn't know (XCB
   only, a static program, one whose libraries it can't read) that it "may
   not be readable" (it may be). A window that names no PID (`_NET_WM_PID`)
-  counts for a program only by its name. (1.17.0) Electron programs are
-  restarted with Chromium's accessibility switch, in a sandbox and outside
-  one, found by Electron's resources next to their program (`resources/` with
-  `app.asar`, `default_app.asar`, `electron.asar` or `app/package.json`;
-  a guarded one by `my-guard`'s list): one packed another way isn't found,
-  one with a terminal open (also in a helper of its own, as VS Code's) or
-  "*" or "●" in its title is left, and one started while the reader runs
-  gets no switch from it (switch the reader off and on again to have it
-  restarted). Java, EFL, wxWidgets, Electron and GTK 2 programs aren't in
+  counts for a program only by its name. (1.17.0) Electron programs
+  are found by Electron's resources next to their program (`resources/` with
+  `app.asar`, `default_app.asar`, `electron.asar` or `app/package.json`, the
+  only places Electron itself looks for its program in; a guarded one by
+  `my-guard`'s list). (1.19.0) One that isn't on the bus and drops
+  Chromium's accessibility switch each time it starts can't be read; one with a
+  terminal open (also in a helper of its own, as VS Code's) or "*" or "●" in
+  its title is left and named. Chromium's page keys work in Chromium only,
+  not in Electron's windows. Java, EFL, wxWidgets, Electron and GTK 2 programs aren't in
   the image or the Software app, so that part is tested only on the host
   (1.17.0: and Electron's restart in a VM with a pretend Electron program, a
-  GTK one with `resources/app.asar` next to it, not with a real one). A program that
+  GTK one with `resources/app.asar` next to it, not with a real one; that
+  asking for the pages works was tried with Chromium 156, whose code Electron
+  shares). A program that
   holds a terminal (`/dev/ptmx`) is left, also one that only runs some
   other program on a terminal of its own. (1.12.0)
   A guarded program counts as a GTK or Qt program by its real libraries:

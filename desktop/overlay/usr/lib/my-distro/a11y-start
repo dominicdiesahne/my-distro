@@ -1,0 +1,128 @@
+# a11y-start: what my-run and my-sandbox do so that the screen reader
+# (my-reader) can read a program from its start (1.19.0). They read this file
+# (". /usr/lib/my-distro/a11y-start").
+#
+# The accessibility bus in every sandbox. A program connects to that bus
+# (AT-SPI) once, as it starts; until 1.18.0 a sandbox had it only while the
+# reader ran, so a program from before it had to be started again, which
+# isn't possible for code that came through a pipe and loses what wasn't
+# saved. Now each sandbox has the bus from its start, reader or not, but not
+# the bus itself: xdg-dbus-proxy (the filter Flatpak uses, with Flatpak's
+# rules for this bus) stands between them, one for each sandbox. Through it
+# a program may only
+#   - announce itself (Socket.Embed, Unembed) and answer what the reader asks
+#   - learn what the reader listens to (GetRegisteredEvents and the two
+#     EventListener signals; the keystroke listeners) and pass its keys on
+# It can't call the other programs, so not read or work their windows by the
+# bus, nor own a name on it. So a sandbox can do less by the bus than until
+# 1.18.0, when it got all of it while the reader ran (1.9.0). (The screen,
+# X11, which a sandbox has anyway, keeps no such bounds.)
+# Without xdg-dbus-proxy, or if it doesn't start, a sandbox gets no bus.
+
+# reader_runs: does this user's screen reader run? (In a sandbox, which has
+# PIDs and a /run of its own, MY_READER_RUNS says so)
+reader_runs() {
+	[ "${MY_READER_RUNS:-}" = 1 ] && return 0
+	_rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null) || return 1
+	[ -n "$_rp" ] && kill -0 "$_rp" 2>/dev/null
+}
+
+# a11y_bus: starts the filter for the sandbox this shell is about to become
+# ("exec bwrap") and sets $reader to bubblewrap's options for it. The filter
+# is a child of this shell, so of that bubblewrap: the reader finds the
+# sandbox by it (the bus knows the filter's PID, not the program's). It ends
+# with the sandbox: bubblewrap keeps the end of the pipe it watches open
+# (--sync-fd).
+a11y_bus() {
+	reader=""
+	[ -n "${DISPLAY:-}" ] && command -v xdg-dbus-proxy >/dev/null || return 0
+	case ${XDG_RUNTIME_DIR:-} in "" | [!/]* | *[!A-Za-z0-9._/+-]*) return 0 ;; esac
+	# (at-spi-bus-launcher's socket: at-spi/bus followed by $DISPLAY, its
+	# first ":" made a "_"; started now if no program has needed it yet)
+	_bus="$XDG_RUNTIME_DIR/at-spi/bus$(printf %s "$DISPLAY" | sed 's/:/_/')"
+	case $_bus in *[!A-Za-z0-9._/+-]*) return 0 ;; esac
+	[ -S "$_bus" ] || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] ||
+		dbus-send --session --print-reply --reply-timeout=3000 --dest=org.a11y.Bus \
+			/org/a11y/bus org.a11y.Bus.GetAddress >/dev/null 2>&1 || true
+	[ -S "$_bus" ] || return 0
+	# the filter's sockets: my-a11y/bus.PID, PID the sandbox's bubblewrap;
+	# those of sandboxes that ended go
+	_dir="$XDG_RUNTIME_DIR/my-a11y"
+	mkdir -p -m 700 "$_dir" 2>/dev/null || return 0
+	for _s in "$_dir"/*.*; do
+		[ -d "/proc/${_s##*.}" ] || rm -f "$_s"
+	done
+	rm -f "$_dir/bus.$$" "$_dir/ready.$$"
+	# (a descriptor that isn't in use: my-guard-exec's open files have some)
+	_n=9
+	while [ "$_n" -gt 2 ] && [ -e "/proc/$$/fd/$_n" ]; do _n=$((_n - 1)); done
+	[ "$_n" -gt 2 ] && mkfifo -m 600 "$_dir/ready.$$" 2>/dev/null || return 0
+	(
+		eval "exec $_n>\"\$_dir/ready.\$\$\""
+		for _x in 3 4 5 6 7 8 9; do                 # (not my-guard-exec's files)
+			[ "$_x" = "$_n" ] || eval "exec $_x>&-"
+		done
+		_r=org.a11y.atspi.Registry
+		_reg=/org/a11y/atspi/registry
+		_dec=$_r=org.a11y.atspi.DeviceEventController
+		exec xdg-dbus-proxy --fd="$_n" "unix:path=$_bus" "$_dir/bus.$$" --filter --sloppy-names \
+			"--broadcast=$_r=$_r.EventListenerRegistered@$_reg" \
+			"--broadcast=$_r=$_r.EventListenerDeregistered@$_reg" \
+			"--call=$_r=org.a11y.atspi.Socket.Embed@/org/a11y/atspi/accessible/root" \
+			"--call=$_r=org.a11y.atspi.Socket.Unembed@/org/a11y/atspi/accessible/root" \
+			"--call=$_r=$_r.GetRegisteredEvents@$_reg" \
+			"--call=$_dec.GetKeystrokeListeners@$_reg/deviceeventcontroller" \
+			"--call=$_dec.GetDeviceEventListeners@$_reg/deviceeventcontroller" \
+			"--call=$_dec.NotifyListenersSync@$_reg/deviceeventcontroller" \
+			"--call=$_dec.NotifyListenersAsync@$_reg/deviceeventcontroller"
+	) </dev/null >/dev/null 2>&1 &
+	# (both ends of the pipe open together; the filter writes one letter when
+	# its socket is there, or ends)
+	eval "exec $_n<\"\$_dir/ready.\$\$\""
+	rm -f "$_dir/ready.$$"
+	if [ "$(dd bs=1 count=1 <&"$_n" 2>/dev/null)" != x ] || [ ! -S "$_dir/bus.$$" ]; then
+		eval "exec $_n<&-"
+		return 0
+	fi
+	# At the bus' own place (the screen's AT_SPI_BUS, which GTK reads, names
+	# it), and its address: Qt 5 asks the session bus for it and, when it
+	# can't reach that (in here), gives up before it would read AT_SPI_BUS.
+	# Qt and GTK 2 (gail and the at-spi bridge's GTK 2 module) use the bus
+	# only when told; GTK 3 and 4 don't read GTK2_MODULES. ACCESSIBILITY_ENABLED:
+	# Chromium and Electron programs (see session-env).
+	reader="--sync-fd $_n --ro-bind $_dir/bus.$$ $_bus --setenv AT_SPI_BUS_ADDRESS unix:path=$_bus"
+	reader="$reader --setenv MY_A11Y_BUS 1 --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1"
+	reader="$reader --setenv QT_ACCESSIBILITY 1 --setenv GTK2_MODULES gail:atk-bridge"
+	# (Chromium looks for a process with the word orca, the screen reader it
+	# knows, before it describes a page's lines: my-reader.c, ask_chromiums;
+	# bubblewrap is one of the processes in here)
+	reader="$reader --setenv ACCESSIBILITY_ENABLED 1 --setenv MY_SCREEN_READER orca"
+}
+
+# electron_switch PROGRAM ARGS...: is PROGRAM (a path) an Electron program that
+# is to be started with Chromium's accessibility switch
+# (--force-renderer-accessibility): the reader runs, and the switch isn't
+# there? By what my-reader.c, is_electron goes by: Electron's resources next
+# to the program (a link: to its target), which has to be a program, not a
+# script (it may not know the switch); a guarded one, whose program can't be
+# read, by my-guard's list. Not as Node.js (ELECTRON_RUN_AS_NODE), which
+# doesn't know the switch.
+electron_switch() {
+	[ -z "${ELECTRON_RUN_AS_NODE:-}" ] && reader_runs || return 1
+	_p=$1
+	shift
+	for _x in "$@"; do
+		case $_x in
+		--) break ;;
+		--force-renderer-accessibility* | --type=*) return 1 ;;
+		esac
+	done
+	awk -v p="$_p" '$1 == p { for (i = 2; i <= NF; i++) if ($i == "electron") f = 1 } END { exit !f }' \
+		/var/lib/my-guard/accessible 2>/dev/null && return 0
+	_p=$(readlink -f "$_p") || return 1
+	[ "$(dd if="$_p" bs=1 skip=1 count=3 2>/dev/null)" = ELF ] || return 1
+	for _x in app.asar default_app.asar electron.asar app/package.json; do
+		[ -f "${_p%/*}/resources/$_x" ] && return 0
+	done
+	return 1
+}

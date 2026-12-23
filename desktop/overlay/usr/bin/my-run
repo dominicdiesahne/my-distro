@@ -45,6 +45,16 @@ PERMS_DIR=/var/lib/my-distro/permissions
 CONF="$PERMS_DIR/$(id -un 2>/dev/null || echo "?")"
 OLD_CONF="$HOME/.config/my-distro/permissions"
 WRAP="$HOME/.local/share/my-run/bin"
+# 1.19.0: for the screen reader (its bus in the sandboxes, the switch of
+# Electron programs)
+A11Y=/usr/lib/my-distro/a11y-start
+if [ -f "$A11Y" ]; then
+	. "$A11Y"
+else
+	a11y_bus() { reader=""; }
+	reader_runs() { return 1; }
+	electron_switch() { return 1; }
+fi
 
 # real NAME: the program's path in PATH without the starters' folder (a
 # starter would start my-run again)
@@ -145,8 +155,13 @@ elif [ "$1" = --menu ]; then
 	esac
 	case $r in
 	/*)
-		is_guard "$r" && exec sh -c "exec $GUARD_EXEC $r${cmd#"$first"}"
-		cmd="$r${cmd#"$first"}"
+		# (1.19.0: an Electron program with Chromium's accessibility switch
+		# while the screen reader runs)
+		sw=""
+		# shellcheck disable=SC2086 # (the command's words)
+		electron_switch "$r" ${cmd#"$first"} && sw=" --force-renderer-accessibility"
+		is_guard "$r" && exec sh -c "exec $GUARD_EXEC $r$sw${cmd#"$first"}"
+		cmd="$r$sw${cmd#"$first"}"
 		;;
 	esac
 	set -- sh -c "$cmd"
@@ -160,6 +175,7 @@ else
 	case $r in
 	/*)
 		shift
+		electron_switch "$r" "$@" && set -- --force-renderer-accessibility "$@"
 		is_guard "$r" && exec "$GUARD_EXEC" "$r" "$@"
 		set -- "$r" "$@"
 		;;
@@ -231,33 +247,13 @@ elif [ -n "$XDG_RUNTIME_DIR" ]; then
 		sound="$sound --bind $XDG_RUNTIME_DIR/pulse/native-play $XDG_RUNTIME_DIR/pulse/native"
 fi
 
-# 1.9.0: while the screen reader runs, the accessibility bus' socket
-# ($XDG_RUNTIME_DIR/at-spi, at-spi2-core's; the sandbox has a /run of its
-# own) so the reader can read the program, and MY_READER_RUNS=1, for
+# The accessibility bus, for the screen reader (1.9.0: while it ran; 1.19.0:
+# always, through a filter: a11y-start), so that it can read the program
+# without starting it again. MY_READER_RUNS=1 while the reader runs: for
 # Chromium's starter (/usr/bin/chromium), which can't see the reader's PID
-# file nor its PID from in here. The bus lets a program see and work the
-# other programs' windows, as the screen (X11) it has anyway does.
-# 1.11.0: and Qt's accessibility switched on: a Qt 5 or 6 program talks to
-# the bus only with QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 (QT_ACCESSIBILITY=1:
-# older Qt 5) or when org.a11y.Status says so as it starts (the reader
-# restarts one from before it with the same, my-reader.c, restart).
-reader=""
-rp=$(cat "${XDG_RUNTIME_DIR:-/nonexistent}/my-reader.pid" 2>/dev/null)
-if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
-	[ -d "$XDG_RUNTIME_DIR/at-spi" ] &&
-		reader="--ro-bind $XDG_RUNTIME_DIR/at-spi $XDG_RUNTIME_DIR/at-spi"
-	# 1.12.0: and the bus' address. Qt 5 asks the session bus for it and,
-	# when it can't reach that (in here), gives up before it would read the
-	# screen's AT_SPI_BUS as GTK does. The socket is at-spi-bus-launcher's:
-	# at-spi/bus followed by $DISPLAY, its first ":" made a "_"
-	s="$XDG_RUNTIME_DIR/at-spi/bus$(printf %s "$DISPLAY" | sed 's/:/_/')"
-	[ -S "$s" ] && reader="$reader --setenv AT_SPI_BUS_ADDRESS unix:path=$s"
-	reader="$reader --setenv MY_READER_RUNS 1"
-	reader="$reader --setenv QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1 --setenv QT_ACCESSIBILITY 1"
-	# 1.16.0: and GTK 2's (gail and the at-spi bridge's GTK 2 module, which
-	# GTK 2 loads only when told; GTK 3 and 4 don't read GTK2_MODULES)
-	reader="$reader --setenv GTK2_MODULES gail:atk-bridge"
-fi
+# file nor its PID from in here.
+a11y_bus
+reader_runs && reader="$reader --setenv MY_READER_RUNS 1"
 # 1.9.0: which sandbox this is, for the screen reader, which starts a
 # Chromium that was open before it again the same way (my-reader.c,
 # sandbox_mark): "permissions", or my-sandbox's options
