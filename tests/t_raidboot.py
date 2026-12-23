@@ -165,7 +165,7 @@ try:
     vm.expect(r'Type yes or no \[no\]: ', 60); vm.send('no\n')
     out, asked, plugged = '', 0, False
     while True:
-        o = vm.expect(r'Type yes to continue: |Its passphrase for [^\n]*: |Plug it in and press Enter[^\n]*: ', 300)
+        o = vm.expect(r'Type yes to continue: |Its passphrase for [^\n]*: |Again \(Enter: skip it\): |Plug it in and press Enter[^\n]*: ', 300)
         out += o
         if o.endswith('continue: '):
             break
@@ -176,7 +176,7 @@ try:
                 plug(); plugged = True; time.sleep(8); vm.send('\n')
         else:
             asked += 1
-            vm.send('tpm volume\n')
+            vm.send('\n' if 'Again' in o.split('\n')[-1] or '/dev/vda3' in o.split('\n')[-1] else 'tpm volume\n')
     print(out[-3500:], flush=True)
     record('it looks at the Linux on the RAID', '/dev/vda4 (RAID) (ext4): /etc/initramfs-tools/conf.d/resume (PARTUUID %s-04 -> %s-05)' % (DISKID, DISKID) in out)
     if TPM:
@@ -211,6 +211,10 @@ except TimeoutError as e:
     record('no time-out', False, str(e)[-1500:])
 finally:
     vm.quit()
+
+if not dict(results).get('install finished'):
+    print('\n== SUMMARY raidboot: not installed')
+    sys.exit(1)
 
 # --- the disks alone ---------------------------------------------------------------------
 vm = VM('raidboot-disk', base + tpm_args())

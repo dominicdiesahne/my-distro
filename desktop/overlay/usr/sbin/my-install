@@ -2422,6 +2422,16 @@ conv_key_dev() {
 	fi
 	_km=""
 	_kat=$(awk -v d="$1" '$1 == d { print $2; exit }' /proc/mounts)
+	if [ -z "$_kat" ]; then
+		# (a FAT stick without partitions: mkfs.fat writes a partition table
+		# for Windows that makes /dev/sda1 the same filesystem as /dev/sda, and
+		# only one of them can be mounted)
+		_kwd=$(readlink -f "/sys/class/block/${1##*/}"); _kwd=${_kwd%/*}
+		if [ -e "/sys/class/block/${1##*/}/partition" ] && _ku=$(blkid -p -s UUID -o value "$1" 2>/dev/null) && [ -n "$_ku" ] &&
+			[ "$(blkid -p -s UUID -o value "/dev/${_kwd##*/}" 2>/dev/null)" = "$_ku" ]; then
+			_kat=$(awk -v d="/dev/${_kwd##*/}" '$1 == d { print $2; exit }' /proc/mounts)
+		fi
+	fi
 	if [ -n "$_kat" ]; then
 		_kat=$(printf '%b' "$_kat")
 	else

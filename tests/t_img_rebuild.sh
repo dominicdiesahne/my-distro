@@ -63,7 +63,7 @@ cleanup() {
 			[ -e "/dev/mapper/$c" ] && cryptsetup close "$c"
 		done
 		stop4
-		for i in disk4 disk5 stick; do
+		for i in disk4 disk5 stick fat; do
 			for l in $(losetup -j "$W/$i.img" | cut -d: -f1); do losetup -d "$l"; done
 		done
 	fi
@@ -863,6 +863,13 @@ EOF
 	for _ in 1 2 3 4 5; do mkfs.ext4 -q -F -L MYSTICK "$SP1" && break; sleep 1; done
 	mount "$SP1" "$W/e" && mkdir "$W/e/keys" && ln -s "$W/stick.key" "$W/e/keys/stick.key" && ln -s "$W" "$W/e/out" && cp "$W/stick.key" "$W/e/real" &&
 		ln -s real "$W/e/inside" && umount "$W/e" || bad "(making the stick with links)"
+	# a whole stick with mkfs.fat's pretend partition table: DEV and DEVp1 are the same filesystem
+	truncate -s 64M "$W/fat.img"; mkfs.fat --mbr=y -n FATSTICK "$W/fat.img" >/dev/null && FL=$(losetup -f -P --show "$W/fat.img") && sleep 1 &&
+		mount "$FL" "$W/e" && cp "$W/stick.key" "$W/e/k" || bad "(making the FAT stick)"
+	[ -b "${FL}p1" ] || bad "(no ${FL}p1)"
+	conv_key_dev "${FL}p1" /k - 0 "" >"$W/key"; rc=$?
+	umount "$W/e"; losetup -d "$FL"
+	[ "$rc" = 0 ] && [ -s "$W/key" ] && ok "a FAT stick mounted as a whole, asked for as its partition 1: read" || bad "the FAT stick (rc $rc)"
 	conv_key_dev "$SP1" /inside - 0 "" >"$W/key" && [ -s "$W/key" ] && ok "a link to a file on it is followed" || bad "a link on the stick"
 	conv_key_dev "$SP1" /keys/stick.key - 0 "" >"$W/key" && bad "a link out of the stick was followed" || ok "not followed (a file link)"
 	conv_key_dev "$SP1" /out/stick.key - 0 "" >"$W/key" && bad "a link out of the stick was followed" || ok "not followed (a directory link)"
