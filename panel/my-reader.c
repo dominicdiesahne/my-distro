@@ -4051,7 +4051,10 @@ static int was_enabled = -1;
  * Chromium in another mount namespace and starts it again the same way:
  * /usr/bin/chromium (the guard, my-run: your permissions put it back in
  * its sandbox) or my-sandbox with its options. A sandbox without the mark
- * (another program's) still isn't: the reader asks you to start it again. */
+ * (another program's) still isn't: the reader asks you to start it again.
+ * 1.19.0: only for a Chromium that isn't on the bus or doesn't give its
+ * pages when asked: see "Chromium and Electron programs that need no
+ * restart". */
 
 #ifndef CHROMIUM_EXE                    /* (other paths: for trying it outside my-distro) */
 #define CHROMIUM_EXE   "/usr/lib/chromium/chromium"     /* the program */
@@ -4314,7 +4317,11 @@ static int restart(pid_t pid, char **argv, char *cwd, char **envp)
 
 /* --- Programs that were open before the reader (1.10.0) ------------------------------- */
 
-/* Other programs in a sandbox of my-run's (Settings, Permissions) or
+/* (1.19.0: a sandbox has the accessibility bus from its start, through a
+ * filter: usr/lib/my-distro/a11y-start, MY_A11Y_BUS in bubblewrap's command
+ * line. What follows is for those without it: from before the update, or
+ * whose filter didn't start.)
+ * Other programs in a sandbox of my-run's (Settings, Permissions) or
  * my-sandbox's had the same trouble as Chromium until now: a sandbox made
  * before the reader runs lacks the accessibility bus' socket, so a GTK
  * program in it can't tell the reader anything, not even after the reader

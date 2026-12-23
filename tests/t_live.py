@@ -2418,10 +2418,18 @@ vm.run('rm -f /var/lib/my-distro/login-reader /tmp/keys.log /tmp/ask.rc; ' + per
 # sandbox's home (~/.local/share/my-sandbox/chromium), where its tabs stay.
 vm.run('mkdir -p /home/dominic/Downloads; cp /tmp/page.html /home/dominic/Downloads/page.html; '
        'chown -R dominic /home/dominic/Downloads', 30)
+# (1.19.0: a sandbox has the bus from its start, through xdg-dbus-proxy, and
+# nothing in it is restarted; without that filter it is as it was. So these
+# checks start their programs with the filter away and put it back before the
+# reader is switched on; the checks with it come after them)
+NO_FILTER = 'mv /usr/bin/xdg-dbus-proxy /usr/bin/xdg-dbus-proxy.away'
+FILTER = 'mv /usr/bin/xdg-dbus-proxy.away /usr/bin/xdg-dbus-proxy'
+vm.run(NO_FILTER, 30)
 vm.run(as_user(perms_add('chromium camera=no microphone=yes home=downloads') + '; my-run --sync'), 30)
 vm.run(as_user('(chromium --no-first-run --remote-debugging-port=9222 file:///home/dominic/Downloads/page.html '
                '>/tmp/chr-sbx.log 2>&1 &)'), 30)
 time.sleep(90)
+vm.run(FILTER, 30)
 SBX = (chromium_procs() + 'for p in $P; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *--type=*) ;; *) B=$p ;; esac; '
        'done; echo B=$B; ')
 OWN = SBX + '[ -n "$B" ] && [ "$(readlink /proc/$B/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo OWN-MOUNTS'
@@ -2453,9 +2461,11 @@ nav('ctrl-alt-shift-h', '... and its page (its window names the PID it has in th
 vm.run(kill_f('/usr/lib/chromium/chromium') + '; sleep 5; ' +
        as_user('my-reader --stop; ' + perms_del('chromium') + '; my-run --sync'), 60)
 time.sleep(5)
+vm.run(NO_FILTER, 30)
 vm.run(as_user('(my-sandbox chromium --no-first-run --remote-debugging-port=9222 '
                'file:///home/dominic/Downloads/page.html >/tmp/chr-sbx.log 2>&1 &)'), 30)
 time.sleep(90)
+vm.run(FILTER, 30)
 check('"Web browser (sandbox)": my-run marked it with my-sandbox\'s options',
       procs('--setenv MY_RUN_SANDBOX yes') + '[ -n "$P" ] && echo MARK""ED', 'MARKED')
 vm.run('rm -f /tmp/reader.log', 30)
@@ -2490,8 +2500,10 @@ check('another run of my-guard leaves the list as it is (xcalc still not in it)'
       'echo S=$(cmp -s /tmp/acc1 /var/lib/my-guard/accessible; echo $?) X=$(grep -c xcalc /var/lib/my-guard/accessible)', 'S=0 X=0')
 vm.run(as_user(perms_add('my-logs camera=no microphone=yes home=read') + '; ' +
                perms_add('xcalc camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(NO_FILTER, 30)
 vm.run(as_user('(my-run /usr/bin/my-logs >/dev/null 2>&1 &); (/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
 time.sleep(30)
+vm.run(FILTER, 30)
 LOGS = (procs('MY_RUN_SANDBOX permissions') +
         'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /usr/bin/my-logs | head -1')
 XCALC = ('for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
@@ -2560,9 +2572,11 @@ vm.run('base64 -d /tmp/tool.b64 > /home/dominic/a11y-tool; cp /home/dominic/a11y
        'chown dominic /home/dominic/a11y-tool /home/dominic/a11y-rel; chmod 755 /home/dominic/a11y-tool /home/dominic/a11y-rel', 30)
 vm.run(as_user(perms_add('a11y-tool camera=no microphone=yes home=read') + '; ' +
                perms_add('a11y-rel camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(NO_FILTER, 30)
 vm.run(as_user('(my-run /home/dominic/a11y-tool >/tmp/a11y-tool.log 2>&1 &); '
                '(cd /home/dominic && my-run ./a11y-rel >/tmp/a11y-rel.log 2>&1 &)'), 30)
 time.sleep(30)
+vm.run(FILTER, 30)
 TOOL_BOX = (procs('MY_RUN_SANDBOX permissions') +
             'for p in $P; do tr "\\0" " " < /proc/$p/cmdline; echo; done | grep /home/dominic/a11y-tool | head -1')
 TOOL = ('B=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
@@ -2644,8 +2658,10 @@ vm.run('base64 -d /tmp/code.b64 > /home/dominic/a11y-code.py; '
        '> /home/dominic/a11y-code; chown dominic /home/dominic/a11y-code /home/dominic/a11y-code.py; '
        'chmod 755 /home/dominic/a11y-code', 30)
 vm.run(as_user(perms_add('a11y-code camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(NO_FILTER, 30)
 vm.run(as_user('(cd /tmp && my-run /home/dominic/a11y-code >/tmp/a11y-code.log 2>&1 &)'), 30)
 time.sleep(30)
+vm.run(FILTER, 30)
 # (the code begins with its "#!" line; B= first: the shell keeps B from
 # the checks before)
 CODE = ('B=; for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
@@ -2702,11 +2718,13 @@ vm.run(as_user(perms_add('a11y-stdin camera=no microphone=yes home=read') + '; '
                perms_add('a11y-fd camera=no microphone=yes home=read') + '; ' +
                perms_add('a11y-pipe camera=no microphone=yes home=read') + '; ' +
                perms_add('a11y-old camera=no microphone=yes home=read') + '; my-run --sync'), 30)
+vm.run(NO_FILTER, 30)
 vm.run(as_user('(my-run /home/dominic/a11y-stdin >/dev/null 2>&1 &); (my-run /home/dominic/a11y-fd >/dev/null 2>&1 &); '
                '(my-run /home/dominic/a11y-pipe >/dev/null 2>&1 &); (/tmp/old-my-run /home/dominic/a11y-old >/dev/null 2>&1 &); '
                '(cd /home/dominic && A11Y_NAME=a11y-sb.py my-sandbox --home /usr/bin/python3 /home/dominic/a11y-sb.py >/dev/null 2>&1 &); '
                '(/usr/bin/xcalc >/dev/null 2>&1 &)'), 30)
 time.sleep(30)
+vm.run(FILTER, 30)
 FDS = ('for d in /proc/[0-9]*; do c=$(tr "\\0" " " < $d/cmdline 2>/dev/null); case "$c" in "/usr/bin/python3"*) '
        'echo "${d#/proc/} $(readlink $d/fd/0) $(readlink $d/fd/3) $([ "$(readlink $d/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo BOXED) $(echo "$c" | cut -c1-40)";; esac; done')
 check('(1.17.0) python3 reads its code from a file on standard input, in a sandbox', FDS, '/home/dominic/a11y-fdc.py')
@@ -2733,8 +2751,67 @@ check('(1.17.0) xcalc outside a sandbox is named', 'cat /tmp/reader.log', 'can\'
 vm.run(kill_f('a11y-fdc.py') + '; ' + kill_f('/usr/bin/python3 -c') + '; ' + kill_f('a11y-sb.py'), 60)
 vm.run(kill_f('MY_RUN_PROGRAM a11y-pipe') + '; ' + kill_f('/usr/bin/xcalc') + '; sleep 2', 60)
 vm.run(as_user('my-reader --stop; ' + perms_del('a11y-stdin') + '; ' + perms_del('a11y-fd')), 60)
-vm.run(as_user(perms_del('a11y-pipe') + '; ' + perms_del('a11y-old') + '; my-run --sync'), 60)
+vm.run(as_user(perms_del('a11y-old') + '; my-run --sync'), 60)
+# 1.19.0: with the filter: code from a pipe (a11y-pipe, still with its
+# permissions) is on the accessibility bus from the start of its sandbox, so
+# the reader reads it without a restart. Electron: a pretend one (System
+# logs' program, a GTK one, copied next to a resources/app.asar; no Electron
+# program in the image).
+vm.run('for n in menu direct; do mkdir -p /usr/local/el-$n/resources; cp /usr/bin/my-logs /usr/local/el-$n/el-$n; '
+       'echo pretend > /usr/local/el-$n/resources/app.asar; chmod -R a+rX /usr/local/el-$n; done', 30)
+check('(1.19.0) the session\'s programs: Chromium and Qt on the bus from the start (session-env)',
+      'echo N=$(tr "\\0" "\\n" < /proc/$(pidof openbox | cut -d" " -f1)/environ | '
+      'grep -c -e "^ACCESSIBILITY_ENABLED=1" -e "^QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1")', 'N=2')
+vm.run(as_user('(my-run /home/dominic/a11y-pipe >/dev/null 2>&1 &)'), 30)
+time.sleep(20)
+PIPE = ('echo PID=$(for d in /proc/[0-9]*; do case "$(tr "\\0" " " < $d/cmdline 2>/dev/null)" in '
+        '"/usr/bin/python3 ") echo ${d#/proc/};; esac; done)')
+m = re.search(r'PID=(\d+)', vm.run(PIPE, 30))
+PIPE_PID = m.group(1) if m else 'none'
+check('(1.19.0) a sandbox made without the reader has the accessibility bus, through a filter of its own',
+      'echo N=$(for d in /proc/[0-9]*; do tr "\\0" " " < $d/cmdline 2>/dev/null; echo; done | '
+      'grep "^xdg-dbus-proxy .*my-a11y/bus.* --filter" | wc -l)', 'N=1')
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(40)
+check('(1.19.0) code from a pipe: the same process with the reader on', PIPE, 'PID=' + PIPE_PID)
+check('(1.19.0) ... nothing said of it but its window',
+      'echo N=$(grep -c -e "Restarting" -e "interpreter" -e "Close a11y" /tmp/reader.log)', 'N=0')
+m = mark(); vm.keys('tab'); time.sleep(5)
+check('(1.19.0) ... and it is read: Tab reads its button', said_since(m), 'Script button')
+vm.run(kill_f('MY_RUN_PROGRAM a11y-pipe') + '; sleep 2', 60)
+check('(1.19.0) ... the filter ends with its sandbox',
+      'echo N=$(for d in /proc/[0-9]*; do tr "\\0" " " < $d/cmdline 2>/dev/null; echo; done | grep -c "^xdg-dbus-proxy ")', 'N=0')
+EL = ('for d in /proc/[0-9]*; do c=$(tr "\\0" " " < $d/cmdline 2>/dev/null); case "$c" in "/usr/local/el-"*) echo "EL $c";; esac; done')
+vm.run(as_user('(my-run /usr/local/el-menu/el-menu >/dev/null 2>&1 &)'), 30)
+time.sleep(10)
+check('(1.19.0) an Electron program started by my-run while the reader runs has the switch from the start',
+      EL, 'EL /usr/local/el-menu/el-menu --force-renderer-accessibility')
+check('(1.19.0) ... so it isn\'t restarted', 'echo N=$(grep -c "Restarting" /tmp/reader.log)', 'N=0')
+vm.run(kill_f('/usr/local/el-menu/el-menu'), 30)
+vm.run(as_user('(/usr/local/el-direct/el-direct >/dev/null 2>&1 &)'), 30)
+time.sleep(25)
+check('(1.19.0) one started another way is restarted with it by the reader',
+      EL, 'EL /usr/local/el-direct/el-direct --force-renderer-accessibility')
+check('(1.19.0) ... once, and said', 'echo N=$(grep -c "Restarting el-direct for the screen reader" /tmp/reader.log)', 'N=1')
+vm.run(kill_f('/usr/local/el-direct/el-direct') + '; ' + as_user('my-reader --stop; ' + perms_del('a11y-pipe') + '; my-run --sync'), 60)
+vm.run('rm -rf /usr/local/el-menu /usr/local/el-direct', 30)
 vm.run('rm -f /tmp/fdc.b64 /tmp/fds.before /tmp/fds.after /tmp/old-my-run /home/dominic/a11y-*', 30)
+# ... and Chromium in a sandbox: asked for its page instead of restarted
+vm.run('cp /tmp/page.html /home/dominic/Downloads/page.html; chown dominic /home/dominic/Downloads/page.html', 30)
+vm.run(as_user('(my-sandbox chromium --no-first-run file:///home/dominic/Downloads/page.html >/dev/null 2>&1 &)'), 30)
+time.sleep(90)
+m = re.search(r'B=(\d+)', vm.run(SBX, 30))
+CHR_PID = m.group(1) if m else 'none'
+vm.run('rm -f /tmp/reader.log', 30)
+vm.run(as_user('MY_READER_LOG=/tmp/reader.log my-reader --toggle'), 60)
+time.sleep(60)
+check('(1.19.0) a sandboxed Chromium: the same process with the reader on', SBX, 'B=' + CHR_PID)
+check('(1.19.0) ... started without the switch', BROWSER + ' | grep -c force-renderer-accessibility | sed "s/^/N=/"', 'N=0')
+check('(1.19.0) ... not restarted', 'echo N=$(grep -c "Restarting" /tmp/reader.log)', 'N=0')
+nav('ctrl-alt-shift-h', '(1.19.0) ... and its page is read', 'CHROMIUM-RENDERED-JS', wait=6)
+vm.run('rm -f /home/dominic/Downloads/page.html', 30)
+vm.run(kill_f('/usr/lib/chromium/chromium') + '; ' + as_user('my-reader --stop'), 60)
 # 1.4.0: the servers of the network: a NAS announced by mDNS (this VM's own
 # Avahi, which may announce for the test) and a Windows PC that answers
 # WS-Discovery (tests/wsd_fake.py)
