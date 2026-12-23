@@ -154,7 +154,8 @@ else
 	dbus-daemon --session --nofork --address="$BUS" 2>/dev/null & PIDS="$PIDS $!"
 	sleep 1
 	# (a pretend registry and a pretend other program: both answer anything)
-	DBUS_SESSION_BUS_ADDRESS=$BUS dbus-test-tool echo --session --name=org.a11y.atspi.Registry & PIDS="$PIDS $!"
+	DBUS_SESSION_BUS_ADDRESS=$BUS dbus-test-tool echo --session --name=org.a11y.atspi.Registry & REGPID=$!
+	PIDS="$PIDS $REGPID"
 	DBUS_SESSION_BUS_ADDRESS=$BUS dbus-test-tool echo --session --name=org.test.Other & PIDS="$PIDS $!"
 	sleep 1
 	other=$(dbus-send --bus="$BUS" --print-reply=literal --dest=org.freedesktop.DBus / \
@@ -181,6 +182,54 @@ else
 	case $r in OK | NOTHING) bad "... no name for itself ($r)" ;; *) ok "... no name for itself ($r)" ;; esac
 	same "... nor watching the others (BecomeMonitor)" \
 		"$(ask in org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.Monitoring.BecomeMonitor)" AccessDenied
+	# ... nor what other programs tell the reader (their events carry text that
+	# is typed). A client that asks for every signal, and a sender with two
+	# connections: the registry's own signal (has to arrive: so it does
+	# listen) and another program's
+	cat > "$W/bus.py" <<'EOF3'
+import os, socket, struct, sys, time
+class Bus:
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX); self.s.connect(path); self.n = 0
+        self.s.sendall(b"\0AUTH EXTERNAL " + str(os.getuid()).encode().hex().encode() + b"\r\n")
+        self.s.recv(200); self.s.sendall(b"BEGIN\r\n"); self.call("Hello")
+    def send(self, kind, path, iface, member, args, dest=None):
+        fields = [(1, "o", path), (2, "s", iface), (3, "s", member)] + ([(6, "s", dest)] if dest else [])
+        body, sig = b"", ""
+        for a in args:
+            body += b"\0" * (-len(body) % 4)
+            if isinstance(a, int): body += struct.pack("<I", a); sig += "u"
+            else: body += struct.pack("<I", len(a)) + a.encode() + b"\0"; sig += "s"
+        f = b""
+        for code, t, v in fields + ([(8, "g", sig)] if sig else []):
+            f += b"\0" * (-len(f) % 8) + bytes([code, 1]) + t.encode() + b"\0"
+            if t == "g": f += bytes([len(v)]) + v.encode() + b"\0"
+            else: f += struct.pack("<I", len(v)) + v.encode() + b"\0"
+        self.n += 1
+        h = struct.pack("<cBBBIII", b"l", kind, 0, 1, len(body), self.n, len(f)) + f
+        self.s.sendall(h + b"\0" * (-len(h) % 8) + body)
+    def call(self, member, *args):
+        self.send(1, "/org/freedesktop/DBus", "org.freedesktop.DBus", member, args, "org.freedesktop.DBus")
+if sys.argv[1] == "listen":
+    b = Bus(sys.argv[2]); b.call("AddMatch", "type='signal'"); b.s.settimeout(0.5); got = b""; end = time.time() + 5
+    while time.time() < end:
+        try: got += b.s.recv(65536)
+        except socket.timeout: pass
+    print("HEARD registry=%d other=%d" % (b"FROM-REGISTRY" in got, b"FROM-OTHER" in got))
+else:
+    r, o = Bus(sys.argv[2]), Bus(sys.argv[2]); r.call("RequestName", "org.a11y.atspi.Registry", 0)
+    for _ in range(100):
+        r.send(4, "/org/a11y/atspi/registry", "org.a11y.atspi.Registry", "EventListenerRegistered", ["FROM-REGISTRY"])
+        o.send(4, "/org/a11y/atspi/accessible/3", "org.a11y.atspi.Event.Object", "TextChanged", ["FROM-OTHER"])
+        time.sleep(0.3)
+EOF3
+	kill "$REGPID"
+	sleep 1
+	python3 "$W/bus.py" send "$W/run/at-spi/bus_7" & PIDS="$PIDS $!"
+	sleep 1
+	same "outside: a program hears the others' events" "$(python3 "$W/bus.py" listen "$W/run/at-spi/bus_7")" "HEARD registry=1 other=1"
+	same "... in the sandbox only the registry's own signals" \
+		"$(go my-sandbox /usr/bin/python3 -c "$(cat "$W/bus.py")" listen "$W/run/at-spi/bus_7")" "HEARD registry=1 other=0"
 	sleep 1
 	n=0
 	for d in /proc/[0-9]*; do

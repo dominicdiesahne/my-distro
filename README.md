@@ -1667,7 +1667,15 @@ The rest above is for what isn't.
   can't call other programs over the bus (read or press what is in their
   windows), get a name on it or send keys through it, which it could until
   1.18.0 while the reader ran. (The screen, X11, still lets it see and type
-  into other windows, as before.) The filter is a child of the sandbox's
+  into other windows, as before.) That holds with the reader off too, when a
+  sandbox had no bus at all until 1.18.0: what is new then is that a program
+  in it can put itself on the bus, ask what a reader listens to (so whether
+  one runs) and send events of its own, which a reader would speak. It
+  doesn't see the list of programs, their windows, texts or events, can't
+  press their buttons or send keys, and hears only the registry's own
+  signals. Each filter takes about 0.75 MB of memory of its own and made
+  starting a sandbox about 0.1 s slower in a VM without KVM (0.25 instead of
+  0.14 s). The filter is a child of the sandbox's
   bubblewrap and ends with it; the bus names the filter's PID, so the reader
   finds a window's program through that bubblewrap. If the filter can't start,
   the sandbox has no bus and its program is restarted or named as before.
@@ -2563,7 +2571,7 @@ sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made ag
 sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop devices: RAID1 and single offered and made smaller (only this device), a missing disk, a RAID1 without room refused; (1.17.0) RAID5 and RAID6 made smaller, refused with device errors or no room; no VM, root, a few minutes
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd and marks; (1.19.0) a sandbox's bus filter led back to its program, Electron looked at once and not restarted in a circle; no VM, no root
-bash tests/t_a11y_bus.sh     # (1.19.0) the accessibility bus in the sandboxes: its options with and without the reader, a filter that fails, open files; Electron's switch from my-run and my-sandbox; with xdg-dbus-proxy (XDG_DBUS_PROXY=path), bubblewrap, dbus-daemon and dbus-test-tool: what the filter lets through and refuses; no VM, no root
+bash tests/t_a11y_bus.sh     # (1.19.0) the accessibility bus in the sandboxes: its options with and without the reader, a filter that fails, open files; Electron's switch from my-run and my-sandbox; with xdg-dbus-proxy (XDG_DBUS_PROXY=path), bubblewrap, dbus-daemon and dbus-test-tool: what the filter lets through and refuses (calls, names, keys, other programs' events); no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, fallback (5), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; no VM, no root
 bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
