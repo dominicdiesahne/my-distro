@@ -685,9 +685,9 @@ as its fstab mounts them, or `FILE:DEVICE`; `rd.luks.key=` and Arch's
 --test-passphrase`, kept in the installer's memory only, at most 64 KB),
 and asks for the passphrase only of the others, one at a time (each opened
 volume may hold the next one's key file). A volume that its system opens
-with a TPM chip, a FIDO key, a smart card or Clevis: those can't be used
-here, so the installer asks for its passphrase or recovery key if it has
-one, else it says it can't look in it and what to do. A volume group over
+with a TPM chip, a FIDO key, a smart card or Clevis: (1.19.0) see below;
+else the installer asks for its passphrase or recovery key if it has
+one, or says it can't look in it and what to do. A volume group over
 several LUKS volumes is looked at once all of them are open, and opened
 with all of them again later. Device names in an encrypted or LVM system
 are changed like those of a plain one where its own records show they are
@@ -713,6 +713,34 @@ kept as `.my-distro-bak`); one that is no such copy but has that system's
 names in its path is left as it was and named at the end. A second
 installation keeps the first one's copies: its own copy is then
 `FILE.my-distro-bak.2` (`.before-my-install.2`, the next free number).
+(1.19.0) **Keys in a TPM chip, a security key or on a USB stick**: a volume
+set up with `systemd-cryptenroll --tpm2-device=` or Clevis (`tpm2`) is
+opened with this computer's TPM chip if the chip gives its key to another
+system than that one: one bound to no PCRs always does, and as this only
+comes up on a PC started with BIOS, one bound to PCRs 0-3 or 7 does too
+(they are the same whichever system starts); one bound to what starts (the
+boot loader, the kernel: PCRs 4, 5, 8 and up) never does, and the
+installer says so. Its PIN is asked for once (wrong ones lock the chip).
+One set up with `--fido2-device=`: plug the security key in, type its PIN,
+touch it. `/usr/lib/my-distro/luks-token` does both; the key it gets is
+tried with `cryptsetup --test-passphrase` and kept in the installer's
+memory only. A key file on a device of its own (`FILE:DEVICE` in the
+crypttab, Debian's `passdev`, the device's own bytes with `keyfile-size=`):
+the device is found by the name written there and mounted read-only, or
+the installer asks you to plug it in. Debian's `decrypt_keyctl` (one
+passphrase for several volumes) is asked once; any other `keyscript=` is
+that system's own program, which the installer names but never runs as
+root: it asks for the passphrase.
+(1.19.0) **A Linux on a software RAID** (mdadm; with LUKS or LVM on it too)
+is looked at like the others: its RAIDs are put together read-only
+(`start_ro`: looking writes nothing) and only when all their disks are
+there, its device names (also in `mdadm.conf`) are changed and its
+initramfs is made again, and they are stopped afterwards. It is in
+my-distro's boot menu, through its own GRUB menu on the RAID; a RAID with
+a disk missing is never started, and the end names it. No filesystem on a
+RAID is made smaller: the array and its other disks would have to shrink
+with it. When a whole disk is erased, the installer says so if it belongs
+to a RAID.
 The old partition table is kept
 as `/var/lib/my-install/partitions-before.sfdisk`. Either way my-distro's boot
 menu also starts the other system (Windows from its partition, another
@@ -2375,6 +2403,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/sbin/my-reset`, `etc/init.d/S00reset`, `desktop/post-fakeroot.sh` | Factory reset, and the factory copy it puts back |
 | `desktop/overlay/usr/bin/my-record`, `my-camera` | Screen recording, webcam |
 | `desktop/overlay/usr/sbin/my-install` | Installer (shell script) |
+| `desktop/overlay/usr/lib/my-distro/luks-token`, `desktop/package/libfido2`, `libcbor` | (1.19.0) The key of another Linux's encrypted volume from the TPM chip (systemd, Clevis; speaks to `/dev/tpmrm0` itself) or a FIDO2 security key (through libfido2), for the installer |
 | `desktop/overlay/usr/sbin/my-mkinitramfs`, `usr/lib/my-distro/initramfs-init` | Start-up system of encrypted installations |
 | `desktop/overlay/usr/sbin/my-console-keymap`, `etc/init.d/S01keymap`, `usr/share/my-distro/keymaps/` | (1.16.0) The system's keyboard layout on the text consoles, in Unicode (at the start and when it changes; the passphrase prompt's; 1.17.0: Shift+AltGr, Caps Lock and its light, `--initramfs`); (1.17.0) `my-login` runs it with a session's layout while the session runs |
 | `desktop/overlay/etc/udev/rules.d/60-my-capslock.rules` | (1.17.0) The Caps Lock light of keyboards plugged in later follows the console's Caps Lock |
@@ -2417,7 +2446,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
 | `desktop/package/my-wireplumber`, `my-lua54`, `tinycc`, `osslsigncode` | WirePlumber with its own Lua, the C compiler package, the signing tool |
-| `tests/` | QEMU tests (live system, installer, packages, Secure Boot, two disks, updates), host tests, and pretend servers for them (`wsd_fake.py`, `nbns_fake.py`, 1.16.0: `smb1_fake.py`) |
+| `tests/` | QEMU tests (live system, installer, packages, Secure Boot, two disks, updates), host tests, and pretend servers for them (`wsd_fake.py`, `nbns_fake.py`, 1.16.0: `smb1_fake.py`), 1.19.0: a pretend security key (`fido2_fake.py`) |
 | `desktop/grub-efi-embedded.cfg`, `grub-iso-efi.cfg`, `grub-bios-iso.cfg` | GRUB's built-in configs (UEFI, the ISO's BIOS one) and the ISO's `EFI/BOOT/grub.cfg` |
 | `desktop/overlay/etc/my-distro/version` | The version number (the welcome text and `my-update` read it) |
 | `panel/` | Taskbar `my-panel` (with volume and battery), `my-screenshot`, `my-clipd` (keeps copied text) |
@@ -2514,7 +2543,9 @@ python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary   # BIOS,
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-crypt   # the same, encrypted
 python3 tests/t_dualboot.py out/my-distro.iso /tmp/s bios-four-primary-refuse  # no gap before the last: refused, unchanged
 bash tests/t_mbr_convert.sh   # the installer's MBR layout logic on image files, no VM, no root, seconds; (1.17.0) numbered .before-my-install copies, device names on a one-disk computer and through an encrypted system's crypttab
-sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; (1.16.0) an initramfs and UKI only on the EFI partition (made again, fails: put back); a pretend Linux in LVM in LUKS (passphrase asked, crypttab changed in it, opened by its crypttab name, /var by key file; no passphrase, no crypttab entry); (1.17.0) numbered .my-distro-bak copies, a /usr on NFS and on a RAID1 (assembled, a disk missing, no mdadm; MDADM_DIR=dir with mdadm), initramfs copies on the EFI partition (kernelstub/sdbootutil off), device names through the LVM backup, key files on /boot and by rd.luks.key=, a volume group over two LUKS volumes, TPM-token volumes; no VM, root, cryptsetup and lvm, a few minutes
+sudo bash tests/t_img_rebuild.sh  # (1.15.0) the other Linux's initramfs made again in a chroot: a loop disk with a pretend Linux and a fake update-initramfs; fails, hangs, no tool, another processor, encrypted /; (1.16.0) an initramfs and UKI only on the EFI partition (made again, fails: put back); a pretend Linux in LVM in LUKS (passphrase asked, crypttab changed in it, opened by its crypttab name, /var by key file; no passphrase, no crypttab entry); (1.17.0) numbered .my-distro-bak copies, a /usr on NFS and on a RAID1 (assembled, a disk missing, no mdadm; MDADM_DIR=dir with mdadm), initramfs copies on the EFI partition (kernelstub/sdbootutil off), device names through the LVM backup, key files on /boot and by rd.luks.key=, a volume group over two LUKS volumes, TPM-token volumes; (1.19.0) a Linux on a RAID1 and in LVM in LUKS on one (read-only while looking, changed, both disks alike, a disk missing), keys on a USB stick, passdev, decrypt_keyctl, other keyscripts not run; no VM, root, cryptsetup and lvm, a few minutes
+bash tests/t_luks_token.sh [DIR]  # (1.19.0) luks-token: volumes enrolled by the real systemd-cryptenroll and Clevis against a software TPM (swtpm), PCRs changed, PINs, another TPM; FIDO2 with stand-ins; DIR = those packages unpacked; no VM, no root
+python3 tests/t_raidboot.py [IMAGES] [SHOTS] [TPMDIR]  # (1.19.0) VM: installed next to a Linux on a RAID1, a volume opened by the TPM (swtpm), one by a key on a USB stick plugged in when asked; GRUB starts from the RAID
 sudo bash tests/t_btrfs_multi.sh  # (1.16.0) btrfs over several disks on loop devices: RAID1 and single offered and made smaller (only this device), a missing disk, a RAID1 without room refused; (1.17.0) RAID5 and RAID6 made smaller, refused with device errors or no room; no VM, root, a few minutes
 bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-user-ID programs; 1.14.0: root's core dumps and full reports), no VM, no root
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd, marks and the reader's bus; no VM, no root
@@ -2564,13 +2595,19 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   LVM system device names (`/dev/sda4`) are changed only where its own
   crypttab or LVM backup shows they are this disk's, or the computer has no
   other disk (a live USB stick counts as one); otherwise they are only
-  shown. Not opened: a LUKS volume that opens only with a TPM chip, a FIDO
-  key, a smart card or Clevis (the live system has no plugins for them;
-  the installer says so), or only with a key file on a device of its own
-  (a USB stick), from a `keyscript=` or on a filesystem it can't reach; a
-  software RAID without mdadm and the md driver in the live system, or
-  with a disk missing; a `/usr` on the network (the install's end says
-  why). A Linux whose `/` is on a software RAID isn't looked at. (1.15.0)
+  shown. (1.19.0) Not opened without its passphrase or recovery key: a
+  LUKS volume whose key the TPM chip gives only to its own system (bound
+  to PCRs its boot loader or kernel changes, a signed policy,
+  `systemd-pcrlock`: that is what they are for), one that needs a smart
+  card (PKCS#11), a Tang server or Clevis' `sss`, or a TPM and a FIDO key
+  together, one with a `keyscript=` other than `passdev` and
+  `decrypt_keyctl`, or a key that is a device's own bytes without
+  `keyfile-size=`. The key crosses the wires between a TPM chip of its own
+  and the processor unencrypted. The TPM was tested with a software TPM,
+  the FIDO2 key with a pretend one, not with real ones. Not looked at: a
+  software RAID with a disk missing, a RAID of the firmware (Intel RST,
+  DDF), a filesystem on a RAID can't be made smaller; a `/usr` on the
+  network (the install's end says why). (1.15.0)
   Its initramfs is made again in a chroot of it only with
   `update-initramfs`, `mkinitcpio` or `dracut` and an x86-64 system:
   (1.17.0) an initramfs that another tool makes on the EFI partition

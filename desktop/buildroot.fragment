@@ -370,6 +370,9 @@ BR2_PACKAGE_CRYPTSETUP=y
 BR2_PACKAGE_KBD=y
 # (1.17.0) mdadm: the installer assembles another Linux's RAID arrays
 BR2_PACKAGE_MDADM=y
+# (1.19.0) FIDO2 security keys (desktop/package/libfido2, about 0.4 MB): the
+# installer opens another Linux's encrypted volume with one, as that does
+BR2_PACKAGE_LIBFIDO2=y
 
 # Developer tools: the debugger, system call and library call tracers, and
 # perf (CPU profiling with the kernel's performance counters)

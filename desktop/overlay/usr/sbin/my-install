@@ -14,7 +14,9 @@
 #      its EFI partition; a btrfs over several disks made smaller;
 #      1.17.0: key files, volume groups over several LUKS volumes, device
 #      names in encrypted/LVM systems, a RAID /usr, copies of the initramfs
-#      on the EFI partition, numbered copies, btrfs RAID5/6)
+#      on the EFI partition, numbered copies, btrfs RAID5/6; 1.19.0: a
+#      Linux on a software RAID, keys from a TPM chip, a FIDO2 security key
+#      or a USB stick)
 #   2. GPT partitions: 1 MiB "BIOS boot" (GRUB for BIOS PCs), 256 MiB EFI
 #      system partition (GRUB for UEFI PCs), the rest ext4 for the system
 #   3. copies the root filesystem (everything that runs from RAM now) and the
@@ -67,6 +69,7 @@ die() {
 	echo "Details: $LOG"
 	umount "$T/boot/efi" "$T/dev" "$T" 2>/dev/null
 	cryptsetup close "$CRYPT_NAME" 2>/dev/null
+	for _m in ${VOL_MDS:-}; do mdadm --stop "$_m" >>"$LOG" 2>&1; done
 	quit
 }
 
@@ -103,12 +106,13 @@ echo
 # --- 1. Pick a disk ------------------------------------------------------------
 
 # Every block device in /sys/block is a candidate, except RAM disks, loop
-# devices, CD/DVD drives and floppies.
+# devices, CD/DVD drives, floppies and (1.19.0) software RAIDs and device
+# mapper volumes somebody opened: those are on disks, not disks.
 n=0
 DISKS=""
 for d in /sys/block/*; do
 	name=${d##*/}
-	case "$name" in loop*|ram*|zram*|sr*|fd*) continue ;; esac
+	case "$name" in loop*|ram*|zram*|sr*|fd*|md*|dm-*) continue ;; esac
 	[ "$(cat "$d/ro" 2>/dev/null)" = 1 ] && continue
 	sectors=$(cat "$d/size")
 	gb=$((sectors / 2097152))        # 512-byte sectors -> GiB
@@ -395,6 +399,7 @@ conv_devprefix() {
 	fi
 	_x=""
 	case "$2" in
+	*:md|*:md:*) _x=$(conv_pre_md "$1" "${2%%:*}") ;;
 	*:luks) _x=$(conv_pre_luks "$1" "${2%%:*}" "$3") ;;
 	*:luks:*|*:lvm:*) _x=$(conv_pre_lvm "$1" "${2##*:}" "$3") ;;
 	esac
@@ -431,6 +436,22 @@ conv_pre_crypt() {
 conv_pre_luks() {
 	_d=$(conv_rootdev "$1" "$3")
 	case "$_d" in /dev/mapper/*) conv_pre_crypt "$1" "${_d#/dev/mapper/}" "$2" ;; esac
+}
+
+# (1.19.0) A Linux on a software RAID with partition $2 of this disk in it
+# (mounted at $1): its mdadm.conf lists the devices of that very array (by
+# its UUID; ARRAY ... UUID=... devices=/dev/sda4,/dev/sdb3) and exactly one
+# of them has this partition's number: so in that system it is this disk.
+# (Both disks of a RAID1 usually have the same numbers: then this shows
+# nothing.)
+conv_pre_md() {
+	_mu=$(mdadm --examine --export "$P$2" 2>/dev/null | sed -n 's/^MD_UUID=//p')
+	[ -n "$_mu" ] || return 0
+	_mdv=$(for _x in /etc/mdadm/mdadm.conf /etc/mdadm.conf; do
+		_y=$(img_inroot "$1" "$_x") && [ -f "$1$_y" ] && md_conf "$1$_y"
+	done | awk -v u="$_mu" 'tolower($2) == tolower(u) { print $3 }' | tr ',' '\n' | grep -x -E "$CONV_NAMERE$2" | sort -u)
+	[ "$(printf '%s\n' "$_mdv" | grep -c .)" = 1 ] && printf '%s\n' "${_mdv%$2}"
+	return 0
 }
 
 # (1.17.0) A Linux in LVM logical volume $2 (VG/LV; filesystem $3, mounted
@@ -501,7 +522,8 @@ conv_files() {
 	_gl=$(cd "$1" 2>/dev/null && ls -d etc/dracut.conf.d/*.conf boot/loader/entries/*.conf \
 		loader/entries/*.conf 2>/dev/null | sed 's#^#/#')
 	for _f in /etc/fstab /etc/crypttab /etc/default/grub /etc/initramfs-tools/conf.d/resume \
-		/etc/uswsusp.conf /etc/dracut.conf /etc/kernel/cmdline /etc/sysconfig/bootloader $_gl $2; do
+		/etc/uswsusp.conf /etc/dracut.conf /etc/kernel/cmdline /etc/sysconfig/bootloader \
+		/etc/mdadm/mdadm.conf /etc/mdadm.conf $_gl $2; do
 		[ -f "$1$_f" ] && printf '%s\n' "$_f"
 	done
 	return 0
@@ -596,7 +618,8 @@ conv_scan() {
 	_pre=$(conv_devprefix "$1" "$2" "$3" "$5")
 	# (1.14.0) also where distros keep the resume (hibernation) device and the
 	# kernel command line: initramfs-tools, uswsusp, dracut, kernel-install,
-	# systemd-boot entries, openSUSE's bootloader file (conv_files)
+	# systemd-boot entries, openSUSE's bootloader file (conv_files); (1.19.0)
+	# mdadm.conf (DEVICE and devices=)
 	for _f in $(conv_files "$1" "$5"); do
 		_pu=-; _p=-; _h=-
 		grep -q -e "$4" -e "$_up" "$1$_f" && _pu=partuuid
@@ -613,10 +636,12 @@ conv_scan() {
 # (1.14.0) Is file $1 (path in the other system, maybe with a subvolume in
 # front) one whose settings an initramfs embeds (initramfs-tools' resume,
 # uswsusp, dracut; 1.15.0: crypttab, which initramfs-tools and dracut copy
-# in)? Then the start-up image has to be made again there (img_rebuild).
+# in; 1.19.0: mdadm.conf, too)? Then the start-up image has to be made again
+# there (img_rebuild).
 conv_isimg() {
 	case "$1" in
-	*/etc/initramfs-tools/conf.d/*|*/etc/uswsusp.conf|*/etc/dracut.conf|*/etc/dracut.conf.d/*|*/etc/crypttab) return 0 ;;
+	*/etc/initramfs-tools/conf.d/*|*/etc/uswsusp.conf|*/etc/dracut.conf|*/etc/dracut.conf.d/*|*/etc/crypttab|\
+	*/etc/mdadm/mdadm.conf|*/etc/mdadm.conf) return 0 ;;
 	esac
 	return 1
 }
@@ -675,7 +700,9 @@ conv_apply() {
 # it, as before 1.16.0). The lists (CONV_FIX, CONV_NAMES) and the files
 # below name a volume "N" (partition N of this disk), "N:luks" (the
 # filesystem in the LUKS volume on partition N), "N:luks:VG/LV" (an LVM
-# logical volume in it) or "N:lvm:VG/LV" (LVM on partition N itself). The
+# logical volume in it) or "N:lvm:VG/LV" (LVM on partition N itself);
+# (1.19.0) with ":md" after the number ("N:md", "N:md:luks", "N:md:lvm:VG/LV")
+# the same on the software RAID that partition N is a part of. The
 # passphrases stay in the installer's memory only (OTHER_PASS_ and the LUKS
 # UUID), for opening the volumes again after partitioning (conv_fix) and at
 # the end (img_rebuild); never on a command line or in a file.
@@ -683,23 +710,222 @@ LVM_SUPPRESS_FD_WARNINGS=1
 export LVM_SUPPRESS_FD_WARNINGS
 VOL_VGS=""                     # the volume groups my-install switched on (vol_vg_on)
 VOL_DEV=""                     # vol_open's result
+LUKS_TOKEN=/usr/lib/my-distro/luks-token    # (1.19.0) keys from a TPM chip or a FIDO2 key
 
 # A volume's name for messages: /dev/sda4, "/dev/sda4 (encrypted)",
-# "/dev/sda4 (encrypted, LVM vg/root)", "/dev/sda4 (LVM vg/root)"
+# "/dev/sda4 (encrypted, LVM vg/root)", "/dev/sda4 (LVM vg/root)", (1.19.0)
+# "/dev/sda4 (RAID)", "/dev/sda4 (RAID, encrypted)", ...
 vol_label() {
-	case "$1" in
-	*:luks:*) printf '%s\n' "$P${1%%:*} (encrypted, LVM ${1#*:luks:})" ;;
-	*:luks) printf '%s\n' "$P${1%%:*} (encrypted)" ;;
-	*:lvm:*) printf '%s\n' "$P${1%%:*} (LVM ${1#*:lvm:})" ;;
-	*) printf '%s\n' "$P$1" ;;
+	case "$1" in *:*) _vt=${1#*:} ;; *) _vt="" ;; esac
+	_vr=""
+	case "$_vt" in md|md:*) _vr=RAID; _vt=${_vt#md}; _vt=${_vt#:} ;; esac
+	case "$_vt" in
+	luks:*) _vt="encrypted, LVM ${_vt#luks:}" ;;
+	luks) _vt=encrypted ;;
+	lvm:*) _vt="LVM ${_vt#lvm:}" ;;
 	esac
+	[ -n "$_vr" ] && _vt="$_vr${_vt:+, $_vt}"
+	printf '%s\n' "$P${1%%:*}${_vt:+ ($_vt)}"
 }
 
 # The same for each /dev/sda4:luks:vg/root (and the like) in the text on stdin
 vol_human() {
-	sed -e 's#\(/dev/[^ :]*\):luks:\([^ :]*\)#\1 (encrypted, LVM \2)#g' \
+	sed -e 's#\(/dev/[^ :]*\):md:luks:\([^ :]*\)#\1 (RAID, encrypted, LVM \2)#g' \
+		-e 's#\(/dev/[^ :]*\):md:lvm:\([^ :]*\)#\1 (RAID, LVM \2)#g' \
+		-e 's#\(/dev/[^ :]*\):md:luks#\1 (RAID, encrypted)#g' \
+		-e 's#\(/dev/[^ :]*\):md\([ :]\|$\)#\1 (RAID)\2#g' \
+		-e 's#\(/dev/[^ :]*\):luks:\([^ :]*\)#\1 (encrypted, LVM \2)#g' \
 		-e 's#\(/dev/[^ :]*\):lvm:\([^ :]*\)#\1 (LVM \2)#g' \
 		-e 's#\(/dev/[^ :]*\):luks#\1 (encrypted)#g'
+}
+
+# --- (1.19.0) Software RAID (Linux md, mdadm) ---------------------------------------
+# An array that a partition of this disk is a part of is put together to
+# look at the Linux on it, and stopped again afterwards. Only when all its
+# disks are here: mdadm --examine finds as many members as it has (and its
+# spares), it is assembled without --run, and one that mdadm --detail calls
+# degraded is stopped again, so nothing is ever written to a RAID without
+# all its copies. It starts "auto-read-only" (start_ro): until my-install
+# changes a file on it, nothing is written to its disks, not even its own
+# records. An array that runs already is used if it isn't degraded, and
+# left running.
+VOL_MDS=""                     # the arrays my-install put together (md_start)
+MD_DEV=""                      # md_start's result
+MD_WHY=""                      # why an array isn't there, for the messages
+
+# The arrays whose parts are found here, a line each:
+# "UUID PARTS DEVICE,DEVICE NAME" (PARTS: how many it has, with its spares;
+# NAME: /dev/md/NAME or /dev/mdN from its own records, or "-")
+md_list() {
+	mdadm --examine --scan --verbose --config=partitions 2>>"$LOG" | awk '
+		/^ARRAY/ { u = ""; n = 0; m = "-"; if ($2 ~ /^\/dev\/md[A-Za-z0-9_.\/-]*$/) m = $2
+			for (i = 2; i <= NF; i++) { if ($i ~ /^UUID=/) u = substr($i, 6); if ($i ~ /^num-devices=/) n = substr($i, 13) + 0 } }
+		/^[ \t]+.*devices=/ { d = $0; sub(/.*devices=/, "", d); s = 0
+			for (i = 1; i <= NF; i++) if ($i ~ /^spares=/) s = substr($i, 8) + 0
+			if (u ~ /^[0-9a-fA-F:]+$/) print u, n + s, d, m
+			u = "" }'
+}
+
+# The arrays in the mdadm.conf $1: "NAME UUID DEVICES" ("-": not given); an
+# entry goes on in lines that start with a blank
+md_conf() {
+	awk 'function out() { if (e != "") print m, u, d; e = "" }
+		/^[ \t]*#/ { next }
+		/^[^ \t]/ { out(); m = u = d = "-"; if (toupper($1) == "ARRAY") { e = 1; if ($2 ~ /^\//) m = $2 } }
+		e != "" { for (i = 1; i <= NF; i++) { k = tolower($i); if (k ~ /^uuid=/) u = substr($i, 6); if (k ~ /^devices=/) d = substr($i, 9) } }
+		END { out() }' "$1"
+}
+
+# /dev/md/0 and /dev/md0 are the same name
+md_canon() {
+	case "$1" in
+	/dev/md/*[!0-9]*) printf '%s\n' "$1" ;;
+	/dev/md/?*) printf '/dev/md%s\n' "${1#/dev/md/}" ;;
+	*) printf '%s\n' "$1" ;;
+	esac
+}
+
+# The running array with UUID $1: its device
+md_running() {
+	for _mr in /sys/block/md*/md; do
+		[ -d "$_mr" ] || continue
+		_mr=${_mr%/md}; _mr=/dev/${_mr##*/}
+		mdadm --detail --export "$_mr" 2>/dev/null | grep -q -i -x "MD_UUID=$1" && { printf '%s\n' "$_mr"; return 0; }
+	done
+	return 1
+}
+
+# The running array that partition $1 is a part of: its device
+md_dev() {
+	for _mh in "/sys/class/block/${1##*/}"/holders/md*; do
+		[ -e "$_mh" ] || continue
+		case "$(cat "$_mh/md/array_state" 2>/dev/null)" in ''|clear|inactive) continue ;; esac
+		printf '/dev/%s\n' "${_mh##*/}"
+		return 0
+	done
+	return 1
+}
+
+# What the RAID of partition $1 is, for the messages: 'RAID1 of 2 disks,
+# "myhost:0"' (its name is from the disk: only harmless characters)
+md_desc() {
+	mdadm --examine --export "$1" 2>/dev/null | tr -c -d 'A-Za-z0-9_.:=\n-' | awk -F= '
+		$1 == "MD_LEVEL" { l = toupper($2) } $1 == "MD_DEVICES" { n = $2 } $1 == "MD_NAME" { m = $2 }
+		END { print (l == "" ? "RAID" : l) (n == "" ? "" : " of " n " disks") (m == "" ? "" : ", \"" m "\"") }'
+}
+
+# Puts the array of a md_list line ($1 to $4) together: MD_DEV; by the name
+# it has in its own system if that is free here (its initramfs tool looks
+# for it). Else 1 and MD_WHY.
+md_start() {
+	MD_DEV=$(md_running "$1")
+	if [ -n "$MD_DEV" ]; then
+		mdadm --detail "$MD_DEV" 2>>"$LOG" | grep -q -i 'state :.*degraded' || return 0
+		MD_WHY="its software RAID $1 runs without all its disks"
+		MD_DEV=""
+		return 1
+	fi
+	if [ "$(printf '%s' "$3" | tr , '\n' | grep -c .)" != "$2" ]; then
+		MD_WHY="not all disks of its software RAID $1 are here, so it is not put together"
+		return 1
+	fi
+	_mn=$(md_canon "$4")
+	_mi=1
+	case "$_mn" in
+	/dev/md/*/*) _mn="" ;;
+	/dev/md[0-9]*|/dev/md/[A-Za-z0-9_]*) [ -e "$_mn" ] && _mn="" ;;
+	*) _mn="" ;;
+	esac
+	while [ -z "$_mn" ]; do
+		_mn=/dev/md/my-install-$_mi
+		[ -e "$_mn" ] && _mn=""
+		_mi=$((_mi + 1))
+	done
+	echo "+ mdadm --assemble $_mn --uuid=$1 (all $2 disks there)" >>"$LOG"
+	_mro=$(cat /sys/module/md_mod/parameters/start_ro 2>/dev/null)
+	echo 1 2>/dev/null >/sys/module/md_mod/parameters/start_ro
+	mdadm --assemble --config=partitions "$_mn" --uuid="$1" >>"$LOG" 2>&1
+	_mrc=$?
+	[ -n "$_mro" ] && echo "$_mro" 2>/dev/null >/sys/module/md_mod/parameters/start_ro
+	udevadm settle --timeout=30 2>/dev/null
+	MD_DEV=$(md_running "$1")
+	if [ "$_mrc" = 0 ] && [ -b "$MD_DEV" ] &&
+	   ! mdadm --detail "$MD_DEV" 2>>"$LOG" | grep -q -i 'state :.*degraded'; then
+		VOL_MDS="$VOL_MDS $MD_DEV"
+		return 0
+	fi
+	# (an array it left half put together, inactive)
+	mdadm --stop "$_mn" >>"$LOG" 2>&1
+	MD_WHY="its software RAID $1 could not be put together (are all its disks there?)"
+	MD_DEV=""
+	return 1
+}
+
+# Is there mdadm and the md driver?
+md_can() {
+	command -v mdadm >/dev/null 2>&1 && [ -e /proc/mdstat ] && return 0
+	MD_WHY="this live system can't put a software RAID (mdadm) together: it has no mdadm or md driver"
+	return 1
+}
+
+# Every array with a part on this disk put together (or that runs already).
+# "PARTITION WHY" of those that can't be: /tmp/my-install-md.why
+md_all() {
+	: >/tmp/my-install-md.why
+	_mm=$(for _mq in "$P"[0-9]*; do
+		[ "$(blkid -p -s TYPE -o value "$_mq" 2>/dev/null)" = linux_raid_member ] && echo "$_mq"
+	done)
+	[ -n "$_mm" ] || return 0
+	if ! md_can; then
+		for _mq in $_mm; do echo "$_mq $MD_WHY"; done >/tmp/my-install-md.why
+		echo "+ software RAID: $MD_WHY" >>"$LOG"
+		return 0
+	fi
+	md_list >/tmp/my-install-md.list
+	cat /tmp/my-install-md.list >>"$LOG"
+	while read -r _mu _mdn _mdv _mdm; do
+		_ms=""
+		for _mq in $(printf '%s' "$_mdv" | tr , ' '); do
+			printf '%s\n' "$_mm" | grep -q -x -F "$_mq" && _ms="$_ms $_mq"
+		done
+		[ -n "$_ms" ] || continue
+		md_start "$_mu" "$_mdn" "$_mdv" "$_mdm" </dev/null && continue
+		echo "+ software RAID: $MD_WHY" >>"$LOG"
+		for _mq in $_ms; do echo "$_mq $MD_WHY"; done >>/tmp/my-install-md.why
+	done </tmp/my-install-md.list
+	rm -f /tmp/my-install-md.list
+}
+
+# Why the RAID of partition $1 is not there (md_all)
+md_why() {
+	_mw=$(awk -v p="$1" '$1 == p { sub(/^[^ ]* /, ""); print; exit }' /tmp/my-install-md.why 2>/dev/null)
+	printf '%s\n' "${_mw:-its software RAID was not found}"
+}
+
+# The arrays my-install put together stopped again
+md_off() {
+	for _ms in $VOL_MDS; do
+		echo "+ mdadm --stop $_ms" >>"$LOG"
+		# (udev may still look at it)
+		for _ in 1 2 3 4 5; do
+			udevadm settle --timeout=30 2>/dev/null
+			mdadm --stop "$_ms" >>"$LOG" 2>&1 && break
+			sleep 1
+		done
+	done
+	VOL_MDS=""
+	# (their names, where no udev rule takes them away)
+	for _ms in /dev/md/*; do [ -L "$_ms" ] && [ ! -e "$_ms" ] && rm -f "$_ms"; done
+	return 0
+}
+
+# The device that volume $1 begins with: its partition, or the array that
+# partition is a part of (when it runs)
+vol_base() {
+	case "$1" in
+	*:md|*:md:*) md_dev "$P${1%%:*}" ;;
+	*) printf '%s\n' "$P${1%%:*}" ;;
+	esac
 }
 
 # The passphrase typed for the LUKS volume on device $1 (exit 1: none)
@@ -773,7 +999,8 @@ vol_luks_open() {
 # (1.17.0) A volume group over several LUKS volumes: VOL_VGMAP has a line
 # "VG LUKS-UUID..." for each (conv_scan_vgs), the LUKS volumes on this
 # disk its physical volumes are in. vol_vgluks prints the UUIDs for VG $1,
-# vol_luksdev the partition of this disk with LUKS UUID $1.
+# vol_luksdev the partition of this disk (1.19.0: or the RAID on it) with
+# LUKS UUID $1.
 VOL_VGMAP=""
 VOL_XCRYPTS=""                 # the other LUKS volumes vol_open opened for a volume group
 vol_vgluks() {
@@ -783,6 +1010,7 @@ vol_luksdev() {
 	for _ld2 in "$P"[0-9]*; do
 		[ -b "$_ld2" ] || continue
 		case "${_ld2#"$P"}" in *[!0-9]*) continue ;; esac
+		_ld3=$(md_dev "$_ld2") && _ld2=$_ld3
 		[ "$(cryptsetup luksUUID "$_ld2" 2>/dev/null)" = "$1" ] && { printf '%s\n' "$_ld2"; return 0; }
 	done
 	return 1
@@ -820,11 +1048,14 @@ vol_lvdev() {
 
 # Volume $1 (see above) made ready, a LUKS one as /dev/mapper/$2:
 # VOL_DEV is its device. (1.17.0) A volume group over several LUKS volumes
-# (VOL_VGMAP): the others opened too, as luks-UUID (VOL_XCRYPTS).
+# (VOL_VGMAP): the others opened too, as luks-UUID (VOL_XCRYPTS). (1.19.0)
+# On a software RAID: this disk's arrays put together first (md_all).
 vol_open() {
 	VOL_DEV=""
 	VOL_XCRYPTS=""
-	_vd=$P${1%%:*}
+	case "$1" in *:md|*:md:*) md_all ;; esac
+	_vb=$(vol_base "$1") || { echo "+ $1: $(md_why "$P${1%%:*}")" >>"$LOG"; return 1; }
+	_vd=$_vb
 	case "$1" in
 	*:luks|*:luks:*)
 		[ -b "/dev/mapper/$2" ] || vol_luks_open "$_vd" "$2" || return 1
@@ -837,9 +1068,9 @@ vol_open() {
 		case "$1" in *:luks:*) _vo=ours ;; esac
 		for _vx in $(vol_vgluks "${_vg%%/*}"); do
 			_vxd=$(vol_luksdev "$_vx") || { echo "+ no LUKS volume $_vx on $DISK (volume group ${_vg%%/*})" >>"$LOG"; return 1; }
-			[ "$_vxd" = "$P${1%%:*}" ] && continue
+			[ "$_vxd" = "$_vb" ] && continue
 			[ -b "/dev/mapper/luks-$_vx" ] && continue
-			vol_luks_open "$_vxd" "luks-$_vx" - "$P${1%%:*}" || return 1
+			vol_luks_open "$_vxd" "luks-$_vx" - "$_vb" || return 1
 			VOL_XCRYPTS="$VOL_XCRYPTS luks-$_vx"
 			_vo=ours
 		done
@@ -851,7 +1082,7 @@ vol_open() {
 }
 
 # And closed again (its volume group off, its LUKS volume $2 and the others
-# vol_open opened closed)
+# vol_open opened closed; 1.19.0: its RAIDs stopped)
 vol_close() {
 	case "$1" in *:*:*/*) _vg=${1##*:}; vol_vg_off "${_vg%%/*}" ;; esac
 	case "$1" in
@@ -866,6 +1097,7 @@ vol_close() {
 		cryptsetup close "$_vx" >>"$LOG" 2>&1
 	done
 	VOL_XCRYPTS=""
+	case "$1" in *:md|*:md:*) md_off ;; esac
 	return 0
 }
 
@@ -958,7 +1190,9 @@ img_fstab() {
 # The device here for fstab's DEVICE $1 (UUID=, PARTUUID=, LABEL=,
 # PARTLABEL=, /dev/disk/by-*/, or /dev/NAMEN when that system's name for
 # this disk is $2, see conv_devprefix; "-": unknown; 1.16.0: /dev/mapper/NAME
-# and /dev/VG/LV that are open here). Exactly one device or it fails.
+# and /dev/VG/LV that are open here; 1.19.0: /dev/disk/by-id/, and a software
+# RAID that runs here, by its name /dev/mdN or /dev/md/NAME in the system
+# whose root directory is $3). Exactly one device or it fails.
 img_dev() {
 	_s=$(printf '%s' "$1" | tr -d '"')
 	case "$_s" in
@@ -967,7 +1201,14 @@ img_dev() {
 	/dev/disk/by-partuuid/*) _s=PARTUUID=${_s##*/} ;;
 	/dev/disk/by-label/*) _s=LABEL=${_s##*/} ;;
 	/dev/disk/by-partlabel/*) _s=PARTLABEL=${_s##*/} ;;
+	/dev/disk/by-id/md-uuid-*) md_running "${_s#/dev/disk/by-id/md-uuid-}"; return ;;
+	/dev/disk/by-id/*)
+		# (from the hardware's serial number: the same in every system)
+		[ -b "$_s" ] || return 1
+		readlink -f "$_s"
+		return 0 ;;
 	/dev/disk/*) return 1 ;;
+	/dev/md[0-9]*|/dev/md/*) img_mddev "$_s" "${3:-}"; return ;;
 	/dev/mapper/*|/dev/*/*)
 		# (1.16.0) an opened LUKS volume or an LVM logical volume (/dev/VG/LV:
 		# by LVM's own name for it, when udev made no link)
@@ -995,6 +1236,20 @@ img_dev() {
 	printf '%s\n' "$_dd"
 }
 
+# (1.19.0) The running array that the system at $2 calls $1 (/dev/md0,
+# /dev/md/NAME): the one with the UUID that its mdadm.conf gives that name,
+# else the one whose own records have the name (exactly one)
+img_mddev() {
+	_mc=$(md_canon "$1")
+	_mu=$(for _x in /etc/mdadm/mdadm.conf /etc/mdadm.conf; do
+		_y=$(img_inroot "$2" "$_x") && [ -f "$2$_y" ] && md_conf "$2$_y"
+	done | while read -r _y _x _; do [ "$(md_canon "$_y")" = "$_mc" ] && [ "$_x" != - ] && printf '%s\n' "$_x"; done | sort -u)
+	if [ -z "$_mu" ] && command -v mdadm >/dev/null 2>&1; then
+		_mu=$(md_list | while read -r _x _ _ _y; do [ "$(md_canon "$_y")" = "$_mc" ] && printf '%s\n' "$_x"; done)
+	fi
+	[ "$(printf '%s\n' "$_mu" | grep -c .)" = 1 ] && md_running "$_mu"
+}
+
 # (1.16.0) Are $1 and $2 the same block device (device numbers)?
 img_same() {
 	[ -b "$1" ] && [ -b "$2" ] || return 1
@@ -1007,7 +1262,7 @@ img_same() {
 img_cryptname() {
 	_ct=$(img_inroot "$1" /etc/crypttab) && [ -f "$1$_ct" ] || return 0
 	_cx=$(awk '$1 !~ /^#/ && NF >= 2 { print $1, $2 }' "$1$_ct" | while read -r _cn _cs; do
-		if img_same "$(img_dev "$_cs" "$3")" "$2"; then printf '%s\n' "$_cn"; break; fi
+		if img_same "$(img_dev "$_cs" "$3" "$1")" "$2"; then printf '%s\n' "$_cn"; break; fi
 	done)
 	if [ -z "$_cx" ]; then
 		case "$4" in
@@ -1071,7 +1326,7 @@ img_rebuild() (
 	# "5:lvm:vg/root"), the LUKS volumes and volume groups it opened, its EFI
 	# partitions, where its tool may add files
 	_part=${1%%:*}; _vspec=${1#"$P"}; _crypts=""; VOL_VGS=""; _esps=""; _list=""; _extra=""; _watch=""
-	_mds=""; _mdwhy=""; _xcrypts=""; _novarwhy=""; _stale=""
+	VOL_MDS=""; _mdwhy=""; _xcrypts=""; _novarwhy=""; _stale=""
 	img_fail() {
 		echo "+ initramfs of $_dev: not made again: $*" >>"$LOG"
 		echo "$_dev fail: $*" >>/tmp/my-install-convert.rebuilt
@@ -1125,10 +1380,7 @@ $_mnts"
 			echo "+ cryptsetup close $_c" >>"$LOG"
 			cryptsetup close "$_c" >>"$LOG" 2>&1
 		done
-		for _m in $_mds; do
-			echo "+ mdadm --stop $_m" >>"$LOG"
-			mdadm --stop "$_m" >>"$LOG" 2>&1
-		done
+		md_off
 		rm -f /tmp/my-install-img-stub /tmp/my-install-img-before /tmp/my-install-img-l /tmp/my-install-img-crypttab
 	}
 	trap img_cleanup EXIT
@@ -1147,7 +1399,7 @@ $_mnts"
 		[ -n "$_ct" ] && while read -r _cn _cs _ck; do
 			case "$_cn" in ''|*[!A-Za-z0-9_.+-]*) continue ;; esac
 			[ -e "/dev/mapper/$_cn" ] && continue
-			_cd=$(img_dev "$_cs" "$_pre") || continue
+			_cd=$(img_dev "$_cs" "$_pre" "$R") || continue
 			cryptsetup isLuks "$_cd" 2>/dev/null || continue
 			_kf=-
 			case "$_ck" in
@@ -1156,7 +1408,7 @@ $_mnts"
 			esac
 			vol_luks_open "$_cd" "$_cn" "$_kf" "$_part" && _crypts="$_cn $_crypts"
 		done </tmp/my-install-img-crypttab
-		for _pv in $(for _c in $_crypts; do echo "/dev/mapper/$_c"; done) $(ls -d "$P"[0-9]* 2>/dev/null) $_mds; do
+		for _pv in $(for _c in $_crypts; do echo "/dev/mapper/$_c"; done) $(ls -d "$P"[0-9]* 2>/dev/null) $VOL_MDS; do
 			[ "$(blkid -p -s TYPE -o value "$_pv" 2>/dev/null)" = LVM2_member ] || continue
 			_g=$(lvm pvs --noheadings -o vg_name "$_pv" 2>>"$LOG" | tr -d ' ')
 			[ -n "$_g" ] || continue
@@ -1166,61 +1418,27 @@ $_mnts"
 	}
 
 	# (1.17.0) software RAID (Linux md, mdadm): the arrays with a member on
-	# this disk, or named in its mdadm.conf, assembled only when all their
-	# disks are there (mdadm --examine finds as many members as the array
-	# has, it is assembled without --run, and one that mdadm --detail calls
-	# degraded is stopped again: nothing is written to a RAID without all
-	# its copies); stopped again at the end (_mds). Needs mdadm and the kernel's md driver here; without
-	# them _mdwhy says so.
+	# this disk, or named in its mdadm.conf, put together (md_start: only
+	# with all their disks); stopped again at the end. Needs mdadm and the
+	# kernel's md driver here; without them _mdwhy says so.
 	img_md() {
-		_mdm=$(for _p in "$P"[0-9]*; do
-			[ "$(blkid -p -s TYPE -o value "$_p" 2>/dev/null)" = linux_raid_member ] && echo "$_p"
-		done)
 		_mdc=""
 		for _x in /etc/mdadm/mdadm.conf /etc/mdadm.conf; do
 			_y=$(img_inroot "$R" "$_x") && [ -f "$R$_y" ] && _mdc="$_mdc $R$_y"
 		done
-		[ -n "$_mdm" ] || [ -n "$_mdc" ] || return 0
-		if ! command -v mdadm >/dev/null 2>&1 || [ ! -e /proc/mdstat ]; then
-			_mdwhy="this live system can't put a software RAID (mdadm) together: it has no mdadm or md driver"
-			echo "+ software RAID: $_mdwhy" >>"$LOG"
-			return 0
-		fi
-		# "UUID MEMBERS A,B" of each array mdadm finds here (MEMBERS: how
-		# many it has)
-		mdadm --examine --scan --verbose --config=partitions 2>>"$LOG" | awk '
-			/^ARRAY/ { u = ""; n = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^UUID=/) u = substr($i, 6); if ($i ~ /^num-devices=/) n = substr($i, 13) + 0 } }
-			/^[ \t]+devices=/ { d = $0; sub(/.*devices=/, "", d); if (u != "") print u, n, d; u = "" }' >/tmp/my-install-img-md
-		cat /tmp/my-install-img-md >>"$LOG"
-		_mdi=0
-		while read -r _mu _mdn _mdv; do
-			case "$_mu" in ''|*[!0-9a-fA-F:]*) continue ;; esac
-			_ours=0
-			for _p in $(printf '%s' "$_mdv" | tr , ' '); do
-				printf '%s\n' "$_mdm" | grep -q -x -F "$_p" && _ours=1
+		md_all
+		[ -s /tmp/my-install-md.why ] && _mdwhy=$(tail -n 1 /tmp/my-install-md.why | sed 's/^[^ ]* //')
+		[ -n "$_mdc" ] || return 0
+		md_can || { _mdwhy=$MD_WHY; echo "+ software RAID: $_mdwhy" >>"$LOG"; return 0; }
+		md_list >/tmp/my-install-img-md
+		while read -r _mu _mdn _mdv _mdm; do
+			for _x in $_mdc; do
+				grep -v '^[[:space:]]*#' "$_x" | grep -q -i "UUID=$_mu" || continue
+				md_start "$_mu" "$_mdn" "$_mdv" "$_mdm" </dev/null || _mdwhy=$MD_WHY
+				break
 			done
-			for _x in $_mdc; do grep -v '^[[:space:]]*#' "$_x" | grep -q -i "UUID=$_mu" && _ours=1; done
-			[ "$_ours" = 1 ] || continue
-			# (already running here: left as it is)
-			mdadm --detail --scan 2>/dev/null | grep -q -i "UUID=$_mu" && continue
-			if [ "$(printf '%s' "$_mdv" | tr , '\n' | grep -c .)" != "$_mdn" ]; then
-				_mdwhy="not all disks of its software RAID $_mu are here, so it is not put together"
-				continue
-			fi
-			_mdi=$((_mdi + 1))
-			_mn=/dev/md/my-install-$_mdi
-			echo "+ mdadm --assemble $_mn --uuid=$_mu (all $_mdn disks there)" >>"$LOG"
-			if mdadm --assemble --config=partitions "$_mn" --uuid="$_mu" >>"$LOG" 2>&1 &&
-			   ! mdadm --detail "$_mn" 2>>"$LOG" | grep -q -i 'state :.*degraded'; then
-				_mds="$_mds $_mn"
-			else
-				# (an array it left half put together, inactive)
-				mdadm --stop "$_mn" >>"$LOG" 2>&1
-				_mdwhy="its software RAID $_mu could not be put together (are all its disks there?)"
-			fi
 		done </tmp/my-install-img-md
 		rm -f /tmp/my-install-img-md
-		udevadm settle --timeout=30 2>/dev/null
 		return 0
 	}
 
@@ -1285,7 +1503,14 @@ $_mnts"
 	mkdir -p "$IMG_M" || img_fail "no mount point $IMG_M"
 	# (1.16.0) its volume: a LUKS one opened as luks-UUID first (renamed
 	# below to its crypttab's name), an LVM one's volume group switched on
-	_rd=$_part; _cn0=""; _cname=""
+	_cn0=""; _cname=""
+	# (1.19.0) on a software RAID: its partition stands for the array
+	case "$_vspec" in *:md|*:md:*)
+		md_all
+		_x=$(md_dev "$_part") || img_fail "$(md_why "$_part")"
+		_part=$_x ;;
+	esac
+	_rd=$_part
 	case "$_vspec" in
 	*:luks|*:luks:*)
 		_lu=$(cryptsetup luksUUID "$_part" 2>/dev/null)
@@ -1344,7 +1569,7 @@ $_mnts"
 		_xn=$(img_cryptname "$R" "$_xd" "$_pre" "")
 		[ -n "$_xn" ] && [ "$_xn" != "$_c" ] && img_rename "$_c" "$_xn" "$_xd"
 	done
-	img_same "$(img_dev "$_spec" "$_pre")" "$_rd" ||
+	img_same "$(img_dev "$_spec" "$_pre" "$R")" "$_rd" ||
 		img_fail "its / ($_spec) is not $(vol_label "$_vspec") (elsewhere: not touched)"
 	if [ "$_fs" = btrfs ]; then
 		case ",$_opts," in
@@ -1369,15 +1594,15 @@ $_mnts"
 		case "$_mp" in /usr|/boot/efi|/efi) _ro=ro ;; *) _ro=rw ;; esac
 		_x=""
 		case ",$_opts," in
-		*,noauto,*) case ",$_opts," in *,x-systemd.automount,*) _x=$(img_dev "$_spec" "$_pre") ;; esac ;;
-		*) _x=$(img_dev "$_spec" "$_pre") ;;
+		*,noauto,*) case ",$_opts," in *,x-systemd.automount,*) _x=$(img_dev "$_spec" "$_pre" "$R") ;; esac ;;
+		*) _x=$(img_dev "$_spec" "$_pre" "$R") ;;
 		esac
 		if [ -z "$_x" ] && [ "$_unl" = 0 ]; then
 			_unl=1
 			img_unlock
 			case ",$_opts," in
-			*,noauto,*) case ",$_opts," in *,x-systemd.automount,*) _x=$(img_dev "$_spec" "$_pre") ;; esac ;;
-			*) _x=$(img_dev "$_spec" "$_pre") ;;
+			*,noauto,*) case ",$_opts," in *,x-systemd.automount,*) _x=$(img_dev "$_spec" "$_pre" "$R") ;; esac ;;
+			*) _x=$(img_dev "$_spec" "$_pre" "$R") ;;
 			esac
 		fi
 		if [ -z "$_x" ]; then
@@ -1803,6 +2028,15 @@ find_shrinkable() {
 		xfs)
 			# (1.17.0: said, so the list is not a riddle)
 			echo "  ($dev, XFS: XFS can't be made smaller, so it is not offered)" ;;
+		linux_raid_member)
+			# (1.19.0: said.) The filesystem, the array and the partitions of all
+			# its disks would have to get smaller in step; there is no way back
+			# if one of the steps fails, and mdadm's records can be at the end
+			echo "  ($dev, part of a software RAID ($(md_desc "$dev")): it is not made"
+			echo "   smaller, the partitions on all its disks would have to change with it."
+			echo "   Make room in that system, on every disk, or use another partition.)" ;;
+		*_raid_member)
+			echo "  ($dev, part of a RAID of the computer's firmware ($fs): not made smaller)" ;;
 		BitLocker)
 			echo "  ($dev, encrypted by Windows (BitLocker): it can't be made smaller from here."
 			echo "   Make room in Windows (Disk Management, Shrink Volume), then try again.)" ;;
@@ -2059,8 +2293,13 @@ conv_scan_dev() {
 # disk's LUKS volumes that are still shut (CONV_LOCKED; cryptsetup's test,
 # which opens nothing) is kept in memory for it (vol_key_set). Its crypttab
 # entry's device, where it is found here, says which volume; else each
-# shut one is tried. Not read: a key on a device of its own (/dev/...), a
-# keyscript= (a program of that system).
+# shut one is tried. (1.19.0) On a device that is not here (a USB stick):
+# noted in /tmp/my-install-keywait, for conv_keywait. A key that is a
+# device itself (/dev/disk/..., with keyfile-size=): read from it. Debian's
+# keyscript= is a program of that system, run as root there: never run
+# here; what two of its own do is done here: passdev (a file on another
+# device) and decrypt_keyctl (one passphrase for several volumes:
+# CONV_KEYCTL, conv_keyctl).
 conv_keys() {
 	[ -n "$CONV_LOCKED" ] || return 0
 	_kr=$1
@@ -2089,49 +2328,137 @@ conv_keys() {
 		esac
 	done >>/tmp/my-install-keys
 	while read -r _ksrc _kpath _kopt; do
-		case "$_kpath" in
-		/dev/*) echo "+ $(vol_label "$2"): a key on a device ($_kpath): not read here" >>"$LOG"; continue ;;
-		/*) ;;
-		*) continue ;;
+		_kscr=$(printf ',%s,' "$_kopt" | sed -n 's/.*,keyscript=\([^,]*\),.*/\1/p')
+		case "$_kscr" in
+		'') ;;
+		decrypt_keyctl|/lib/cryptsetup/scripts/decrypt_keyctl|/usr/lib/cryptsetup/scripts/decrypt_keyctl) ;;
+		passdev|/lib/cryptsetup/scripts/passdev|/usr/lib/cryptsetup/scripts/passdev)
+			# DEVICE:PATH[:SECONDS]
+			case "$_kpath" in *:?*) ;; *) continue ;; esac
+			_kv=${_kpath#*:}; _kv=${_kv%%:*}
+			_kpath="/${_kv#/}:${_kpath%%:*}"
+			_kscr="" ;;
+		*)
+			echo "+ $(vol_label "$2"): keyscript=$_kscr: not run here" >>"$LOG"
+			echo "  (The system on $(vol_label "$2") opens an encrypted volume with a program of its own"
+			echo "   (keyscript=$(printf '%s' "$_kscr" | tr -c -d 'A-Za-z0-9_./-')); my-install doesn't run that.)"
+			continue ;;
 		esac
-		case ",$_kopt," in *,keyscript=*) echo "+ $(vol_label "$2"): a keyscript: not run here" >>"$LOG"; continue ;; esac
+		case "$_kpath" in
+		/dev/random*|/dev/urandom*|/dev/zero*|/dev/null*) continue ;;    # (a new swap at every start)
+		/*) ;;
+		*) [ -n "$_kscr" ] || continue ;;
+		esac
 		# the volume it opens, when its device is found here; else each shut one
 		_kc=""
 		if [ "$_ksrc" != - ]; then
-			_kd=$(img_dev "$_ksrc" "$_kpre")
+			_kd=$(img_dev "$_ksrc" "$_kpre" "$_kr")
 			if [ -n "$_kd" ]; then
-				for _kn in $CONV_LOCKED; do img_same "$_kd" "$P$_kn" && _kc=$_kn; done
+				for _kn in $CONV_LOCKED $CONV_OPENED; do img_same "$_kd" "$(vol_base "$_kn")" && _kc=$_kn; done
 				[ -n "$_kc" ] || continue
 			fi
 		fi
+		if [ -n "$_kscr" ]; then
+			# (decrypt_keyctl: volumes with the same third field share one passphrase)
+			[ -n "$_kc" ] && CONV_KEYCTL="$CONV_KEYCTL$2|$_kpath $_kc
+"
+			continue
+		fi
+		case " $CONV_OPENED " in *" $_kc "*) [ -n "$_kc" ] && continue ;; esac
 		[ -n "$_kc" ] || _kc=$CONV_LOCKED
 		_kc2=""
-		for _kn in $_kc; do vol_haskey "$P$_kn" || _kc2="$_kc2 $_kn"; done
+		for _kn in $_kc; do vol_haskey "$(vol_base "$_kn")" || _kc2="$_kc2 $_kn"; done
 		[ -n "$_kc2" ] || continue
 		_koff=$(printf ',%s,' "$_kopt" | sed -n 's/.*,keyfile-offset=\([0-9][0-9]*\),.*/\1/p')
 		_ksz=$(printf ',%s,' "$_kopt" | sed -n 's/.*,keyfile-size=\([0-9][0-9]*\),.*/\1/p')
-		_kfmt=$(conv_key_read "$_kr" "$_kpath" "$_kpre" "${_koff:-0}" "$_ksz") || continue
+		rm -f /tmp/my-install-keymiss
+		if ! _kfmt=$(conv_key_read "$_kr" "$_kpath" "$_kpre" "${_koff:-0}" "$_ksz"); then
+			# "DEVICE PATH OPTIONS" of one that is not here
+			[ -s /tmp/my-install-keymiss ] &&
+				echo "$(cat /tmp/my-install-keymiss) ${_koff:-0} ${_ksz:--}$_kc2" >>/tmp/my-install-keywait
+			rm -f /tmp/my-install-keymiss
+			continue
+		fi
 		for _kn in $_kc2; do
-			# shellcheck disable=SC2059
-			printf "$_kfmt" | cryptsetup open --test-passphrase --key-file=- "$P$_kn" >>"$LOG" 2>&1 || continue
-			vol_key_set "$P$_kn" "$_kfmt"
-			echo "+ $P$_kn opens with the key file $_kpath of $(vol_label "$2")" >>"$LOG"
-			echo "  ($P$_kn opens with the key file $_kpath of the system on $(vol_label "$2"); my-install uses it.)"
+			conv_key_try "$_kn" "$_kfmt" || continue
+			echo "+ $(vol_label "$_kn") opens with the key file $_kpath of $(vol_label "$2")" >>"$LOG"
+			echo "  ($(vol_label "$_kn") opens with the key file $_kpath of the system on $(vol_label "$2"); my-install uses it.)"
 		done
 		_kfmt=
 	done </tmp/my-install-keys
 	rm -f /tmp/my-install-keys
 }
 
+# Does the key $2 (printf's escapes) open the LUKS volume $1? Then it is
+# kept for it (vol_key_set)
+conv_key_try() {
+	_ktd=$(vol_base "$1") || return 1
+	# shellcheck disable=SC2059
+	printf "$2" | cryptsetup open --test-passphrase --key-file=- "$_ktd" >>"$LOG" 2>&1 || return 1
+	vol_key_set "$_ktd" "$2"
+}
+
+# (1.19.0) $3 bytes ("" or "-": to its end) from byte $2 of the file or
+# device $1, printed as printf's octal escapes; fails if there are none or
+# more than 64 KB. $4: its size, for a device
+conv_key_bytes() {
+	_ksize=${4:-$(wc -c <"$1" | tr -d ' ')}
+	_kn2=$3
+	case "$_kn2" in ''|-) _kn2=$((_ksize - $2)) ;; esac
+	[ "$_kn2" -gt 0 ] && [ "$_kn2" -le 65536 ] && [ $(($2 + _kn2)) -le "$_ksize" ] || return 1
+	od -A n -v -t o1 -j "$2" -N "$_kn2" "$1" | tr -s ' \n' '  ' | sed 's/ *\([0-7][0-7]*\)/\\\1/g; s/ //g'
+}
+
+# (1.19.0) Key file $2 on the filesystem of device $1 (mount options $3, for
+# btrfs), from byte $4, $5 bytes, like conv_key_read. "-": the device's own
+# bytes. Mounted read-only for that (ext without replaying its journal); a
+# USB stick that is mounted already is read where it is. Links in it are
+# followed as in a root directory of its own (img_inroot), never out of it.
+conv_key_dev() {
+	if [ "$2" = - ]; then
+		_kbs=$(cat "/sys/class/block/${1##*/}/size" 2>/dev/null)
+		conv_key_bytes "$1" "$4" "$5" $((${_kbs:-0} * 512))
+		return
+	fi
+	_km=""
+	_kat=$(awk -v d="$1" '$1 == d { print $2; exit }' /proc/mounts)
+	if [ -n "$_kat" ]; then
+		_kat=$(printf '%b' "$_kat")
+	else
+		mkdir -p /mnt/conv-key
+		case "$(blkid -p -s TYPE -o value "$1" 2>/dev/null)" in
+		ext2|ext3|ext4) mount -o ro,noload "$1" /mnt/conv-key 2>>"$LOG" || mount -o ro "$1" /mnt/conv-key 2>>"$LOG" ;;
+		btrfs)
+			_kbo=$(printf '%s\n' "$3" | tr , '\n' | grep -E '^subvol(id)?=' | tr '\n' , | sed 's/,$//')
+			mount -t btrfs -o "ro${_kbo:+,$_kbo}" "$1" /mnt/conv-key 2>>"$LOG" ;;
+		ntfs) mount -t ntfs3 -o ro "$1" /mnt/conv-key 2>>"$LOG" ;;
+		vfat|exfat|xfs|f2fs) mount -o ro "$1" /mnt/conv-key 2>>"$LOG" ;;
+		*) false ;;
+		esac || { echo "+ key file $2: $1 could not be mounted" >>"$LOG"; return 1; }
+		_km=/mnt/conv-key
+		_kat=$_km
+	fi
+	_kok=1
+	_kx=$(img_inroot "$_kat" "$2") && [ -f "$_kat$_kx" ] && [ ! -L "$_kat$_kx" ] &&
+		conv_key_bytes "$_kat$_kx" "$4" "$5" && _kok=0
+	[ -n "$_km" ] && umount "$_km"
+	return "$_kok"
+}
+
 # (1.17.0) Key file $2 of the Linux at $1 ($3: its name for this disk, see
 # img_dev), from byte $4, $5 bytes (empty: to its end): printed as printf's
 # octal escapes of its bytes (see vol_key). PATH:DEVICE: on that device's
 # filesystem; else in it, or on the filesystem its fstab mounts in front of
-# the path (its /boot, an EFI partition), mounted read-only for that (ext
-# without replaying its journal). At most 64 KB.
+# the path (its /boot, an EFI partition), see conv_key_dev. At most 64 KB.
+# (1.19.0) /dev/...: a device's own bytes. When the device is not here but
+# its name says for sure which one it is: "DEVICE PATH OPTIONS" in
+# /tmp/my-install-keymiss.
 conv_key_read() {
 	_kp=$2; _kdv=""; _kmo=""
-	case "$_kp" in *:*) _kdv=${_kp#*:}; _kp=${_kp%%:*} ;; esac
+	case "$_kp" in
+	/dev/*) _kdv=$_kp; _kp=- ;;
+	*:*) _kdv=${_kp#*:}; _kp=${_kp%%:*} ;;
+	esac
 	if [ -z "$_kdv" ]; then
 		_kft=$(img_inroot "$1" /etc/fstab) && [ -f "$1$_kft" ] &&
 			_kmp=$(awk -v p="$_kp" '$1 !~ /^#/ && NF >= 3 && $2 ~ /^\/./ && index(p, $2 "/") == 1 && length($2) > l { l = length($2); m = $2 }
@@ -2143,36 +2470,146 @@ conv_key_read() {
 			_kp=${_kp#"$_kmp"}
 		fi
 	fi
-	_km=""
+	_kok=1
 	if [ -n "$_kdv" ]; then
-		_kdd=$(img_dev "$_kdv" "$3") || { echo "+ key file $2: its device $_kdv is not found here" >>"$LOG"; return 1; }
-		mkdir -p /mnt/conv-key
-		case "$(blkid -p -s TYPE -o value "$_kdd" 2>/dev/null)" in
-		ext2|ext3|ext4) mount -o ro,noload "$_kdd" /mnt/conv-key 2>>"$LOG" || mount -o ro "$_kdd" /mnt/conv-key 2>>"$LOG" ;;
-		btrfs)
-			_kbo=$(printf '%s\n' "$_kmo" | tr , '\n' | grep -E '^subvol(id)?=' | tr '\n' , | sed 's/,$//')
-			mount -t btrfs -o "ro${_kbo:+,$_kbo}" "$_kdd" /mnt/conv-key 2>>"$LOG" ;;
-		vfat|ext*|xfs|f2fs) mount -o ro "$_kdd" /mnt/conv-key 2>>"$LOG" ;;
-		*) false ;;
-		esac || { echo "+ key file $2: $_kdd could not be mounted" >>"$LOG"; return 1; }
-		_km=/mnt/conv-key
-		_kfile=/mnt/conv-key$_kp
+		if ! _kdd=$(img_dev "$_kdv" "$3" "$1"); then
+			echo "+ key file $2: its device $_kdv is not found here" >>"$LOG"
+			case "$(printf '%s' "$_kdv" | tr -d '"')" in
+			UUID=?*|PARTUUID=?*|LABEL=?*|PARTLABEL=?*|/dev/disk/by-*/?*)
+				printf '%s %s %s\n' "$(printf '%s' "$_kdv" | tr -d '"')" "$_kp" "${_kmo:--}" >/tmp/my-install-keymiss ;;
+			esac
+			return 1
+		fi
+		conv_key_dev "$_kdd" "$_kp" "$_kmo" "$4" "$5" && _kok=0
 	else
 		_kx=$(img_inroot "$1" "$_kp") || return 1
-		_kfile=$1$_kx
+		[ -f "$1$_kx" ] && [ ! -L "$1$_kx" ] && conv_key_bytes "$1$_kx" "$4" "$5" && _kok=0
 	fi
-	_kok=1
-	if [ -f "$_kfile" ] && [ ! -L "$_kfile" ]; then
-		_ksize=$(wc -c <"$_kfile" | tr -d ' ')
-		_kn2=${5:-$((_ksize - $4))}
-		if [ "$_kn2" -gt 0 ] && [ "$_kn2" -le 65536 ] && [ $(($4 + _kn2)) -le "$_ksize" ]; then
-			od -A n -v -t o1 -j "$4" -N "$_kn2" "$_kfile" | tr -s ' \n' '  ' | sed 's/ *\([0-7][0-7]*\)/\\\1/g; s/ //g'
-			_kok=0
-		fi
-	fi
-	[ -n "$_km" ] && umount "$_km"
 	[ "$_kok" = 0 ] || echo "+ key file $2: not there, or empty or larger than 64 KB" >>"$LOG"
 	return "$_kok"
+}
+
+# (1.19.0) LUKS volume $1, whose key file is on a device that was not here
+# (a USB stick, /tmp/my-install-keywait): tried again, and if it still isn't,
+# asks for it to be plugged in, three times at most. Returns 1 when that
+# gave no key.
+conv_keywait() {
+	grep " $1\( \|\$\)" /tmp/my-install-keywait 2>/dev/null | sort -u >/tmp/my-install-keyask
+	[ -s /tmp/my-install-keyask ] || return 1
+	conv_keywait_try "$1" && return 0
+	_wl=$(vol_label "$1")
+	_wd=$(awk '{ print $1 }' /tmp/my-install-keyask | sort -u | tr -c -d 'A-Za-z0-9_./=:\n-' | tr '\n' ' ')
+	echo
+	echo "$_wl is encrypted (LUKS). Its system opens it with a key on another device"
+	echo "(${_wd% }), such as a USB stick, which is not plugged in."
+	for _ in 1 2 3; do
+		printf "Plug it in and press Enter (or type no to go on without it): "
+		read -r _wa || return 1
+		case "$_wa" in ''|y|yes) ;; *) return 1 ;; esac
+		for _ in 1 2 3 4 5 6 7 8; do
+			udevadm settle --timeout=10 2>/dev/null
+			conv_keywait_try "$1" && return 0
+			[ "$_wf" = 1 ] && break
+			sleep 1
+		done
+		if [ "$_wf" = 1 ]; then
+			echo "It is there, but its key is missing or does not open $_wl."
+		else
+			echo "It is not found."
+		fi
+	done
+	return 1
+}
+
+# (the keys of /tmp/my-install-keyask tried on LUKS volume $1; _wf: 1 when
+# one of their devices is here)
+conv_keywait_try() {
+	_wf=0
+	while read -r _kdv _kp _kmo _koff _ksz _; do
+		_kdd=$(img_dev "$_kdv" - "") || continue
+		_wf=1
+		_kfmt=$(conv_key_dev "$_kdd" "$_kp" "$_kmo" "$_koff" "$_ksz") && conv_key_try "$1" "$_kfmt" || continue
+		_kfmt=
+		echo "+ $(vol_label "$1") opens with the key on $_kdv" >>"$LOG"
+		echo "  ($(vol_label "$1") opens with the key on $_kdv; my-install uses it.)"
+		return 0
+	done </tmp/my-install-keyask
+	return 1
+}
+
+# (1.19.0) Debian's decrypt_keyctl asks once for all volumes with the same
+# key name (the third field of crypttab): is the passphrase of another one
+# of LUKS volume $1's group known, and does it open $1?
+conv_keyctl() {
+	_yd=$(vol_base "$1") || return 1
+	for _yv in $(printf '%s' "$CONV_KEYCTL" | awk -v v="$1" '{ g[NR] = $1; w[NR] = $2; if ($2 == v) mine[$1] = 1 }
+			END { for (i = 1; i <= NR; i++) if (g[i] in mine && w[i] != v) print w[i] }' | sort -u); do
+		_yb=$(vol_base "$_yv") && _yp=$(vol_pass "$_yb") || continue
+		if printf '%s' "$_yp" | cryptsetup open --test-passphrase --key-file=- "$_yd" >>"$LOG" 2>&1; then
+			vol_pass_set "$_yd" "$_yp"
+			_yp=
+			echo "  ($(vol_label "$1") opens with the passphrase of $(vol_label "$_yv"), as in its system.)"
+			return 0
+		fi
+		_yp=
+	done
+	return 1
+}
+
+# (1.19.0) LUKS volume $1 (device $2), which its system opens with a TPM
+# chip (systemd-cryptenroll, Clevis): the key from this computer's TPM, if
+# it gives it to another system than that one (luks-token: often not); its
+# PIN asked for once if it has one (wrong ones lock a TPM). Kept like a
+# passphrase. Returns 1 when there is no key, and says why.
+conv_tpm() {
+	[ -f "$LUKS_TOKEN" ] || return 1
+	echo "Asking this computer's TPM chip for the key of $(vol_label "$1")..."
+	echo "+ luks-token $2" >>"$LOG"
+	_tk=$(python3 -I "$LUKS_TOKEN" "$2" 2>/tmp/my-install-token </dev/null)
+	_trc=$?
+	if [ "$_trc" = 4 ]; then
+		printf "It wants the PIN set for it (Enter: go on without it): "
+		read -rs _tp
+		echo
+		[ -n "$_tp" ] || return 1
+		_tk=$(printf '%s\n' "$_tp" | python3 -I "$LUKS_TOKEN" "$2" --pin 2>/tmp/my-install-token)
+		_trc=$?
+		_tp=
+	fi
+	conv_token_try "$2"
+}
+
+# (1.19.0) The same with a FIDO2 security key: asked to be plugged in.
+# fido2-assert asks for its PIN itself (on the terminal).
+conv_fido() {
+	[ -f "$LUKS_TOKEN" ] || return 1
+	echo "$(vol_label "$1") is encrypted (LUKS); its system opens it with a security key."
+	printf "Plug the key in and press Enter (or type no to go on without it): "
+	read -r _wa || return 1
+	case "$_wa" in ''|y|yes) ;; *) return 1 ;; esac
+	udevadm settle --timeout=10 2>/dev/null
+	echo "Touch the key when it blinks."
+	echo "+ luks-token $2 --fido2" >>"$LOG"
+	_tk=$(python3 -I "$LUKS_TOKEN" "$2" --fido2 2>/tmp/my-install-token </dev/null)
+	_trc=$?
+	conv_token_try "$2"
+}
+
+# (luks-token's exit code _trc and key _tk: kept for the volume on $1 if it
+# opens it)
+conv_token_try() {
+	if [ "$_trc" = 0 ] && printf '%s' "$_tk" | cryptsetup open --test-passphrase --key-file=- "$1" >>"$LOG" 2>&1; then
+		vol_pass_set "$1" "$_tk"
+		_tk=
+		rm -f /tmp/my-install-token
+		echo "It opens with that key."
+		return 0
+	fi
+	_tk=
+	sed 's/^/+ luks-token: /' /tmp/my-install-token >>"$LOG"
+	if [ -s /tmp/my-install-token ]; then sed 's/^/No key: /' /tmp/my-install-token; else echo "No key from it."; fi
+	rm -f /tmp/my-install-token
+	return 1
 }
 
 # (1.17.0) How the LUKS volume on device $1 opens besides by passphrase:
@@ -2200,39 +2637,47 @@ conv_luks_tokens() {
 # (1.16.0) The passphrase for the LUKS volume on partition $1, asked for
 # (Enter skips it; three tries) and kept in memory (vol_pass_set). (1.17.0)
 # One that its system opens with a TPM chip, a FIDO key or a smart card
-# (systemd-cryptenroll, Clevis): this live system has no plugins for those,
-# so its passphrase or recovery key is asked for if it has one, else it
-# says so. Returns 1 when it is skipped.
+# (systemd-cryptenroll, Clevis): (1.19.0) this computer's TPM or the FIDO key
+# is asked for its key first (conv_tpm, conv_fido); without one its
+# passphrase or recovery key is asked for if it has one, else it says so. Returns 1 when it is skipped.
 conv_ask_luks() {
-	_ld=$P$1
+	_lv=$1
+	_ln=$(vol_label "$1")
+	_ld=$(vol_base "$1") || return 1
 	set -- $(conv_luks_tokens "$_ld")
 	_ltt=${1:--}; _lfree=${2:-1}
 	_lhw=$(printf '%s' "$_ltt" | sed -e 's/systemd-tpm2/a TPM chip/; s/systemd-fido2/a FIDO security key/' \
 		-e 's/systemd-pkcs11/a smart card/; s/clevis/Clevis (a TPM chip or a Tang server)/; s/,/ or /g')
 	echo
+	case "$_ltt" in
+	*systemd-tpm2*|*clevis*) conv_tpm "$_lv" "$_ld" && return 0 ;;
+	esac
+	case "$_ltt" in
+	*systemd-fido2*) conv_fido "$_lv" "$_ld" && return 0 ;;
+	esac
 	if [ "$_ltt" != - ] && [ "$_lfree" = 0 ]; then
-		echo "$_ld is encrypted (LUKS) and opens only with $_lhw. This live system"
-		echo "can't use that, so it can't look in it: if another Linux in it names $P$CONV_N"
+		echo "$_ln is encrypted (LUKS) and opens only with $_lhw. This live system"
+		echo "got no key that way, so it can't look in it: if another Linux in it names $P$CONV_N"
 		echo "by its number (/dev/sda$CONV_N, its PARTUUID), change that there yourself (better: to"
 		echo "UUID=...). Or add a passphrase to it there (systemd-cryptenroll --password, or"
 		echo "cryptsetup luksAddKey) and start the installer again."
-		echo "+ $_ld: only $_ltt, not looked at" >>"$LOG"
+		echo "+ $_ln: only $_ltt, not looked at" >>"$LOG"
 		return 1
 	fi
-	echo "$_ld is encrypted (LUKS). If another Linux is in it, my-install can look in it"
+	echo "$_ln is encrypted (LUKS). If another Linux is in it, my-install can look in it"
 	echo "for files that name $P$CONV_N, change them like the others (only after your yes"
 	echo "below), and make that system's start-up image (initramfs) again at the end."
 	if [ "$_ltt" != - ]; then
-		echo "Its system opens it with $_lhw, which this live system can't use; it has a"
+		echo "Its system opens it with $_lhw, which gave no key here; it has a"
 		echo "passphrase (or a recovery key) too: type that."
 	fi
-	printf "Its passphrase for %s (Enter: skip it, nothing in it is changed): " "$_ld"
+	printf "Its passphrase for %s (Enter: skip it, nothing in it is changed): " "$_ln"
 	_t=1
 	while :; do
 		read -rs _pw
 		echo
 		if [ -z "$_pw" ]; then
-			echo "Skipped: $_ld is not looked at."
+			echo "Skipped: $_ln is not looked at."
 			return 1
 		fi
 		if printf '%s' "$_pw" | cryptsetup open --test-passphrase --key-file=- "$_ld" >>"$LOG" 2>&1; then
@@ -2242,11 +2687,11 @@ conv_ask_luks() {
 		fi
 		_pw=
 		if [ "$_t" -ge 3 ]; then
-			echo "That does not open it either: $_ld is not looked at."
+			echo "That does not open it either: $_ln is not looked at."
 			return 1
 		fi
 		_t=$((_t + 1))
-		printf "That passphrase does not open %s. Again (Enter: skip it): " "$_ld"
+		printf "That passphrase does not open %s. Again (Enter: skip it): " "$_ln"
 	done
 }
 
@@ -2258,20 +2703,23 @@ conv_ask_luks() {
 conv_unlock_known() {
 	_uo=1
 	for _un in $CONV_LOCKED; do
-		vol_pass "$P$_un" >/dev/null || vol_haskey "$P$_un" || continue
+		_ud=$(vol_base "$_un") || continue
+		vol_pass "$_ud" >/dev/null || vol_haskey "$_ud" || continue
 		CONV_LOCKED=$(for _x in $CONV_LOCKED; do [ "$_x" = "$_un" ] || printf '%s ' "$_x"; done)
 		_uo=0
-		if ! vol_luks_open "$P$_un" "my-install-check-$_un"; then
-			echo "  ($P$_un could not be opened; not looked at.)"
+		_uc=my-install-check-$(printf '%s' "$_un" | tr : -)
+		if ! vol_luks_open "$_ud" "$_uc"; then
+			echo "  ($(vol_label "$_un") could not be opened; not looked at.)"
 			continue
 		fi
-		CONV_CHECKS="$CONV_CHECKS my-install-check-$_un"
-		_ut=$(blkid -p -s TYPE -o value "/dev/mapper/my-install-check-$_un" 2>/dev/null)
-		echo "+ $P$_un (LUKS) holds: ${_ut:-nothing known}" >>"$LOG"
+		CONV_CHECKS="$CONV_CHECKS $_uc"
+		CONV_OPENED="$CONV_OPENED $_un"
+		_ut=$(blkid -p -s TYPE -o value "/dev/mapper/$_uc" 2>/dev/null)
+		echo "+ $(vol_label "$_un") (LUKS) holds: ${_ut:-nothing known}" >>"$LOG"
 		case "$_ut" in
-		LVM2_member) CONV_PVS="$CONV_PVS/dev/mapper/my-install-check-$_un $_un:luks
+		LVM2_member) CONV_PVS="$CONV_PVS/dev/mapper/$_uc $_un:luks
 " ;;
-		*) conv_scan_dev "/dev/mapper/my-install-check-$_un" "$_ut" "$_un:luks" ;;
+		*) conv_scan_dev "/dev/mapper/$_uc" "$_ut" "$_un:luks" ;;
 		esac
 	done
 	[ "$_uo" = 0 ] && conv_scan_vgs
@@ -2282,7 +2730,8 @@ conv_unlock_known() {
 # ("DEVICE SPEC" lines: /dev/sda3 3:lvm, /dev/mapper/my-install-check-2
 # 2:luks) whose physical volumes are all here now (one spread over several
 # LUKS volumes: once they are all open): each looked at once
-# (conv_check_lvm_vg, named by its first physical volume on this disk),
+# (conv_check_lvm_vg, named by its first physical volume on this disk,
+# 1.19.0: one on a RAID if there is one, so that vol_open starts that),
 # and the LUKS volumes it is in kept in VOL_VGMAP (vol_open opens them all
 # again). CONV_VGWAIT: those that are not complete.
 conv_scan_vgs() {
@@ -2305,12 +2754,13 @@ conv_scan_vgs() {
 		_gl=$(awk -v g="$_g" '$1 == g { print $2 }' /tmp/my-install-convert.pvs | sort -n)
 		_gu=""
 		for _x in $_gl; do
-			case "$_x" in *:luks) _gu="$_gu $(cryptsetup luksUUID "$P${_x%%:*}" 2>/dev/null)" ;; esac
+			case "$_x" in *:luks) _gu="$_gu $(cryptsetup luksUUID "$(vol_base "$_x")" 2>/dev/null)" ;; esac
 		done
 		[ -n "$_gu" ] && VOL_VGMAP="$VOL_VGMAP$_g$_gu
 "
 		echo "+ volume group $_g: on $(printf '%s ' $_gl)(LUKS:$_gu)" >>"$LOG"
-		conv_check_lvm_vg "$_g" "$(printf '%s\n' "$_gl" | head -n 1)"
+		_x=$(printf '%s\n' "$_gl" | grep ':md:' | head -n 1)
+		conv_check_lvm_vg "$_g" "${_x:-$(printf '%s\n' "$_gl" | head -n 1)}"
 	done
 	rm -f /tmp/my-install-convert.pvs
 }
@@ -2341,6 +2791,8 @@ conv_check_lvm_vg() {
 # asked for, one at a time (each one opened can hold the key file of
 # another); a volume group is looked at once all its physical volumes are
 # there. Everything is switched off and closed again at the end.
+# (1.19.0) A software RAID that a partition is a part of: put together
+# (md_all) and looked at like a partition, "N:md".
 conv_check_others() {
 	mkdir -p /mnt/conv-check
 	_old=$(dos_partuuid "$CONV_N")
@@ -2365,22 +2817,53 @@ conv_check_others() {
 	echo "+ conv_check_others: one disk: $CONV_ONEDISK; filesystem UUIDs:" >>"$LOG"
 	printf '%s\n' "$CONV_UUIDS" >>"$LOG"
 	CONV_LOCKED=""; CONV_PVS=""; CONV_VGDONE=" "; CONV_VGWAIT=""; CONV_CHECKS=""
+	CONV_OPENED=""; CONV_KEYCTL=""
+	: >/tmp/my-install-keywait
+	md_all
+	_mdseen=" "; _cl=""
 	for _n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
 		_fs=$(blkid -p -s TYPE -o value "$P$_n" 2>/dev/null)
 		case "$_fs" in
 		crypto_LUKS) CONV_LOCKED="$CONV_LOCKED $_n" ;;      # (1.16.0)
 		LVM2_member) CONV_PVS="$CONV_PVS$P$_n $_n:lvm
 " ;;                                                         # (1.16.0)
-		*) conv_scan_dev "$P$_n" "$_fs" "$_n" ;;
+		linux_raid_member)
+			if ! _ad=$(md_dev "$P$_n"); then
+				echo "  ($P$_n is part of a software RAID ($(md_desc "$P$_n")) that is not looked at:"
+				echo "   $(md_why "$P$_n"). If a Linux on it names $P$CONV_N by its number,"
+				echo "   change that there yourself.)"
+				continue
+			fi
+			# (two parts of one array on this disk: once)
+			case "$_mdseen" in *" $_ad "*) continue ;; esac
+			_mdseen="$_mdseen$_ad "
+			_fs=$(blkid -p -s TYPE -o value "$_ad" 2>/dev/null)
+			echo "+ $P$_n: $_ad ($(md_desc "$P$_n")) holds: ${_fs:-nothing known}" >>"$LOG"
+			case "$_fs" in
+			crypto_LUKS) CONV_LOCKED="$CONV_LOCKED $_n:md" ;;
+			LVM2_member) CONV_PVS="$CONV_PVS$_ad $_n:md:lvm
+" ;;
+			*) _cl="$_cl$_ad ${_fs:--} $_n:md
+" ;;
+			esac ;;
+		*) _cl="$_cl$P$_n ${_fs:--} $_n
+" ;;
 		esac
 	done
+	# (1.19.0: only now, when all LUKS volumes are known: a filesystem in front
+	# of them on the disk can hold their key files too)
+	printf '%s' "$_cl" >/tmp/my-install-convert.scan
+	while read -r _ad _fs _n; do
+		conv_scan_dev "$_ad" "$_fs" "$_n" </dev/null
+	done </tmp/my-install-convert.scan
+	rm -f /tmp/my-install-convert.scan
 	conv_scan_vgs
 	while [ -n "$(printf '%s' "$CONV_LOCKED" | tr -d ' ')" ]; do
 		conv_unlock_known && continue
 		set -- $CONV_LOCKED
 		_n=$1
 		CONV_LOCKED=$(for _x in $CONV_LOCKED; do [ "$_x" = "$_n" ] || printf '%s ' "$_x"; done)
-		conv_ask_luks "$_n" && CONV_LOCKED="$_n $CONV_LOCKED"
+		{ conv_keyctl "$_n" || conv_keywait "$_n" || conv_ask_luks "$_n"; } && CONV_LOCKED="$_n $CONV_LOCKED"
 	done
 	for _g in $CONV_VGWAIT; do
 		echo "  (The LVM volume group $_g is on volumes that are not all here or were not"
@@ -2391,6 +2874,8 @@ conv_check_others() {
 		cryptsetup close "$_c" >>"$LOG" 2>&1
 	done
 	CONV_CHECKS=""
+	md_off
+	rm -f /tmp/my-install-keywait /tmp/my-install-keyask
 	cat /tmp/my-install-convert.refs >>"$LOG"
 	CONV_FIX=$(grep '^fix ' /tmp/my-install-convert.refs)
 	CONV_NAMES=$(grep '^name ' /tmp/my-install-convert.refs)
@@ -2466,6 +2951,15 @@ grow) echo "(The extended partition $P$EXT_N grows over the free space after it;
 newext) echo "(A new extended partition over the free space, with my-distro's logical partitions.)" ;;
 convert)
 	conv_check_others
+	# (1.19.0) opened by somebody else (a RAID, LUKS or LVM volume on it that
+	# runs): the kernel would keep the old partition
+	_x=$(ls "/sys/class/block/${P##*/}$CONV_N/holders" 2>/dev/null | tr '\n' ' ')
+	if [ -n "$_x" ]; then
+		echo "$P$CONV_N is in use (${_x% }): something opened the volume or RAID on it."
+		echo "Close it (cryptsetup close, vgchange -an, mdadm --stop) and start the"
+		echo "installer again. Nothing was changed."
+		quit
+	fi
 	echo "All four partition slots of the MBR are taken, so $P$CONV_N becomes a logical"
 	echo "partition: a new extended partition (slot $CONV_N) spans it and the free space"
 	echo "after it, and my-distro gets logical partitions after it. Only the partition"
@@ -2500,6 +2994,11 @@ elif [ "$MODE" = beside ]; then
 	echo "in /var/lib/my-install on the new system); its menu starts the other system too."
 else
 	echo "ALL DATA ON $DISK WILL BE DELETED."
+	# (1.19.0) a part of a software RAID: said, the other disks go on without it
+	for _x in "$DISK" "$P"[0-9]*; do
+		[ "$(blkid -p -s TYPE -o value "$_x" 2>/dev/null)" = linux_raid_member ] &&
+			echo "$_x is part of a software RAID ($(md_desc "$_x")): that RAID loses this disk."
+	done
 fi
 printf "Type yes to continue: "
 read -r answer
@@ -2944,6 +3443,55 @@ if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
 	[ "$LABEL" = gpt ] && pt=part_gpt
 	win=""
 	active=""
+	seen=" "
+	# (1.19.0: for a software RAID and LVM too) The Linux with GRUB's menu on
+	# device $1 (filesystem $2), called $3 in the title; $4: the GRUB modules
+	# to find it, besides the filesystem's
+	linux_menu() {
+		uuid=$(blkid -p -s UUID -o value "$1" 2>/dev/null)
+		[ -n "$uuid" ] || return 0
+		case "$seen" in *" $uuid "*) return 0 ;; esac
+		seen="$seen$uuid "
+		# (ext: noload, no journal replay, nothing is written to it.
+		# btrfs, 1.6.0: subvolid=5, the whole filesystem, where GRUB's
+		# paths start; the system is often in a subvolume, @ or root)
+		case "$2" in
+		btrfs) mount -t btrfs -o ro,subvolid=5 "$1" /mnt/other 2>>"$LOG" || return 0 ;;
+		ext2|ext3|ext4)
+			mount -o ro,noload "$1" /mnt/other 2>>"$LOG" || mount -o ro "$1" /mnt/other 2>>"$LOG" || return 0 ;;
+		*) return 0 ;;
+		esac
+		cfg=""
+		sub=""
+		for s in "" /@ /root /@rootfs; do
+			for c in /boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg; do
+				[ -f "/mnt/other$s$c" ] && { cfg=$s$c; sub=$s; break 2; }
+			done
+		done
+		title=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "/mnt/other$sub/etc/os-release" 2>/dev/null)
+		umount /mnt/other
+		[ -n "$cfg" ] || return 0
+		title="${title:-Linux} ($3)"
+		gmod=ext2
+		[ "$2" = btrfs ] && gmod=btrfs
+		{
+			printf '\nmenuentry "%s" {\n\tinsmod %s\n' "$title" "$pt"
+			for m in $4 $gmod; do printf '\tinsmod %s\n' "$m"; done
+			printf '\tsearch --no-floppy --fs-uuid --set=root %s\n\tconfigfile %s\n}\n' "$uuid" "$cfg"
+		} >>"$CFG"
+		echo "      Boot menu: $title ($cfg)"
+	}
+	# The logical volumes of the volume group on physical volume $1
+	lvm_menu() {
+		g=$(lvm pvs --noheadings -o vg_name "$1" 2>>"$LOG" | tr -d ' ')
+		[ -n "$g" ] && [ "$(lvm vgs --noheadings -o vg_missing_pv_count "$g" 2>>"$LOG" | tr -d ' ')" = 0 ] && vol_vg_on "$g" || return 0
+		for lv in $(lvm lvs --noheadings -o lv_name "$g" 2>>"$LOG"); do
+			lvd=$(vol_lvdev "$g/$lv") || continue
+			linux_menu "$lvd" "$(blkid -p -s TYPE -o value "$lvd" 2>/dev/null)" "$2LVM $g/$lv" "$3lvm"
+		done
+		vol_vg_off "$g"
+	}
+	md_all
 	for n in $(printf '%s\n' "$DUMP" | sed -n "s#^$P\([0-9]*\) : .*#\1#p"); do
 		[ "$n" = "$ROOT_N" ] || [ "$n" = "$BOOT_N" ] && continue
 		dev=$P$n
@@ -2958,44 +3506,26 @@ if [ "$MODE" = beside ] && [ "$BOOT" = bios ]; then
 				umount /mnt/other
 			fi
 			;;
-		ext2|ext3|ext4|btrfs)
-			# (ext: noload, no journal replay, nothing is written to it.
-			# btrfs, 1.6.0: subvolid=5, the whole filesystem, where GRUB's
-			# paths start; the system is often in a subvolume, @ or root)
-			if [ "$fs" = btrfs ]; then
-				mount -t btrfs -o ro,subvolid=5 "$dev" /mnt/other 2>>"$LOG"
-			else
-				mount -o ro,noload "$dev" /mnt/other 2>>"$LOG" || mount -o ro "$dev" /mnt/other 2>>"$LOG"
+		ext2|ext3|ext4|btrfs) linux_menu "$dev" "$fs" "$dev" "" ;;
+		LVM2_member) lvm_menu "$dev" "$dev, " "" ;;
+		linux_raid_member)
+			# GRUB reads the array itself (also with a disk missing, but then
+			# my-install doesn't, and can't say what is on it)
+			if ! md=$(md_dev "$dev"); then
+				echo "      Not in the boot menu: the software RAID on $dev ($(md_desc "$dev")):"
+				echo "      $(md_why "$dev")"
+				continue
 			fi
-			if [ $? = 0 ]; then
-				cfg=""
-				sub=""
-				for s in "" /@ /root /@rootfs; do
-					for c in /boot/grub/grub.cfg /grub/grub.cfg /boot/grub2/grub.cfg /grub2/grub.cfg; do
-						[ -f "/mnt/other$s$c" ] && { cfg=$s$c; sub=$s; break 2; }
-					done
-				done
-				title=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "/mnt/other$sub/etc/os-release" 2>/dev/null)
-				umount /mnt/other
-				if [ -n "$cfg" ]; then
-					title="${title:-Linux} ($dev)"
-					gmod=ext2
-					[ "$fs" = btrfs ] && gmod=btrfs
-					cat >>"$CFG" <<EOF
-
-menuentry "$title" {
-	insmod $pt
-	insmod $gmod
-	search --no-floppy --fs-uuid --set=root $uuid
-	configfile $cfg
-}
-EOF
-					echo "      Boot menu: $title ($cfg)"
-				fi
-			fi
+			mods="diskfilter mdraid09 mdraid1x raid5rec raid6rec "
+			fs=$(blkid -p -s TYPE -o value "$md" 2>/dev/null)
+			case "$fs" in
+			LVM2_member) lvm_menu "$md" "$dev, RAID, " "$mods" ;;
+			*) linux_menu "$md" "$fs" "$dev, RAID" "$mods" ;;
+			esac
 			;;
 		esac
 	done
+	md_off
 	win=${win:-$active}
 	if [ -n "$win" ]; then
 		cat >>"$CFG" <<EOF

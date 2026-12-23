@@ -1,0 +1,13 @@
+config BR2_PACKAGE_LIBFIDO2
+	bool "libfido2"
+	depends on BR2_PACKAGE_HAS_UDEV
+	select BR2_PACKAGE_LIBCBOR
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_ZLIB
+	help
+	  Talks to FIDO2 security keys over USB (the kernel's hidraw), with
+	  the programs fido2-token and fido2-assert. my-install opens
+	  another Linux's encrypted volumes with them
+	  (/usr/lib/my-distro/luks-token).
+
+	  https://developers.yubico.com/libfido2/

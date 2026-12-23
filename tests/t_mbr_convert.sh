@@ -23,7 +23,8 @@ expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"
 for f in partfield dos_ext dos_place prim_list is_windows_part dos_convert dos_partuuid \
          dos_convert_write conv_hasname conv_devprefix conv_hdn conv_rewrite conv_what conv_scan \
          conv_apply conv_isimg conv_imgnote shrunk_start img_inroot img_elfok img_tool img_fstab img_dev img_note \
-         bak_name conv_rootdev conv_pre_crypt conv_pre_luks conv_pre_lvm conv_pre_onedisk conv_files; do
+         bak_name conv_rootdev conv_pre_crypt conv_pre_luks conv_pre_lvm conv_pre_onedisk conv_files \
+         conv_pre_md md_conf vol_base md_dev img_mddev md_canon md_list md_running; do
 	sed -n "/^$f() {/,/^}/p" "$INSTALLER" >>"$W/funcs.sh"
 	grep -q "^$f() {" "$W/funcs.sh" || { echo "FAIL my-install has no function $f"; exit 1; }
 done
@@ -497,7 +498,7 @@ expect "resume by UUID, PARTUUID, by-uuid path, /dev/sda44: left alone (only fst
 	"$(conv_scan "$R" 4 ext4 1234abcd-04 "" "" | awk '{ print $7 }' | tr '\n' ' ')" "/etc/fstab "
 # the note: for initramfs-tools, dracut and uswsusp files only
 for f in /etc/initramfs-tools/conf.d/resume /etc/uswsusp.conf /etc/dracut.conf /etc/dracut.conf.d/x.conf /@/etc/initramfs-tools/conf.d/resume \
-         /etc/crypttab /@/etc/crypttab; do
+         /etc/crypttab /@/etc/crypttab /etc/mdadm/mdadm.conf /etc/mdadm.conf; do
 	conv_isimg "$f" && ok "conv_isimg $f" || bad "conv_isimg $f"
 done
 for f in /etc/fstab /etc/default/grub /etc/kernel/cmdline /boot/loader/entries/x.conf /etc/sysconfig/bootloader /boot/grub/grub.cfg; do

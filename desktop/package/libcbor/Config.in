@@ -1,0 +1,7 @@
+config BR2_PACKAGE_LIBCBOR
+	bool "libcbor"
+	help
+	  A library for CBOR (RFC 8949), the data format FIDO2 security
+	  keys speak. libfido2 needs it.
+
+	  https://github.com/PJK/libcbor

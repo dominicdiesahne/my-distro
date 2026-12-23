@@ -1285,6 +1285,24 @@ check('... and unmounts one it mounted in /media',
       'grep -q " /media/AMTEST " /proc/mounts || [ -e /media/AMTEST ] || echo UNMOUNTED-AND-DIR''GONE',
       'UNMOUNTED-AND-DIRGONE')
 vm.run('umount /media/AMTEST /mnt/am-test 2>/dev/null; rmdir /mnt/am-test /media/AMTEST 2>/dev/null; true', 30)
+# (1.19.0) the installer's luks-token: a LUKS volume whose key a FIDO2 security
+# key has (a pretend one, tests/fido2_fake.py, plugged in with the kernel's
+# uhid; the real fido2-token and fido2-assert talk to it); this VM has no TPM
+FIDO = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fido2_fake.py'), 'rb').read()).decode()
+vm.run('mkdir -m 700 /tmp/fido', 30)
+for i in range(0, len(FIDO), 600):
+    vm.run('printf %s ' + FIDO[i:i + 600] + ' >> /tmp/fido/f.b64', 30)
+vm.run('cd /tmp/fido; base64 -d f.b64 > f.py; modprobe uhid; (python3 f.py --seed one >log 2>&1 & echo $! >pid); '
+       'printf pw >p; dd if=/dev/zero of=v bs=1M count=20 2>/dev/null; F="--pbkdf pbkdf2 --pbkdf-force-iterations 1000"; '
+       'cryptsetup luksFormat --type luks2 $F --batch-mode v p; python3 f.py --seed one --token >t; sed -n 1p t >t.json; '
+       "sed -n 2p t | tr -d '\\n' >k; cryptsetup luksAddKey $F --key-file p v k; cryptsetup token import --json-file t.json v; cd /", 180)
+check('(1.19.0) luks-token: a security key opens a LUKS volume',
+      'sleep 3; python3 -I /usr/lib/my-distro/luks-token /tmp/fido/v --fido2 >/tmp/fido/key; '
+      'cryptsetup open --test-passphrase --key-file /tmp/fido/key /tmp/fido/v && echo FIDO-OP""ENS', 'FIDO-OPENS')
+vm.run('kill $(cat /tmp/fido/pid); sleep 2', 30)
+check('... unplugged: it says so', 'python3 -I /usr/lib/my-distro/luks-token /tmp/fido/v --fido2 2>&1', 'no security key is plugged in')
+check('... the kernel has the TPM driver', 'echo TPM=$(grep -c "tpm" /proc/devices)', 'TPM=1')
+vm.run('rm -rf /tmp/fido', 30)
 # 1.6.0: the web browser is Chromium (Debian 13's build, desktop/package/
 # my-chromium) instead of NetSurf. A page with JavaScript and two links.
 PAGE = base64.b64encode(b'<!doctype html><html><head><title>Test page</title></head><body>'

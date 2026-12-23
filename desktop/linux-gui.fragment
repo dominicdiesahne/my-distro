@@ -400,6 +400,16 @@ CONFIG_MD_RAID10=y
 CONFIG_MD_RAID456=y
 CONFIG_CRYPTO_USER_API_SKCIPHER=y
 
+# (1.19.0) For the installer, to open another Linux's encrypted volume the way
+# that system does (luks-token): the TPM 2.0 chip (/dev/tpmrm0, root only;
+# chips of their own and those in the CPU) and FIDO2 security keys
+# (/dev/hidrawN, root only). Nothing else uses them; no key of my-distro's
+# is in the TPM.
+CONFIG_TCG_TPM=y
+CONFIG_TCG_TIS=y
+CONFIG_TCG_CRB=y
+CONFIG_HIDRAW=y
+
 # Virtual machines: KVM, so QEMU runs at full speed on this system too, and
 # tun/tap devices for their networks
 CONFIG_KVM=m
