@@ -1,0 +1,274 @@
+From: my-distro
+Subject: [PATCH] tell my-term how far the window is scrolled back, and what its menus did
+
+1.19.0: my-term (panel/my-term.c) reads terminals to the screen reader from
+a copy of the screen it makes out of the program's output. How far xterm is
+scrolled back, a reset and "Show Alternate Screen" from its menus aren't in
+that output; my-term worked them out from the mouse, or asked with escape
+sequences. Now xterm says them itself, over a pair of connected sockets it
+makes for the /usr/bin/my-term it starts (only for that: MY_TERM_CHANNEL has
+the number of my-term's end). See the comment in charproc.c.
+---
+--- a/charproc.c
++++ b/charproc.c
+@@ -107,6 +107,11 @@
+ #include <fontutils.h>
+ #include <charclass.h>
+ #include <xstrings.h>
++
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/socket.h>
++
+ #include <graphics.h>
+ #include <graphics_sixel.h>
+ 
+@@ -6768,6 +6773,148 @@
+ }
+ #endif
+ 
++/*
++ * my-distro 1.19.0: xterm tells my-term (the program that reads terminals to
++ * the screen reader) what my-term can't see in the program's output: how far
++ * the window is scrolled back, and what was chosen in the menus (a reset, the
++ * other screen).
++ *
++ * Only if the command is my-term itself (-e /usr/bin/my-term ...): a pair of
++ * connected sockets is made before the fork, one end stays here, my-term gets
++ * the other one, by its number in MY_TERM_CHANNEL.  Both are close-on-exec
++ * (my-term's end but for this one exec), my-term closes it to the programs it
++ * runs, and a socket can't be opened through /proc: the terminal's programs
++ * can neither read nor write it, and no escape sequence gets there.  xterm
++ * only writes, never waits (a full socket: the state is sent later), and
++ * reads nothing from it.  Each message is a packet:
++ *
++ *	V TOPLINE SAVELINES NOALT
++ *		the state, at first and when it changed: the lines scrolled
++ *		back (<= 0), the most lines saved, titeInhibit
++ *	R s|h|c BYTES	a menu's (or an action's) reset: soft, full, full with
++ *			the saved lines cleared
++ *	A 0|1 BYTES	... switched to the normal / the alternate screen
++ *
++ * BYTES: how much of the program's output xterm had worked on by then.
++ */
++static int myTermFd = -1;	/* xterm's end */
++static int myTermFdChild = -1;	/* my-term's end, until the fork */
++static unsigned long myTermBytes;	/* read from the pty */
++
++/* never one of 0, 1, 2: the child puts the terminal there */
++static int
++myTermHighFd(int fd)
++{
++    if (fd >= 0 && fd <= 2) {
++	int high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++
++	close(fd);
++	fd = high;
++    }
++    return fd;
++}
++
++void
++myTermOpen(char **command, Bool luit)
++{
++    int fds[2];
++
++    if (command == NULL || luit || strcmp(*command, "/usr/bin/my-term"))
++	return;
++    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) != 0)
++	return;
++    myTermFd = myTermHighFd(fds[0]);
++    myTermFdChild = myTermHighFd(fds[1]);
++}
++
++/* in the child, just before my-term is started (or after that failed) */
++void
++myTermChild(Bool start)
++{
++    char number[20];
++
++    if (myTermFdChild < 0)
++	return;
++    if (start && fcntl(myTermFdChild, F_SETFD, 0) == 0) {
++	sprintf(number, "%d", myTermFdChild);
++	xtermSetenv("MY_TERM_CHANNEL", number);
++    } else {
++	close(myTermFdChild);
++	myTermFdChild = -1;
++	xtermUnsetenv("MY_TERM_CHANNEL");
++    }
++}
++
++void
++myTermParent(void)
++{
++    if (myTermFdChild >= 0)
++	close(myTermFdChild);
++    myTermFdChild = -1;
++}
++
++/* 1: sent */
++static int
++myTermSend(const char *text)
++{
++    if (send(myTermFd, text, strlen(text), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)
++	return 1;
++    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ENOBUFS) {
++	close(myTermFd);	/* (my-term is gone) */
++	myTermFd = -1;
++    }
++    return 0;
++}
++
++static unsigned long
++myTermDone(void)
++{
++    return myTermBytes - (unsigned long) (VTbuffer->last - VTbuffer->next);
++}
++
++static void
++myTermState(XtermWidget xw)
++{
++    static int last[3] = { 1, 0, 0 };	/* (topline is never 1) */
++    TScreen *screen = TScreenOf(xw);
++    char text[120];
++    int now[3];
++
++    if (myTermFd < 0)
++	return;
++    now[0] = screen->topline;
++    now[1] = screen->savelines;
++    now[2] = xw->misc.titeInhibit != 0;
++    if (!memcmp(now, last, sizeof(now)))
++	return;
++    sprintf(text, "V %d %d %d", now[0], now[1], now[2]);
++    if (myTermSend(text))
++	memcpy(last, now, sizeof(now));
++}
++
++void
++myTermReset(XtermWidget xw, int how)
++{
++    char text[60];
++
++    /* (not done then, see ReallyReset) */
++    if (myTermFd < 0 || !XtIsRealized((Widget) xw) || (CURRENT_EMU() != (Widget) xw))
++	return;
++    sprintf(text, "R %c %lu", how, myTermDone());
++    (void) myTermSend(text);
++}
++
++void
++myTermAlternate(XtermWidget xw)
++{
++    char text[60];
++
++    if (myTermFd < 0)
++	return;
++    sprintf(text, "A %d %lu", TScreenOf(xw)->whichBuf != 0, myTermDone());
++    (void) myTermSend(text);
++}
++
+ static void
+ in_put(XtermWidget xw)
+ {
+@@ -6788,6 +6935,7 @@
+ 
+ 	if (screen->eventMode == NORMAL
+ 	    && (size = readPtyData(xw, &select_mask, VTbuffer)) != 0) {
++	    myTermBytes += (unsigned long) size;
+ 	    if (screen->scrollWidget
+ 		&& screen->scrollttyoutput
+ 		&& screen->topline < 0)
+@@ -6899,6 +7047,7 @@
+ 	if (need_cleanup)
+ 	    NormalExit();
+ 	xtermFlushDbe(xw);
++	myTermState(xw);
+ 	i = Select(max_plus1, &select_mask, &write_mask, 0,
+ 		   (time_select ? &my_timeout : NULL));
+ 	if (i < 0) {
+--- a/main.c
++++ b/main.c
+@@ -4411,6 +4411,13 @@
+ 	    SysError(ERROR_FORK);
+ #endif
+ 	TRACE(("Forking...\n"));
++	myTermOpen(command_to_exec,
++#if OPT_LUIT_PROG
++		   command_to_exec_with_luit != NULL
++#else
++		   False
++#endif
++	    );
+ 	if ((screen->pid = fork()) == -1)
+ 	    SysError(ERROR_FORK);
+ 
+@@ -5373,7 +5380,9 @@
+ 		xtermSetenv("XTERM_SHELL", myShell);
+ 		free(myShell);
+ 		TRACE_ARGV("spawning command", command_to_exec);
++		myTermChild(True);
+ 		execvp(*command_to_exec, command_to_exec);
++		myTermChild(False);
+ 		if (command_to_exec[1] == NULL)
+ 		    execlp(shell_path, shname, "-c", command_to_exec[0],
+ 			   (void *) 0);
+@@ -5525,6 +5534,7 @@
+     /*
+      * still in parent (xterm process)
+      */
++    myTermParent();
+ #ifdef USE_SYSV_SIGHUP
+     /* hung sh problem? */
+     signal(SIGHUP, SIG_DFL);
+--- a/menu.c
++++ b/menu.c
+@@ -1649,6 +1649,7 @@
+ 	     XtPointer data GCC_UNUSED)
+ {
+     ToggleAlternate(term);
++    myTermAlternate(term);
+ }
+ 
+ /* ARGSUSED */
+@@ -1686,6 +1687,7 @@
+ 	     XtPointer closure GCC_UNUSED,
+ 	     XtPointer data GCC_UNUSED)
+ {
++    myTermReset(term, 's');
+     VTReset(term, False, False);
+ }
+ 
+@@ -1694,6 +1696,7 @@
+ 	     XtPointer closure GCC_UNUSED,
+ 	     XtPointer data GCC_UNUSED)
+ {
++    myTermReset(term, 'h');
+     VTReset(term, True, False);
+ }
+ 
+@@ -1702,6 +1705,7 @@
+ 		   XtPointer closure GCC_UNUSED,
+ 		   XtPointer data GCC_UNUSED)
+ {
++    myTermReset(term, 'c');
+     VTReset(term, True, True);
+ }
+ 
+--- a/xterm.h
++++ b/xterm.h
+@@ -1199,6 +1199,13 @@
+ extern void ToggleAlternate (XtermWidget /* xw */);
+ extern void VTInitTranslations (void);
+ extern GCC_NORETURN void VTReset (XtermWidget /* xw */, int /* full */, int /* saved */);
++/* my-distro 1.19.0: what xterm tells my-term (charproc.c) */
++extern void myTermOpen(char ** /* command */, Bool /* luit */);
++extern void myTermChild(Bool /* before the exec */);
++extern void myTermParent(void);
++extern void myTermReset(XtermWidget /* xw */, int /* how */);
++extern void myTermAlternate(XtermWidget /* xw */);
++
+ extern void VTRun (XtermWidget /* xw */);
+ extern void dotext (XtermWidget /* xw */, DECNRCM_codes /* charset */, IChar * /* buf */, Cardinal /* len */);
+ extern void getKeymapResources(Widget /* w */, const char * /*mapName */, const char * /* mapClass */, const char * /* type */, void * /* result */, size_t /* size */);

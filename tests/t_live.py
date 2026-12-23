@@ -839,6 +839,45 @@ term_click('5 5', '(1.17.0) terminal with -sl 3: the wheel up (5 lines)', env='B
 m = term_click('0 0', '(1.17.0) terminal with -sl 3: a click at the top')
 check('(1.17.0) ... xterm went back only 3 lines (-sl 3 from its command line)', said_line(m), 'S=39/')
 vm.run(kill_f('/usr/libexec/xterm -sl') + '; rm -f /home/dominic/wrapline', 30)
+# (1.19.0) xterm says itself what its menus did and where it is scrolled to
+# (desktop/patches/xterm, a socket to my-term): F7 to F9 do what "Do Full
+# Reset", "Show Alternate Screen" and "Reset and Clear Saved Lines" do. The
+# reset with the cursor at the top (sh topline), which couldn't be seen before
+XTKEYS = """#!/bin/sh
+exec xterm -geometry 80x20+300+200 -xrm 'XTerm*VT100.translations: #override \\n <Key>F7: hard-reset() \\n <Key>F8: set-altscreen(toggle) \\n <Key>F9: clear-saved-lines()'
+"""
+TOPLINE = """printf '\\033[?1049h\\033[Hleft there'; sleep 1; printf '\\033[?1049l'
+seq 1 60; printf '\\033[H'; read x
+"""
+for path, text in (('/tmp/xtkeys', XTKEYS), ('/home/dominic/topline', TOPLINE)):
+    vm.run('echo %s | base64 -d > %s; chmod 755 %s' % (base64.b64encode(text.encode()).decode(), path, path), 30)
+vm.run(as_user('/tmp/xtkeys >/dev/null 2>&1 &'), 30)
+time.sleep(12)
+check('(1.19.0) my-term has the socket from xterm, the shell in it has neither the socket nor its number',
+      'p=$(pidof my-term | cut -d" " -f1); c=$(ps -o pid,ppid | awk -v p=$p "\\$2 == p {print \\$1}"); '
+      'echo T=$(ls -l /proc/$p/fd | grep -c socket) S=$(ls -l /proc/$c/fd | grep -c socket) '
+      'E=$(tr "\\0" "\\n" < /proc/$c/environ | grep -c MY_TERM_CHANNEL)', 'T=1 S=0 E=0')
+vm.type('cd\n'); time.sleep(2)
+vm.type('sh topline\n'); time.sleep(6)    # (20 rows: 41 to 60 and an empty one)
+m = term_click('0 5', '(1.19.0) terminal: a click before the reset')
+check('(1.19.0) ... reads the line', said_line(m), 'S=47/')
+vm.keys('f7'); time.sleep(3)
+m = term_click('0 5', '(1.19.0) terminal: a click after "Do Full Reset" with the cursor at the top')
+check('(1.19.0) ... the screen is blank for my-term too', said_line(m), 'S=blank/')
+vm.keys('shift-pgup'); time.sleep(3)
+m = term_click('0 0', '(1.19.0) terminal: a click after Shift+Page Up (half a screen)')
+check('(1.19.0) ... the lines saved before the reset are read', said_line(m), 'S=32/')
+vm.keys('shift-pgdn'); time.sleep(2)
+vm.keys('f8'); time.sleep(3)
+m = term_click('0 0', '(1.19.0) terminal: a click after "Show Alternate Screen"')
+check('(1.19.0) ... what the last full-screen program left there', said_line(m), 'S=left there/')
+vm.keys('f8'); time.sleep(3)
+vm.keys('f9'); time.sleep(3)
+vm.keys('shift-pgup'); time.sleep(3)
+m = term_click('0 0', '(1.19.0) terminal: a click after "Reset and Clear Saved Lines" and Shift+Page Up')
+check('(1.19.0) ... no saved lines any more', said_line(m), 'S=blank/')
+vm.type('\n'); time.sleep(2)
+vm.run(kill_f('/usr/libexec/xterm -geometry 80x20') + '; rm -f /home/dominic/topline /tmp/xtkeys', 30)
 vm.run(as_user('my-reader --stop'), 30)
 time.sleep(3)
 vm.run(as_user('xterm -geometry 80x20+300+200 >/dev/null 2>&1 &'), 30)

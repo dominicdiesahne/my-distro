@@ -1,0 +1,61 @@
+From: my-distro
+Subject: [PATCH] put the semantic prompt marks around PS1 after PROMPT_COMMAND
+
+1.19.0: a PROMPT_COMMAND that sets PS1 itself without running what
+/usr/lib/my-distro/prompt-marks.bash put there left that prompt without the
+marks (OSC 133) my-term, the screen reader in terminals, finds the command
+line by: bash runs a copy of PROMPT_COMMAND, and no hook of the shell runs
+after its last command; with a DEBUG trap of the user's too they never came
+back. Now bash puts them around PS1 itself, once all of PROMPT_COMMAND has
+run, in shells that read prompt-marks.bash.
+---
+--- a/eval.c
++++ b/eval.c
+@@ -287,6 +287,35 @@
+ }
+ #endif
+   
++/* my-distro 1.19.0: the semantic prompt marks (OSC 133) around PS1 once all of
++   PROMPT_COMMAND has run, in shells that read /usr/lib/my-distro/
++   prompt-marks.bash (it defines the function looked for here and puts the
++   same marks there).  No command is run, so $?, $_ and the DEBUG trap stay
++   as they are. */
++static void
++mark_prompt ()
++{
++  static const char before[] = "\\[\\e]133;D;$?\\a\\e]133;A\\a\\]";
++  static const char after[] = "\\[\\e]133;B\\a\\]";
++  SHELL_VAR *v;
++  char *ps1, *marked;
++
++  if (find_function ("__my_prompt_marks_ps1") == 0)
++    return;
++  v = find_variable ("PS1");
++  if (v == 0 || var_isset (v) == 0 || invisible_p (v) || readonly_p (v) || array_p (v) || assoc_p (v))
++    return;
++  ps1 = value_cell (v);
++  if (strstr (ps1, "133;B"))
++    return;
++  marked = (char *)xmalloc (sizeof (before) + strlen (ps1) + sizeof (after));
++  strcpy (marked, before);
++  strcat (marked, ps1);
++  strcat (marked, after);
++  bind_variable ("PS1", marked, 0);
++  free (marked);
++}
++
+ static void
+ execute_prompt_command ()
+ {
+@@ -338,7 +367,10 @@
+ #if defined (READLINE)
+       if (no_line_editing || (bash_input.type == st_stdin && parser_will_prompt ()))
+ #endif
+-        execute_prompt_command ();
++        {
++	  execute_prompt_command ();
++	  mark_prompt ();
++	}
+ 
+       if (running_under_emacs == 2)
+ 	send_pwd_to_eterm ();	/* Yuck */

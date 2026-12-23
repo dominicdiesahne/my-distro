@@ -16,6 +16,12 @@
 # (PROMPT_COMMAND=cmd, in ~/.bashrc or at the prompt) gets ours back from a
 # DEBUG trap (__my_prompt_marks_trap, see below); (1.17.0) a DEBUG trap of
 # the user's gets ours put in front of it (__my_prompt_marks_chain).
+# (1.19.0) The image's bash (desktop/patches/bash/0002) puts the same marks
+# around PS1 itself once all of PROMPT_COMMAND has run, if this file was read
+# (it looks for the function __my_prompt_marks_ps1): that covers the two
+# prompts the hooks here can't reach (a PROMPT_COMMAND set without ours that
+# sets PS1 itself: the first one; together with a DEBUG trap of the user's:
+# all of them). The hooks stay for a bash without that patch.
 #
 # Sourced by /etc/profile.d/prompt.sh (login shells) and /etc/bash.bashrc
 # (the others: bash reads it, desktop/patches/bash). Only interactive
