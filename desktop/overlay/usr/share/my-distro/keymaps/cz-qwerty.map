@@ -1,0 +1,49 @@
+# The text console's keyboard layout "cz-qwerty" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwertz/cz-us-qwertz
+# on: cz
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: diaeresis O, diaeresis U, diaeresis u, caron dead_caron, circumflex E, circumflex U, circumflex e, circumflex u, circumflex C, circumflex c, circumflex S, circumflex s, cedilla E, cedilla e, circumflex Z, circumflex z
+# Not in the kernel's full table: 35 of dead_abovedot, 4 of dead_breve, 7 of dead_cedilla, 22 of dead_circumflex, 4 of dead_doubleacute, 8 of dead_grave, 7 of dead_horn, 5 of dead_ogonek, 10 of dead_tilde
+altgr keycode  10 = U+0028
+altgr keycode  11 = U+0029
+plain keycode  21 = +U+0079
+shift keycode  21 = +U+0059
+shift altgr keycode  26 = U+007B
+shift altgr keycode  27 = U+007D
+altgr keycode  39 = U+003B
+shift altgr keycode  39 = U+003A
+plain keycode  44 = +U+007A
+shift keycode  44 = +U+005A
+control keycode  21 = Control_y
+shift control keycode  21 = Control_y
+alt keycode  21 = Meta_y
+shift alt keycode  21 = Meta_Y
+control alt keycode  21 = Meta_Control_y
+control keycode  44 = Control_z
+shift control keycode  44 = Control_z
+alt keycode  44 = Meta_z
+shift alt keycode  44 = Meta_Z
+control alt keycode  44 = Meta_Control_z
+shiftl keycode  21 = U+0059
+shiftl keycode  44 = U+005A
+shiftl shift keycode  21 = U+0079
+shiftl shift keycode  44 = U+007A
+shiftl altgr keycode  10 = U+0028
+shiftl altgr keycode  11 = U+0029
+shiftl altgr keycode  39 = U+003B
+shiftl shift altgr keycode  26 = U+007B
+shiftl shift altgr keycode  27 = U+007D
+shiftl shift altgr keycode  39 = U+003A
+shiftl control keycode  21 = U+0019
+shiftl control keycode  44 = U+001A
+shiftl shift control keycode  21 = U+0019
+shiftl shift control keycode  44 = U+001A
+shiftl alt keycode  21 = 0x0879
+shiftl alt keycode  44 = 0x087A
+shiftl shift alt keycode  21 = 0x0859
+shiftl shift alt keycode  44 = 0x085A
+shiftl control alt keycode  21 = 0x0819
+shiftl control alt keycode  44 = 0x081A

@@ -1,0 +1,75 @@
+# The text console's keyboard layout "us-workman" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/us
+# on: us
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# (1.19.0) The Caps Lock key is X's BackSpace: those keymaps are not used.
+keycode 58 = Delete
+plain keycode  17 = +U+0064
+shift keycode  17 = +U+0044
+plain keycode  18 = +U+0072
+shift keycode  18 = +U+0052
+plain keycode  19 = +U+0077
+shift keycode  19 = +U+0057
+plain keycode  20 = +U+0062
+shift keycode  20 = +U+0042
+plain keycode  21 = +U+006A
+shift keycode  21 = +U+004A
+plain keycode  22 = +U+0066
+shift keycode  22 = +U+0046
+plain keycode  23 = +U+0075
+shift keycode  23 = +U+0055
+plain keycode  24 = +U+0070
+shift keycode  24 = +U+0050
+plain keycode  25 = U+003B
+shift keycode  25 = U+003A
+plain keycode  32 = +U+0068
+shift keycode  32 = +U+0048
+plain keycode  33 = +U+0074
+shift keycode  33 = +U+0054
+plain keycode  35 = +U+0079
+shift keycode  35 = +U+0059
+plain keycode  36 = +U+006E
+shift keycode  36 = +U+004E
+plain keycode  37 = +U+0065
+shift keycode  37 = +U+0045
+plain keycode  38 = +U+006F
+shift keycode  38 = +U+004F
+plain keycode  39 = +U+0069
+shift keycode  39 = +U+0049
+plain keycode  46 = +U+006D
+shift keycode  46 = +U+004D
+plain keycode  47 = +U+0063
+shift keycode  47 = +U+0043
+plain keycode  48 = +U+0076
+shift keycode  48 = +U+0056
+plain keycode  49 = +U+006B
+shift keycode  49 = +U+004B
+plain keycode  50 = +U+006C
+shift keycode  50 = +U+004C
+alt keycode  17 = Meta_d
+alt keycode  18 = Meta_r
+alt keycode  19 = Meta_w
+alt keycode  20 = Meta_b
+alt keycode  21 = Meta_j
+alt keycode  22 = Meta_f
+alt keycode  23 = Meta_u
+alt keycode  24 = Meta_p
+alt keycode  32 = Meta_h
+alt keycode  33 = Meta_t
+alt keycode  35 = Meta_y
+alt keycode  36 = Meta_n
+alt keycode  37 = Meta_e
+alt keycode  38 = Meta_o
+control keycode  39 = Control_i
+shift control keycode  39 = Control_i
+alt keycode  39 = Meta_i
+shift alt keycode  39 = Meta_I
+control alt keycode  39 = Meta_Control_i
+alt keycode  46 = Meta_m
+alt keycode  47 = Meta_c
+alt keycode  48 = Meta_v
+alt keycode  49 = Meta_k
+alt keycode  50 = Meta_l

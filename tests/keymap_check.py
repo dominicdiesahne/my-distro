@@ -20,6 +20,9 @@ dead keys ´ ` ^ and their é è ê, ´ twice, Shift+AltGr+S = ẞ, Caps Lock
 with ä, AltGr+L and F1), Caps Lock's capitals of č ě ł ő ş ș ț ă on the
 layouts that have them, and the Czech number row (Caps Lock ě is Ě, with
 Shift 2, as in X).
+(1.19.0) The same for the variants (de-nodeadkeys, us-intl, ...: with the
+layout's file before, as "# on:" says), some of their keys by hand, and
+Ctrl and Alt with the letters a to z where the layout has them.
 Prints PASS/FAIL lines like the shell tests.
 """
 import importlib.util
@@ -58,23 +61,27 @@ def loadkeys(img, *args):
 def main():
     img = mck.Image(sys.argv[1])
     ks = mck.keysyms(img.keysymdef)
-    for layout, base in mck.LAYOUTS.items():
+    for layout, xname, base, parent in mck.all_maps():
         f = os.path.join(KEYMAPS, layout + ".map")
         first = open(f, encoding="utf-8").read().splitlines()
         named = [l[8:] for l in first if l.startswith("# base: ")]
         if named != [base]:
             bad("%s: the file names kbd's keymap %s (%s)" % (layout, base, named))
             continue
-        path = img.keymap(base)
-        rc, out, err = loadkeys(img, "-b", "-u", path, f)
-        rc2, src, err2 = loadkeys(img, "-m", "-u", path, f)
+        on = [l[6:] for l in first if l.startswith("# on: ")]
+        if on not in ([], [parent]) or (on and layout == parent):
+            bad("%s: loaded on its own layout's file (%s)" % (layout, on))
+            continue
+        path = [img.keymap(base)] + [os.path.join(KEYMAPS, o + ".map") for o in on]
+        rc, out, err = loadkeys(img, "-b", "-u", *path, f)
+        rc2, src, err2 = loadkeys(img, "-m", "-u", *path, f)
         if rc or rc2 or err or err2:
             bad("%s: loadkeys -u %s %s: rc %d/%d, said '%s %s'" % (layout, base, f, rc, rc2, err, err2))
             continue
         maps = mck.bkeymap(out)
         table = mck.accent_table(src.decode("latin-1"))
         caps = {}
-        xkb = mck.xkb_layout(img, layout, ks, caps)
+        xkb = mck.xkb_layout(img, xname, ks, caps)
         diffs = []
         for k in mck.KEYS:
             xs = xkb.get(k, [])
@@ -87,15 +94,32 @@ def main():
                     diffs.append("%s %d: X %r, console %r" % (word, k, x, c))
         if diffs:
             bad("%s: the console types what X types (%s)" % (layout, "; ".join(diffs[:5])))
-        elif 3 not in maps:
+        elif 3 not in maps and any(len(xs) > 3 and xs[3] is not None for k, xs in xkb.items() if k in mck.KEYS):
             bad("%s: no keymap 3 (Shift+AltGr)" % layout)
         else:
             ok("%s: the console types what X types (plain, Shift, AltGr, Shift+AltGr; %d keys)" %
                (layout, len(mck.KEYS)))
-        caps_check(layout, maps, xkb, caps)
+        if caps.get("key") in mck.CAPS_KEYS:
+            v = mck.CAPS_KEYS[caps["key"]][1]
+            (ok if all(maps[m][mck.CAPS_LOCK_KEY] == v for m in (0, 1)) else bad)(
+                "%s: the Caps Lock key is a %s, as in X" % (layout, caps["key"]))
+        else:
+            caps_check(layout, maps, xkb, caps)
+        wrong = []
+        for k in mck.KEYS:
+            x = (xkb.get(k) or [None])[0]
+            if isinstance(x, int) and 0x61 <= x <= 0x7A:
+                for m, v in ((4, x - 0x60), (8, 0x800 | x)):
+                    if m not in maps or maps[m][k] == v:
+                        continue
+                    if m == 8 and isinstance(mck.decode(maps[m][k]), int):
+                        continue                   # (pl: kbd has the AltGr characters on Alt too)
+                    wrong.append("keymap %d %s: 0x%04x" % (m, chr(x), maps[m][k]))
+        (bad if wrong else ok)("%s: Ctrl and Alt with a letter are its letter's%s" %
+                               (layout, " (%s)" % "; ".join(wrong[:4]) if wrong else ""))
         # (1.17.0) the passphrase prompt's table: my-console-keymap
         # --initramfs keeps the compose lines of loadkeys -t, loaded alone
-        rc3, text, err3 = loadkeys(img, "-t", "-u", path, f)
+        rc3, text, err3 = loadkeys(img, "-t", "-u", *path, f)
         comp = [l for l in text.decode("latin-1").splitlines() if l.startswith("compose ")]
         with tempfile.TemporaryDirectory() as d:
             cf = os.path.join(d, "keymap.compose")
@@ -106,7 +130,12 @@ def main():
             bad("%s: the compose lines alone: loadkeys rc %d/%d, said '%s %s'" % (layout, rc3, rc4, err3, err4))
         else:
             t2 = mck.accent_table(src2.decode("latin-1"))
-            (ok if t2 == table else bad)(
+            # (loadkeys -t cuts a second character beyond Latin-1 to 8 bits and
+            # names the Greek mu like the micro sign: a few rare pairs of the
+            # variants, which the prompt then doesn't have)
+            same = len(t2) == len(table) and all(
+                x == y or x[1] > 0xFF or x[2] == 0x3BC for x, y in zip(table, t2))
+            (ok if (t2 == table if layout in mck.LAYOUTS else same) else bad)(
                 "%s: the compose lines of loadkeys -t alone make the same table (%d, the initramfs')" %
                 (layout, len(t2)))
         if len(table) <= mck.MAX_DIACR:
@@ -126,12 +155,29 @@ def main():
             ok("%s: the added combinations are the kernel's first match" % layout)
         if layout == "de":
             german(maps, table)
+        for name, m, k, want in VARIANT_KEYS.get(layout, []):
+            got = mck.decode(maps[m][k]) if m in maps else None
+            (ok if got == want else bad)("%s: %s (%r)" % (layout, name, got))
         if layout == "cz":
             for name, m, c in [("ě", 0, 0x11B), ("Shift: 2", 1, 0x32),
                                ("Caps Lock: Ě", 16, 0x11A), ("Caps Lock + Shift: 2", 17, 0x32)]:
                 got = mck.decode(maps[m][3]) if m in maps else None
                 (ok if got == c else bad)("cz: key 3 %s (%r)" % (name, got))
     sys.exit(1 if fails else 0)
+
+
+# (1.19.0) variants' keys by hand: name, keymap, key, what it types
+VARIANT_KEYS = {
+    "de-nodeadkeys": [("the key right of ß types ´, not a dead key", 0, 13, 0xB4),
+                      ("^ types ^", 0, 41, 0x5E), ("AltGr+E = €", 2, 18, 0x20AC), ("ö", 0, 39, 0xF6)],
+    "de-qwerty": [("Y on Y's place", 0, 21, 0x79), ("Z on Z's place", 0, 44, 0x7A)],
+    "us-intl": [("' is dead_acute", 0, 40, ("dead", 1)), ("AltGr+S = ß", 2, 31, 0xDF)],
+    "us-dvorak": [("the S key types o", 0, 31, 0x6F), ("Ctrl with it is Ctrl+O", 4, 31, 0x0F)],
+    "us-colemak": [("the S key types r", 0, 31, 0x72)],
+    "ch-fr": [("the ü key types è", 0, 26, 0xE8)],
+    "cz-qwerty": [("Y on Y's place", 0, 21, 0x79), ("Ctrl with it is Ctrl+Y", 4, 21, 0x19)],
+    "tr-f": [("the F key types a", 0, 33, 0x61)],
+}
 
 
 def caps_check(layout, maps, xkb, caps):

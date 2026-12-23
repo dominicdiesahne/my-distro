@@ -979,6 +979,14 @@ static void session_layout(void)
 		clearenv();
 		setenv("DISPLAY", d, 1);
 		setenv("HOME", user_home, 1);           /* (~/.Xauthority, if any) */
+		{                                       /* (1.19.0) or where my-login put the
+		                                         * cookie: no home folder to write to */
+			char xa[64];
+
+			snprintf(xa, sizeof xa, "/run/user/%u/Xauthority", (unsigned)user_uid);
+			if (access(xa, R_OK) == 0)
+				setenv("XAUTHORITY", xa, 1);
+		}
 		setenv("PATH", "/usr/bin:/bin", 1);
 		{                                       /* (1.16.0) the current group: "group: 1" */
 			Display *sd = XOpenDisplay(d);

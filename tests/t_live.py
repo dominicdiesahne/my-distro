@@ -3126,9 +3126,15 @@ vm.run('cp /etc/shadow /tmp/shadow.bak; H=$(printf "%s" | openssl passwd -6 -std
 # out could have kept it): the next session's X server has another
 vm.run('cp /home/dominic/.Xauthority /tmp/old-xauth; chmod 644 /tmp/old-xauth; '
        'echo $(pidof Xorg) > /tmp/old-xorg; ' + XSPY_ADD, 30)
+# (1.19.0) an entry of another display (as "ssh -X" makes them): it stays
+vm.run(as_user('xauth -f ~/.Xauthority add other/unix:12 MIT-MAGIC-COOKIE-1 00112233445566778899aabbccddeeff'), 30)
 vm.run(as_user('openbox --exit'), 30)
 time.sleep(25)
 check('(1.15.0) logged out: the login screen is back', 'cat /run/my-login/0', 'waiting')
+# (1.19.0) the wallpaper was painted on the console's own picture (fb0; the
+# text console's is black but for its letters) for the time without X server
+check('(1.19.0) ... the wallpaper on console 7 meanwhile (most of fb0 not black)',
+      'N=$(head -c 1000000 /dev/fb0 | tr -d "\\0" | wc -c); [ $N -gt 400000 ] && echo COV""ER || echo N=$N', 'COVER')
 for k in ('d', 'semicolon', 'ret'):
     vm.keys(k); time.sleep(0.3)
 time.sleep(8)
@@ -3145,6 +3151,9 @@ check('... with a new cookie', 'A=$(' + XCOOKIE % '/run/my-login/xauth-0' + '); 
 check('... the last session\'s cookie doesn\'t open it (xspy with it)',
       'su xspy -c "XAUTHORITY=/tmp/old-xauth python3 /etc/xopen-test.py :0" 2>&1', 'X=refused')
 check('... the new session\'s does', as_user('python3 /etc/xopen-test.py :0'), 'X=open')
+check('(1.19.0) ... ~/.Xauthority: the other display\'s entry kept, one of this display',
+      'echo N=$(xauth -f /home/dominic/.Xauthority list | grep -c "unix:12 .*00112233445566778899aabbccddeeff") '
+      'ALL=$(xauth -f /home/dominic/.Xauthority list | wc -l)', 'N=1 ALL=2')
 vm.run('rm -f /tmp/old-xauth /tmp/old-xorg; ' + XSPY_DEL, 30)
 vm.run('cp /tmp/shadow.bak /etc/shadow; rm -f /tmp/shadow.bak', 30)
 # (1.16.0) the login screen takes the user's layout: dominic switches the
@@ -3208,10 +3217,62 @@ check('... "de,us" on group 1: the group written down, the consoles us', CON % '
 vm.run(as_user('setxkbmap -layout se -option ""'), 30)
 time.sleep(4)
 check('... "se" (no console keymap of ours): the consoles the system\'s', CON % 'se', 'K=[] C=[] F=1 G=group:0')
-vm.run(as_user('setxkbmap us'), 30)
+# (1.19.0) a variant: the consoles have it (the key right of the sharp s types
+# an acute accent, not a dead key); one without a keymap: the layout's
+vm.run(as_user('setxkbmap de nodeadkeys'), 30)
+time.sleep(4)
+check('(1.19.0) "de(nodeadkeys)": the consoles too', CON % 'de', 'K=[de-nodeadkeys] C=[de-nodeadkeys] F=1 G=group:0')
+vt3_reader()
+for k in ('equal', 'e', 'ret'):
+    vm.keys(k); time.sleep(0.3)
 time.sleep(3)
-vm.run(as_user('openbox --exit'), 30)
+check('... console 3: acute accent, e (no dead key)', TYPED, 'TYPED=c2b4650a')
+vm.run('rm -f /tmp/vt3.typed; chvt 7; sleep 3', 30)
+vm.run(as_user('setxkbmap de neo'), 30)
+time.sleep(4)
+check('... "de(neo)" (no keymap of ours): "de"', CON % 'de', 'K=[de] C=[de] F=1 G=group:0')
+# (1.19.0) two sessions (Switch user): the consoles have the layout of the
+# one in front, on a text console of the one that was last. anna logs in on
+# :1 (console 8). Then dominic's session ends behind hers: she stays in
+# front, and :0's next X server comes when console 7 is shown again.
+vm.run('adduser -D -s /bin/sh anna; H=$(printf "anna" | openssl passwd -6 -stdin); '
+       'sed -i "s|^anna:[^:]*:|anna:$H:|" /etc/shadow', 30)
+vm.run(as_user('my-power switch-user'), 30)
+time.sleep(60)
+vm.keys('shift-tab'); time.sleep(1); vm.keys('esc'); time.sleep(1)
+vm.type('anna'); vm.keys('tab'); time.sleep(3)
+vm.type('anna\n')
+time.sleep(60)
+def as_anna(cmd):
+    return "su anna -c 'export DISPLAY=:1; " + cmd + "'"
+TWO = ('echo 0=[$(cat /run/my-login/kbd-0 2>/dev/null)] 1=[$(cat /run/my-login/kbd-1 2>/dev/null)] '
+       'C=[$(cat /run/my-login/console-layout)] VT=$(cat /sys/class/tty/tty0/active)')
+vm.run(as_anna('setxkbmap us intl'), 30)
+time.sleep(4)
+check('(1.19.0) a second session in front: hers', TWO, '0=[de] 1=[us-intl] C=[us-intl] VT=tty8')
+vm.run("su dominic -c 'DISPLAY=:0 setxkbmap fr'", 30)
+time.sleep(4)
+check('... a change behind it: still hers', TWO, '0=[fr] 1=[us-intl] C=[us-intl] VT=tty8')
+vm.run('chvt 7', 30)
+time.sleep(4)
+check('... dominic\'s in front: his', TWO, '0=[fr] 1=[us-intl] C=[fr] VT=tty7')
+vm.run('chvt 1', 30)
+time.sleep(4)
+check('... a text console: his, the last one in front', TWO, 'C=[fr] VT=tty1')
+vm.run("su dominic -c 'DISPLAY=:0 setxkbmap us'", 30)
+time.sleep(3)
+vm.run('chvt 8', 30)
+time.sleep(4)
+vm.run("su dominic -c 'DISPLAY=:0 openbox --exit'", 30)
 time.sleep(25)
+check('... his session ends behind hers: she stays in front, no X server for :0 yet',
+      'echo VT=$(cat /sys/class/tty/tty0/active) X=$(pidof Xorg | wc -w) S=$(cat /run/my-login/0)', 'VT=tty8 X=1 S=waiting')
+vm.run(as_anna('openbox --exit'), 30)
+time.sleep(40)
+check('... hers ends: console 7, the login screen, the consoles the system\'s',
+      'echo VT=$(cat /sys/class/tty/tty0/active) X=$(pidof Xorg | wc -w) C=[$(cat /run/my-login/console-layout)]',
+      'VT=tty7 X=1 C=[]')
+vm.run('deluser --remove-home anna; true', 30)
 check('... logged out: the consoles the system\'s again, "us" written down', CON % 'us', 'K=[] C=[] F=1 G=group:0')
 check('... the German keymap loaded (the euro sign on a key)',
       '[ "$(dumpkeys -C /dev/tty2 2>/dev/null | grep -c -i -e euro -e "u+20ac")" -gt 0 ] && echo EURO=yes', 'EURO=yes')

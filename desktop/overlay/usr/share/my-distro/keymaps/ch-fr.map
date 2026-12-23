@@ -1,0 +1,21 @@
+# The text console's keyboard layout "ch-fr" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwertz/de_CH-latin1
+# on: ch
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: caron dead_caron
+# Not in the kernel's full table: 42 of dead_abovedot, 5 of dead_abovering, 11 of dead_breve, 47 of dead_caron, 5 of dead_doubleacute, 6 of dead_horn, 18 of dead_macron, 9 of dead_ogonek
+plain keycode  26 = +U+00E8
+shift keycode  26 = +U+00FC
+plain keycode  39 = +U+00E9
+shift keycode  39 = +U+00F6
+plain keycode  40 = +U+00E0
+shift keycode  40 = +U+00E4
+shiftl keycode  26 = U+00C8
+shiftl keycode  39 = U+00C9
+shiftl keycode  40 = U+00C0
+shiftl shift keycode  26 = U+00DC
+shiftl shift keycode  39 = U+00D6
+shiftl shift keycode  40 = U+00C4

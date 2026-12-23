@@ -875,15 +875,31 @@ too while your session runs, and the system's again when it ends. Until
 the login screen does it (`my-login`, which runs as root and is connected
 to your X server): once a second it looks whether the layout or the group
 changed, and runs `my-console-keymap` with the current group's layout
-(`de,us` on `us`: `us`; a variant like `nodeadkeys` doesn't count). A
-session can't choose any other keymap: only a name of lower-case letters
-whose file is in `/usr/share/my-distro/keymaps` (the layouts the setup
-offers) is taken, and `my-console-keymap` checks it again. A layout
-without such a file (`se`) gives the console the system's layout. The
-keymap belongs to all consoles at once, so with two sessions (*Switch
-user*) the one whose layout changed last has it; when it ends, the other's
-comes back (`/run/my-login/kbd-N`: what the session on display :N wants,
-`/run/my-login/console-layout`: what is loaded, empty for the system's).
+(`de,us` on `us`: `us`). A session can't choose any other keymap: only a
+name (lower-case letters, digits, `_` and `-`) whose file is in
+`/usr/share/my-distro/keymaps` (the layouts the setup offers) is taken, and
+`my-console-keymap` checks it again. A layout without such a file (`se`)
+gives the console the system's layout (`/run/my-login/kbd-N`: what the
+session on display :N wants, `/run/my-login/console-layout`: what is loaded,
+empty for the system's).
+
+(1.19.0) **Variants, and the session in front.** The console has the common
+variants of these layouts too: `setxkbmap de nodeadkeys` gives it
+`de-nodeadkeys.map`, `us intl` `us-intl.map`, and so on (60: no dead keys,
+the US international ones, Dvorak, Colemak and Workman, the French `oss`,
+`latin9`, `azerty`, `afnor` and `bepo`, Swiss French, Czech `qwerty` and
+`bksl`, Turkish `f`, ...; `ls /usr/share/my-distro/keymaps` shows them, the
+list is `VARIANTS` in `desktop/make-console-keymaps.py`). Some of the files
+have only what differs from their layout; all keymaps together take less
+than 100 KB of the compressed image. A variant without a file (`neo`, `mac`)
+gives the layout without it, as in 1.17.0. A line `XkbVariant` set by hand
+in `00-keyboard.conf` counts for the consoles and the passphrase prompt too.
+Ctrl and Alt with a letter are now the letter's on every layout (on the
+Czech one Ctrl+Z and Ctrl+Y were swapped). With two sessions (*Switch user*)
+the keymap, which belongs to all consoles at once, follows the session in
+front; on a text console, the one that was in front last. Until 1.18.0 it
+followed the one whose layout changed last. The kernel tells the login
+screen when another console comes to the front.
 
 (1.16.0) **The login screen has your keyboard layout.** If you switch the
 layout in a session (`setxkbmap de,us`, or the key that switches between
@@ -959,7 +975,11 @@ keeps the group you are on (it never changes the layout).
    programs (a terminal).
 6. *Log out* ends the session; `my-login` ends with it, and
    `login-screen` starts a new X server with a new cookie and the login
-   screen (1.18.0; before, the same X server stayed).
+   screen (1.18.0; before, the same X server stayed). (1.19.0) In between,
+   the login screen's wallpaper is on the screen (painted on `/dev/fb0`)
+   instead of black. If another console is in front when the session ends
+   (*Switch user*, Ctrl+Alt+F1), it stays there, and the login screen
+   starts when you go to console 7.
    *Power off* sends init `SIGUSR2`: it stops all processes, makes the root
    filesystem read-only (installed system) and powers off.
 
@@ -2540,7 +2560,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/bin/my-sandbox`, `my-hibernate`, `my-switch-user` | Sandbox, hibernate, switch user |
 | `desktop/overlay/etc/init.d/S03audit`, `S50crond`, `etc/audit/` | Audit log, scheduled tasks |
 | `desktop/overlay/usr/lib/my-distro/session-env`, `second-login` | The session's language and proxy; the second login screen for Switch user |
-| `desktop/overlay/usr/lib/my-distro/login-screen`, `login/xauth-file.h` | (1.18.0) An X server with `my-login` and a cookie of its own: `my-login --new-auth :N` writes `/run/my-login/xauth-N` (root's, 0600), Xorg gets `-auth` it; a new X server (and cookie) for every session on :0; `my-login` gives the session the cookie in `~/.Xauthority` (the user's, 0600; `/run/user/UID/Xauthority` if the home folder can't be written) and sets `XAUTHORITY`; `my-run` and `my-sandbox` put it in the sandbox's `/tmp`, `in-session` and `my-admin` pass it on |
+| `desktop/overlay/usr/lib/my-distro/login-screen`, `login/xauth-file.h` | (1.18.0) An X server with `my-login` and a cookie of its own: `my-login --new-auth :N` writes `/run/my-login/xauth-N` (root's, 0600), Xorg gets `-auth` it; a new X server (and cookie) for every session on :0; `my-login` gives the session the cookie in `~/.Xauthority` (the user's, 0600, 1.19.0: its other entries kept, under xauth's lock; `/run/user/UID/Xauthority` if the home folder can't be written) and sets `XAUTHORITY`; (1.19.0) `my-login --wait-vt 7` waits with the next one until console 7 is in front; `my-run` and `my-sandbox` put it in the sandbox's `/tmp`, `in-session` and `my-admin` pass it on |
 | `po/*.po`, `po/my-distro.pot`, `settings/i18n.h`, `desktop/package/my-locale` | The translations (German, French, Spanish, Italian, Polish, Romanian, Turkish), their template, and how the programs find them |
 | `desktop/overlay/usr/bin/my-update` | System updates (Python), settings in `desktop/overlay/etc/my-distro/update.conf`, public key `update-key.pem` |
 | `desktop/overlay/usr/bin/my-pkg`, `settings/my-software.c` | Package manager and the Software app; `settings/my-pick-file.c` asks for a file for Start menu entries like the PDF viewer |
@@ -2573,7 +2593,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/overlay/usr/share/wireplumber/scripts/client/my-play-only.lua` | Programs without the microphone may only play sound (clients of `pipewire-0-play`) |
 | `desktop/patches/pcmanfm/` | PCManFM: `smb://` in the address bar goes to `my-share`; (1.12.0) `--select FILE` opens a folder with a file selected |
 | `login/speech.h` | Speech of the login and lock screens for the screen reader |
-| `login/xkb-layouts.h` | (1.16.0) A user's keyboard layout for the login screen: how `my-login` writes it down (`/var/lib/my-distro/layouts/NAME`) and reads it back (names checked, no `srvrkeys:`), the `setxkbmap` arguments; (1.17.0) the session's layout for the text consoles (one of the setup's only) |
+| `login/xkb-layouts.h` | (1.16.0) A user's keyboard layout for the login screen: how `my-login` writes it down (`/var/lib/my-distro/layouts/NAME`) and reads it back (names checked, no `srvrkeys:`), the `setxkbmap` arguments; (1.17.0) the session's layout for the text consoles (one of the setup's only; 1.19.0: with its variant), (1.19.0) which session's: the one in front |
 | `login/utf8-keys.h` | (1.15.0) Passwords typed as UTF-8 on the login screen, the screen lock and the permissions' password screen: Xlib's input method, whole characters, a dot each |
 | `desktop/overlay/usr/sbin/my-secureboot`, `desktop/package/my-secureboot`, `desktop/secureboot/` | Secure Boot: enrolling the key, shim, the certificate, GRUB's SBAT |
 | `desktop/overlay/usr/lib/my-distro/firmware`, `esp-mount` | Firmware updates (fwupd); mounting the EFI partition |
@@ -2601,7 +2621,7 @@ http.server`, and in the VM put `url = http://10.0.2.2:8000/` into
 | `desktop/users.table` | User accounts |
 | `desktop/make-wallpaper.py` | Draws the wallpapers, one per theme, and the clock icon (Python + Pillow) |
 | `desktop/make-bluetooth-icon.py` | Draws the Bluetooth icon (Python, no extra modules) |
-| `desktop/make-console-keymaps.py` | (1.16.0) Makes the console's keymaps (`overlay/usr/share/my-distro/keymaps/`) from the build's xkeyboard-config and kbd |
+| `desktop/make-console-keymaps.py` | (1.16.0) Makes the console's keymaps (`overlay/usr/share/my-distro/keymaps/`) from the build's xkeyboard-config and kbd; (1.19.0) also the variants' (`VARIANTS`) |
 | `config/`, `rootfs/` | The minimal version |
 
 ## Customize
@@ -2649,7 +2669,8 @@ change the next time they start.
 - **Keyboard layout:** `desktop/overlay/etc/X11/xorg.conf.d/00-keyboard.conf`
   (the default; the setup changes it), the list offered in `settings/my-setup.c`
   (1.16.0: a layout added there needs its kbd keymap in `LAYOUTS` of
-  `desktop/make-console-keymaps.py`; run that after a build, for the console).
+  `desktop/make-console-keymaps.py`; run that after a build, for the console;
+  1.19.0: a variant for the console goes into `VARIANTS` there).
 - **Wallpapers:** edit `desktop/make-wallpaper.py` and run it.
 - **Color themes:** the list in `settings/settings.c`; add a matching entry
   to `THEMES` in `desktop/make-wallpaper.py` for its wallpaper.
@@ -2683,13 +2704,13 @@ bash tests/t_crash.sh         # the crash report script (1.9.0: guarded and set-
 bash tests/t_reader_restart.sh   # (1.11.0) the reader's restart: GTK/Qt in maps, scripts and their interpreters; (1.16.0) toolkits without AT-SPI, GTK 2's module, terminals (/dev/ptmx), my-power libs, relative script paths by inode, -c and the environment, MY_RUN_PROGRAM; (1.17.0) code from standard input or an open file, the program of a sandbox from before 1.16.0, Electron programs and their switch, a terminal below a program, my-sandbox's --as, --cwd, marks and the reader's bus; no VM, no root
 bash tests/t_permissions.sh   # app permissions (1.10.0): my-perms, my-run reading root's file, the old file brought over; (1.11.0) waits after wrong passwords; (1.16.0) MY_RUN_PROGRAM, my-run --as; (1.17.0) my-run --as --sandbox; no VM, no root
 bash tests/t_secure_prompt.sh # (1.14.0) my-perms ask with a fake password screen: what it is told, right/wrong/cancel, switched off (5) and not shown (8), one at a time; my-perms-prompt's text (--dry-run); (1.15.0) UTF-8 passwords, the field, the session's layout section; (1.19.0) nothing taken before Ctrl+Alt+Del, the --key screen, which keys and buttons my-secure-key counts; no VM, no root
-bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; my-login.c builds; no VM, no root
-bash tests/t_xauth.sh         # (1.18.0) the X servers' cookies: xauth-file.h's files (xauth reads them, the right display among several, cut-off and odd files, links), login-screen with stand-ins (-auth, XAUTHORITY, a new cookie every time, gives up when the X server can't start, odd arguments), the cookie in my-sandbox and my-run, -auth and XAUTHORITY where the system uses a display; my-login.c builds; no VM, no root (that the X server keeps others out: t_live.py)
+bash tests/t_layouts.sh       # (1.16.0) the login screen's layout per user: the file's checks (odd names, groups beyond the layouts, srvrkeys), setxkbmap's arguments, the label; (1.17.0) the console's layout for a session (only one of the setup's keymaps, no odd name, folder or link), written down at login and on a change; (1.19.0) variants, and which session's layout with several; my-login.c builds; no VM, no root
+bash tests/t_xauth.sh         # (1.18.0) the X servers' cookies: xauth-file.h's files (xauth reads them, the right display among several, cut-off and odd files, links), (1.19.0) the merge with ~/.Xauthority's other entries (broken, big, a pipe, a link, xauth's lock), login-screen with stand-ins (-auth, XAUTHORITY, a new cookie every time, gives up when the X server can't start, odd arguments), the cookie in my-sandbox and my-run, -auth and XAUTHORITY where the system uses a display; my-login.c builds; no VM, no root (that the X server keeps others out: t_live.py)
 bash tests/t_restart_pcmanfm.sh   # (1.13.0) restart-pcmanfm: no windows -> restart, windows -> leave, --wait, (1.15.0: look every 2 s) --all-users; fake /proc, no VM, no root (1.17.0: my-windows' count without a window manager's list, in t_live.py)
 bash tests/t_guard_libs.sh   # (1.12.0, 1.13.0: and by names as text, dlopen) my-guard's GTK/Qt list by the real libraries: ELF fixtures with gcc (indirect, RUNPATH, non-ELF, broken), my-guard on a fake tree; (1.16.0) "terminal" marks, GTK 2 with its at-spi module; no VM, no root
 bash tests/t_reader_caret.sh  # (1.11.0) the screen reader's caret reading: key -> character/word/line, selection changes, (1.12.0) key or click and what a click reads, (1.13.0) editing and command keys and what a move of the program's reads, (1.14.0) when and where a Find bar's match is read, (1.15.0) what a field the program fills anew says, (1.16.0) what the reader tells my-term about xterm (scroll bar, Shift+Page Up / Down, the resources line); no VM, seconds
 bash tests/t_term_caret.sh    # (1.13.0) my-term's caret reading: bash through my-term on a pty, a fake my-reader.say; what each key says; (1.14.0) and with the prompt markers (OSC 133) in bash, BusyBox ash if there is one (BUSYBOX=path), a two-line coloured prompt; (1.15.0) the markers around a PS1 of the user's own (bash's PROMPT_COMMAND as a string and an array, ash's ENV, zsh if there is one), clicks through the fifo (line, word, lines, drag, mouse tracking); (1.16.0) clicks in the scrollback (wheel, Shift+Page Up, scroll bar buttons, output, ESC [3J, Alt+middle), a scroll bar on the left, other borders, the right button, charClass, the prompt found without markers (Ctrl+L in bash and in ash after a PS1 set at the prompt), bash's DEBUG trap, ash with an ENV of the user's own; (1.17.0) a zsh prompt that changes as Ctrl+L redraws it, a DEBUG trap of the user's chained after ours, triple / double clicks over a wrapped line, 5000 saved lines, scrollTtyOutput off, xterm's options from a parent named xterm (-sl, -cc, -xrm), the questions to xterm after a Ctrl click and a reset seen from its answers; (1.19.0) what the image's xterm says itself (a pretend one: scrolled back, the resets, one while output was on its way, the alternate screen), a dash whose `/proc` files can't be read (as another user's), zsh prompts of another width after Ctrl+L, the image's bash if it is built (MYBASH=path); no VM, about 5 minutes
-bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; (1.17.0) the Caps Lock light and udev's flag, --initramfs, who makes the initramfs again; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr, 1.17.0: Shift+AltGr and Caps Lock's keymaps; dead keys' table, 1.17.0: the compose lines alone give the same table), ä and € as Unicode; no VM, no root, seconds
+bash tests/t_console_keymap.sh   # (1.16.0) my-console-keymap on a pretend root with fake loadkeys/kbd_mode: the layout it reads, what loadkeys gets, a console in raw mode, unknown and bad names, --bkeymap; (1.17.0) the Caps Lock light and udev's flag, --initramfs, who makes the initramfs again; every layout of the setup has a keymap; with the build output: the keymaps are up to date, each layout through the image's loadkeys types what X types (plain, Shift, AltGr, 1.17.0: Shift+AltGr and Caps Lock's keymaps; dead keys' table, 1.17.0: the compose lines alone give the same table), ä and € as Unicode; (1.19.0) the same for the variants, and Ctrl and Alt with the letters; no VM, no root, seconds
 bash tests/t_share_path.sh   # (1.13.0) Network share's smb:// folders: which part of a link is mounted, (1.15.0: the %20 mount names, the old _ names) which mount a link reuses (/proc/mounts, prefixpath), my-power refusing bad paths, (1.16.0) --smb1 and vers=1.0; gcc and GLib, no VM, no root
 python3 tests/t_chromium_update.py   # the Chromium update without a VM, seconds
 python3 tests/t_pkg.py out/packages         # Software app packages: tcc, Docker, Samba, ClamAV, Node.js; (1.12.0) Pixeltool (Qt) and the screen reader; (1.14.0) the D-Bus Viewer (Qt 6) next to it
@@ -2772,10 +2793,11 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
   the screen lock, the permissions' password screen, the desktop's windows
   and the text console (Ctrl+Alt+F1, recovery mode, the disk's passphrase
   prompt). What is left: (1.17.0) the console follows a session's layout
-  only for the layouts the setup offers (others give it the system's), one
-  layout at a time (the current group's, without its variant), and with
-  two sessions the one whose layout changed last, not the one in front; a
-  console login keeps whatever is loaded when a session starts or ends.
+  only for the layouts the setup offers (others give it the system's) and
+  (1.19.0) their common variants (not `neo`, `mac`, other scripts and rare
+  ones: those give the layout without the variant), one layout at a time
+  (the current group's); a console login keeps whatever is loaded when a
+  session starts, ends or comes to the front.
   The kernel's table
   takes only 255 dead-key combinations: those with the letters of the
   plain and Shift levels come first, then AltGr's, then (1.17.0)
@@ -2801,15 +2823,23 @@ make run    # boots in the terminal; quit with Ctrl-A, then X
 - (1.18.0) Only the X server's cookie keeps other accounts off a display:
   whoever has the cookie (the user, root, a program the user gives it to)
   can open it, and the sandboxes (`my-run`, `my-sandbox`) get it, as they
-  have the screen anyway. A session's other entries in `~/.Xauthority`
-  (from `ssh -X`, say) are replaced at login. The login screen's X server
-  is started again after every session: the screen is black for a moment
-  after *Log out*; if a session on :0 ends while a *Switch user* screen is
-  shown, the new login screen on console 7 comes to the front. A session
-  started with a home folder that can't be written has its cookie in
+  have the screen anyway. (1.19.0) A login keeps the other entries in
+  `~/.Xauthority` (from `ssh -X`, say) and replaces this display's; what
+  comes after a broken entry is lost, and so is a file over 64 KB or one
+  that is a link. The login screen's X server is started again after every
+  session (a cookie lasts as long as its server, and two servers can't have
+  the same display, so the next one can't start before the old one ended):
+  (1.19.0) the wallpaper is shown meanwhile, but the screen is still
+  black for a moment when the graphics driver changes over (about 1 second
+  instead of 9 to 17 in QEMU without KVM, where everything is slow; not
+  measured on a real computer), and longer (3 to 6 seconds there) when the
+  login screen had to wait for console 7: a session that ended behind
+  another console, or after a "Switch user" one. With a GPU the new X server can start with
+  the wallpaper (`-background none`): untested, QEMU has none. A session
+  started with a home folder that can't be written (or while another
+  program holds `~/.Xauthority`'s lock for over 2 seconds) has its cookie in
   `/run/user/UID/Xauthority`: `su NAME -c 'DISPLAY=:0 ...'` then needs
-  `XAUTHORITY` set, and the permission screen can't read that session's
-  layout (it shows the system's).
+  `XAUTHORITY` set.
 - (1.15.0) The digital microphones, and often the speakers, of newer Intel
   laptops (Sound Open Firmware, see [Sound](#sound)) are added to the image:
   SOF, SoundWire and DMIC drivers, firmware and topologies, ALSA's UCM

@@ -1,0 +1,13 @@
+# The text console's keyboard layout "de-deadtilde" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwertz/de-latin1
+# on: de
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: circumflex C, circumflex c, circumflex S, circumflex s, circumflex Z, circumflex z, diaeresis Y, belowdot dead_belowdot, abovedot dead_abovedot, caron equal
+# Not in the kernel's full table: 44 of dead_abovedot, 8 of dead_abovering, 32 of dead_belowdot, 14 of dead_breve, 53 of dead_caron, 1 of dead_cedilla, 7 of dead_diaeresis, 1 of dead_doubleacute, 24 of dead_macron, 12 of dead_ogonek, 15 of dead_tilde
+altgr keycode  27 = dead_tilde
+shift altgr keycode  27 = dead_macron
+shiftl altgr keycode  27 = dead_tilde
+shiftl shift altgr keycode  27 = dead_macron

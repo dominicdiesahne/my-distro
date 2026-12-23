@@ -1,0 +1,415 @@
+# The text console's keyboard layout "gb-colemak" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/uk
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# (1.19.0) The Caps Lock key is X's BackSpace: those keymaps are not used.
+# kbd's table has these differently: breve dead_breve, caron dead_caron
+# Not in the kernel's full table: 15 of dead_caron, 1 of dead_cedilla, 16 of dead_circumflex, 1 of dead_diaeresis, 6 of dead_doubleacute, 1 of dead_ogonek
+keymaps 3,16,17,18,19,20,21,22,24,25,28
+keycode 58 = Delete
+altgr keycode   2 = U+00A1
+shift altgr keycode   2 = U+00B9
+altgr keycode   3 = U+00B2
+shift altgr keycode   3 = U+215B
+altgr keycode   4 = U+00B3
+shift altgr keycode   4 = U+00A3
+altgr keycode   5 = U+20AC
+shift altgr keycode   5 = U+00BC
+altgr keycode   6 = U+20AC
+shift altgr keycode   6 = U+00A5
+altgr keycode   7 = U+0127
+shift altgr keycode   7 = U+0126
+altgr keycode   8 = U+00F0
+shift altgr keycode   8 = U+00D0
+altgr keycode   9 = U+00FE
+shift altgr keycode   9 = U+00DE
+altgr keycode  10 = U+2018
+shift altgr keycode  10 = U+201C
+altgr keycode  11 = U+2019
+shift altgr keycode  11 = U+201D
+altgr keycode  12 = U+2013
+shift altgr keycode  12 = U+2014
+altgr keycode  13 = U+00D7
+shift altgr keycode  13 = U+00F7
+altgr keycode  16 = U+00E4
+shift altgr keycode  16 = U+00C4
+altgr keycode  17 = U+00E5
+shift altgr keycode  17 = U+00C5
+plain keycode  18 = +U+0066
+shift keycode  18 = +U+0046
+altgr keycode  18 = U+00E3
+shift altgr keycode  18 = U+00C3
+plain keycode  19 = +U+0070
+shift keycode  19 = +U+0050
+altgr keycode  19 = U+00F8
+shift altgr keycode  19 = U+00D8
+plain keycode  20 = +U+0067
+shift keycode  20 = +U+0047
+altgr keycode  20 = dead_kogonek
+shift altgr keycode  20 = U+007E
+plain keycode  21 = +U+006A
+shift keycode  21 = +U+004A
+altgr keycode  21 = U+0111
+shift altgr keycode  21 = U+0110
+plain keycode  22 = +U+006C
+shift keycode  22 = +U+004C
+altgr keycode  22 = U+0142
+shift altgr keycode  22 = U+0141
+plain keycode  23 = +U+0075
+shift keycode  23 = +U+0055
+altgr keycode  23 = U+00FA
+shift altgr keycode  23 = U+00DA
+plain keycode  24 = +U+0079
+shift keycode  24 = +U+0059
+altgr keycode  24 = U+00FC
+shift altgr keycode  24 = U+00DC
+plain keycode  25 = U+003B
+shift keycode  25 = U+003A
+altgr keycode  25 = U+00F6
+shift altgr keycode  25 = U+00D6
+altgr keycode  26 = U+00AB
+shift altgr keycode  26 = U+2039
+altgr keycode  27 = U+00BB
+shift altgr keycode  27 = U+203A
+altgr keycode  30 = U+00E1
+shift altgr keycode  30 = U+00C1
+plain keycode  31 = +U+0072
+shift keycode  31 = +U+0052
+altgr keycode  31 = dead_grave
+shift altgr keycode  31 = U+007E
+plain keycode  32 = +U+0073
+shift keycode  32 = +U+0053
+altgr keycode  32 = U+00DF
+shift altgr keycode  32 = U+1E9E
+plain keycode  33 = +U+0074
+shift keycode  33 = +U+0054
+altgr keycode  33 = dead_acute
+shift altgr keycode  33 = dead_kdoubleacute
+plain keycode  34 = +U+0064
+shift keycode  34 = +U+0044
+altgr keycode  34 = dead_diaeresis
+shift altgr keycode  34 = U+007E
+altgr keycode  35 = dead_kcaron
+shift altgr keycode  35 = U+007E
+plain keycode  36 = +U+006E
+shift keycode  36 = +U+004E
+altgr keycode  36 = U+00F1
+shift altgr keycode  36 = U+00D1
+plain keycode  37 = +U+0065
+shift keycode  37 = +U+0045
+altgr keycode  37 = U+00E9
+shift altgr keycode  37 = U+00C9
+plain keycode  38 = +U+0069
+shift keycode  38 = +U+0049
+altgr keycode  38 = U+00ED
+shift altgr keycode  38 = U+00CD
+plain keycode  39 = +U+006F
+shift keycode  39 = +U+004F
+altgr keycode  39 = U+00F3
+shift altgr keycode  39 = U+00D3
+altgr keycode  40 = dead_circumflex
+shift altgr keycode  40 = dead_kcaron
+shift altgr keycode  41 = U+007E
+altgr keycode  43 = dead_grave
+shift altgr keycode  43 = dead_kbreve
+altgr keycode  44 = U+00E6
+shift altgr keycode  44 = U+00C6
+altgr keycode  45 = dead_circumflex
+shift altgr keycode  45 = U+007E
+altgr keycode  46 = U+00E7
+shift altgr keycode  46 = U+00C7
+altgr keycode  47 = U+0153
+shift altgr keycode  47 = U+0152
+altgr keycode  48 = dead_kbreve
+shift altgr keycode  48 = U+007E
+plain keycode  49 = +U+006B
+shift keycode  49 = +U+004B
+altgr keycode  49 = dead_abovering
+shift altgr keycode  49 = U+007E
+altgr keycode  50 = dead_macron
+shift altgr keycode  50 = U+007E
+altgr keycode  51 = dead_cedilla
+shift altgr keycode  51 = U+007E
+altgr keycode  52 = dead_abovedot
+shift altgr keycode  52 = U+007E
+altgr keycode  53 = U+00BF
+shift altgr keycode  53 = U+007E
+altgr keycode  86 = U+007E
+shift altgr keycode  86 = U+00A6
+alt keycode  18 = Meta_f
+alt keycode  19 = Meta_p
+alt keycode  20 = Meta_g
+alt keycode  21 = Meta_j
+alt keycode  22 = Meta_l
+alt keycode  23 = Meta_u
+alt keycode  24 = Meta_y
+alt keycode  31 = Meta_r
+alt keycode  32 = Meta_s
+alt keycode  33 = Meta_t
+alt keycode  34 = Meta_d
+alt keycode  36 = Meta_n
+alt keycode  37 = Meta_e
+alt keycode  38 = Meta_i
+control keycode  39 = Control_o
+shift control keycode  39 = Control_o
+alt keycode  39 = Meta_o
+shift alt keycode  39 = Meta_O
+control alt keycode  39 = Meta_Control_o
+alt keycode  49 = Meta_k
+compose '*' U+0020 to U+00B0
+compose '_' U+0020 to U+00AF
+compose 'U' U+0020 to U+02D8
+compose '.' U+0020 to U+02D9
+compose 'c' U+0020 to U+02C7
+compose ',' U+0020 to U+00B8
+compose 'k' U+0020 to U+02DB
+compose '`' 'A' to U+00C0
+compose U+0027 'A' to U+00C1
+compose '^' 'A' to U+00C2
+compose '"' 'A' to U+00C4
+compose '*' 'A' to U+00C5
+compose ',' 'C' to U+00C7
+compose '`' 'E' to U+00C8
+compose U+0027 'E' to U+00C9
+compose '^' 'E' to U+00CA
+compose '"' 'E' to U+00CB
+compose '`' 'I' to U+00CC
+compose U+0027 'I' to U+00CD
+compose '^' 'I' to U+00CE
+compose '"' 'I' to U+00CF
+compose '`' 'O' to U+00D2
+compose U+0027 'O' to U+00D3
+compose '^' 'O' to U+00D4
+compose '"' 'O' to U+00D6
+compose '`' 'U' to U+00D9
+compose U+0027 'U' to U+00DA
+compose '^' 'U' to U+00DB
+compose '"' 'U' to U+00DC
+compose U+0027 'Y' to U+00DD
+compose '`' 'a' to U+00E0
+compose U+0027 'a' to U+00E1
+compose '^' 'a' to U+00E2
+compose '"' 'a' to U+00E4
+compose '*' 'a' to U+00E5
+compose ',' 'c' to U+00E7
+compose '`' 'e' to U+00E8
+compose U+0027 'e' to U+00E9
+compose '^' 'e' to U+00EA
+compose '"' 'e' to U+00EB
+compose '`' 'i' to U+00EC
+compose U+0027 'i' to U+00ED
+compose '^' 'i' to U+00EE
+compose '"' 'i' to U+00EF
+compose '`' 'o' to U+00F2
+compose U+0027 'o' to U+00F3
+compose '^' 'o' to U+00F4
+compose '"' 'o' to U+00F6
+compose '`' 'u' to U+00F9
+compose U+0027 'u' to U+00FA
+compose '^' 'u' to U+00FB
+compose '"' 'u' to U+00FC
+compose U+0027 'y' to U+00FD
+compose '"' 'y' to U+00FF
+compose '_' 'A' to U+0100
+compose '_' 'a' to U+0101
+compose 'U' 'A' to U+0102
+compose 'U' 'a' to U+0103
+compose 'k' 'A' to U+0104
+compose 'k' 'a' to U+0105
+compose U+0027 'C' to U+0106
+compose U+0027 'c' to U+0107
+compose '^' 'C' to U+0108
+compose '^' 'c' to U+0109
+compose '.' 'C' to U+010A
+compose '.' 'c' to U+010B
+compose 'c' 'C' to U+010C
+compose 'c' 'c' to U+010D
+compose 'c' 'D' to U+010E
+compose 'c' 'd' to U+010F
+compose '_' 'E' to U+0112
+compose '_' 'e' to U+0113
+compose 'U' 'E' to U+0114
+compose 'U' 'e' to U+0115
+compose '.' 'E' to U+0116
+compose '.' 'e' to U+0117
+compose 'k' 'E' to U+0118
+compose 'k' 'e' to U+0119
+compose 'c' 'E' to U+011A
+compose 'c' 'e' to U+011B
+compose '^' 'G' to U+011C
+compose '^' 'g' to U+011D
+compose 'U' 'G' to U+011E
+compose 'U' 'g' to U+011F
+compose '.' 'G' to U+0120
+compose '.' 'g' to U+0121
+compose ',' 'G' to U+0122
+compose ',' 'g' to U+0123
+compose '^' 'H' to U+0124
+compose '^' 'h' to U+0125
+compose '_' 'I' to U+012A
+compose '_' 'i' to U+012B
+compose 'U' 'I' to U+012C
+compose 'U' 'i' to U+012D
+compose 'k' 'I' to U+012E
+compose 'k' 'i' to U+012F
+compose '.' 'I' to U+0130
+compose '.' 'i' to U+0131
+compose '^' 'J' to U+0134
+compose '^' 'j' to U+0135
+compose ',' 'K' to U+0136
+compose ',' 'k' to U+0137
+compose U+0027 'L' to U+0139
+compose U+0027 'l' to U+013A
+compose ',' 'L' to U+013B
+compose ',' 'l' to U+013C
+compose 'c' 'L' to U+013D
+compose 'c' 'l' to U+013E
+compose U+0027 'N' to U+0143
+compose U+0027 'n' to U+0144
+compose ',' 'N' to U+0145
+compose ',' 'n' to U+0146
+compose 'c' 'N' to U+0147
+compose 'c' 'n' to U+0148
+compose '_' 'O' to U+014C
+compose '_' 'o' to U+014D
+compose 'U' 'O' to U+014E
+compose 'U' 'o' to U+014F
+compose U+0027 'R' to U+0154
+compose U+0027 'r' to U+0155
+compose ',' 'R' to U+0156
+compose ',' 'r' to U+0157
+compose 'c' 'R' to U+0158
+compose 'c' 'r' to U+0159
+compose U+0027 'S' to U+015A
+compose U+0027 's' to U+015B
+compose '^' 'S' to U+015C
+compose '^' 's' to U+015D
+compose ',' 'S' to U+015E
+compose ',' 's' to U+015F
+compose 'c' 'S' to U+0160
+compose 'c' 's' to U+0161
+compose ',' 'T' to U+0162
+compose ',' 't' to U+0163
+compose 'c' 'T' to U+0164
+compose 'c' 't' to U+0165
+compose '_' 'U' to U+016A
+compose '_' 'u' to U+016B
+compose 'U' 'U' to U+016C
+compose 'U' 'u' to U+016D
+compose '*' 'U' to U+016E
+compose '*' 'u' to U+016F
+compose 'k' 'U' to U+0172
+compose 'k' 'u' to U+0173
+compose '^' 'W' to U+0174
+compose '^' 'w' to U+0175
+compose '^' 'Y' to U+0176
+compose '^' 'y' to U+0177
+compose '"' 'Y' to U+0178
+compose U+0027 'Z' to U+0179
+compose U+0027 'z' to U+017A
+compose '.' 'Z' to U+017B
+compose '.' 'z' to U+017C
+compose 'c' 'Z' to U+017D
+compose 'c' 'z' to U+017E
+compose 'c' 'A' to U+01CD
+compose 'c' 'a' to U+01CE
+compose 'c' 'I' to U+01CF
+compose 'c' 'i' to U+01D0
+compose 'c' 'O' to U+01D1
+compose 'c' 'o' to U+01D2
+compose 'c' 'U' to U+01D3
+compose 'c' 'u' to U+01D4
+compose 'c' 'G' to U+01E6
+compose 'c' 'g' to U+01E7
+compose 'c' 'K' to U+01E8
+compose 'c' 'k' to U+01E9
+compose 'k' 'O' to U+01EA
+compose 'k' 'o' to U+01EB
+compose 'c' 'j' to U+01F0
+compose U+0027 'G' to U+01F4
+compose U+0027 'g' to U+01F5
+compose '`' 'N' to U+01F8
+compose '`' 'n' to U+01F9
+compose 'c' 'H' to U+021E
+compose 'c' 'h' to U+021F
+compose '.' 'A' to U+0226
+compose '.' 'a' to U+0227
+compose ',' 'E' to U+0228
+compose ',' 'e' to U+0229
+compose '.' 'O' to U+022E
+compose '.' 'o' to U+022F
+compose '_' 'Y' to U+0232
+compose '_' 'y' to U+0233
+compose '.' 'B' to U+1E02
+compose '.' 'b' to U+1E03
+compose '.' 'D' to U+1E0A
+compose '.' 'd' to U+1E0B
+compose ',' 'D' to U+1E10
+compose ',' 'd' to U+1E11
+compose '.' 'F' to U+1E1E
+compose '.' 'f' to U+1E1F
+compose '_' 'G' to U+1E20
+compose '_' 'g' to U+1E21
+compose '.' 'H' to U+1E22
+compose '.' 'h' to U+1E23
+compose '"' 'H' to U+1E26
+compose '"' 'h' to U+1E27
+compose ',' 'H' to U+1E28
+compose ',' 'h' to U+1E29
+compose U+0027 'K' to U+1E30
+compose U+0027 'k' to U+1E31
+compose U+0027 'M' to U+1E3E
+compose U+0027 'm' to U+1E3F
+compose '.' 'M' to U+1E40
+compose '.' 'm' to U+1E41
+compose '.' 'N' to U+1E44
+compose '.' 'n' to U+1E45
+compose U+0027 'P' to U+1E54
+compose U+0027 'p' to U+1E55
+compose '.' 'P' to U+1E56
+compose '.' 'p' to U+1E57
+compose '.' 'R' to U+1E58
+compose '.' 'r' to U+1E59
+compose '.' 'S' to U+1E60
+compose '.' 's' to U+1E61
+compose '.' 'T' to U+1E6A
+compose '.' 't' to U+1E6B
+compose '`' 'W' to U+1E80
+compose '`' 'w' to U+1E81
+compose U+0027 'W' to U+1E82
+compose U+0027 'w' to U+1E83
+compose '"' 'W' to U+1E84
+compose '"' 'w' to U+1E85
+compose '.' 'W' to U+1E86
+compose '.' 'w' to U+1E87
+compose '.' 'X' to U+1E8A
+compose '.' 'x' to U+1E8B
+compose '"' 'X' to U+1E8C
+compose '"' 'x' to U+1E8D
+compose '.' 'Y' to U+1E8E
+compose '.' 'y' to U+1E8F
+compose '^' 'Z' to U+1E90
+compose '^' 'z' to U+1E91
+compose '"' 't' to U+1E97
+compose '*' 'w' to U+1E98
+compose '*' 'y' to U+1E99
+compose '`' 'Y' to U+1EF2
+compose '`' 'y' to U+1EF3
+compose '.' 'j' to U+0237
+compose '.' 'L' to U+013F
+compose '.' 'l' to U+0140
+compose U+0027 'V' to U+01D7
+compose U+0027 'v' to U+01D8
+compose 'c' 'V' to U+01D9
+compose 'c' 'v' to U+01DA
+compose '`' 'V' to U+01DB
+compose '`' 'v' to U+01DC
+compose '_' 'V' to U+01D5
+compose '_' 'v' to U+01D6
+compose U+0027 U+0027 to U+00B4
+compose '*' '*' to U+00B0
+compose '_' '_' to U+00AF
+compose '.' '.' to U+02D9
+compose '"' '"' to U+00A8

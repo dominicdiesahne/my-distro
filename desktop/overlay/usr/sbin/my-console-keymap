@@ -6,6 +6,10 @@
 #
 # LAYOUT (default: the system's, "XkbLayout" in 00-keyboard.conf, written
 # by the setup and "Users and system") is an X layout name: "de", "us", ...
+# or (1.19.0) one with a variant: "de-nodeadkeys" for X's "de(nodeadkeys)"
+# (also from a line "XkbVariant" set by hand); a variant we have no file
+# for counts as the layout alone. A variant's file may say "# on: de": then
+# the layout's own file is loaded before it.
 # Its file /usr/share/my-distro/keymaps/LAYOUT.map (desktop/make-console-
 # keymaps.py) names one of kbd's keymaps and changes the keys that type
 # something else there than on the desktop; loadkeys loads both, in
@@ -53,12 +57,17 @@ KBD=$R/usr/share/keymaps
 
 layout=$1
 # (the first one of a list like "de,us"; a line that is a comment doesn't count)
-[ -n "$layout" ] || layout=$(sed -n 's/^[^#]*"XkbLayout"[[:space:]]*"\([a-z]*\).*/\1/p' \
-	"$CONF" 2>/dev/null | head -n 1)
+if [ -z "$layout" ]; then
+	layout=$(sed -n 's/^[^#]*"XkbLayout"[[:space:]]*"\([a-z]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+	variant=$(sed -n 's/^[^#]*"XkbVariant"[[:space:]]*"\([a-z0-9_-]*\)[",].*/\1/p' "$CONF" 2>/dev/null |
+		head -n 1)
+	[ -n "$layout" ] && [ -n "$variant" ] && layout=$layout-$variant
+fi
 case "$layout" in
 "") layout=us ;;
-*[!a-z]*) echo "my-console-keymap: no such layout: $layout" >&2; exit 2 ;;
+[!a-z]* | *[!a-z0-9_-]*) echo "my-console-keymap: no such layout: $layout" >&2; exit 2 ;;
 esac
+[ -f "$OURS/$layout.map" ] || layout=${layout%%-*}
 
 # What loadkeys reads: kbd's keymap that our file names, then ours
 led=kbd-capslock
@@ -68,10 +77,18 @@ if [ -f "$OURS/$layout.map" ]; then
 	set --
 	for f in "$KBD/$base.map.gz" "$KBD/$base.map"; do
 		if [ -n "$base" ] && [ -f "$f" ]; then
-			set -- "$f" "$OURS/$layout.map"
+			set -- "$f"
 			break
 		fi
 	done
+	if [ $# != 0 ]; then
+		# (1.19.0) a variant that only says what differs from its layout
+		on=$(sed -n 's/^# on: \([a-z]*\)$/\1/p' "$OURS/$layout.map" | head -n 1)
+		if [ -n "$on" ]; then
+			set -- "$@" "$OURS/$on.map"
+		fi
+		set -- "$@" "$OURS/$layout.map"
+	fi
 	if [ $# = 0 ]; then
 		echo "my-console-keymap: kbd's keymap \"$base\" for $layout is missing" >&2
 		exit 1

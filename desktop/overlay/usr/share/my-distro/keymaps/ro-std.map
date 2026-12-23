@@ -1,0 +1,83 @@
+# The text console's keyboard layout "ro-std" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/ro
+# on: ro
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: breve dead_breve, caron dead_caron
+# Not in the kernel's full table: 1 of dead_abovedot, 1 of dead_abovering, 4 of dead_acute, 15 of dead_caron, 1 of dead_cedilla, 16 of dead_circumflex, 1 of dead_diaeresis, 1 of dead_doubleacute, 4 of dead_grave, 1 of dead_ogonek, 5 of dead_tilde
+plain keycode  26 = U+0103
+shift keycode  26 = U+0102
+altgr keycode  26 = U+005B
+shift altgr keycode  26 = U+007B
+plain keycode  27 = +U+00EE
+shift keycode  27 = +U+00CE
+altgr keycode  27 = U+005D
+shift altgr keycode  27 = U+007D
+altgr keycode  31 = U+00DF
+shift altgr keycode  31 = U+1E9E
+plain keycode  39 = U+0219
+shift keycode  39 = U+0218
+altgr keycode  39 = U+003B
+shift altgr keycode  39 = U+003A
+plain keycode  40 = U+021B
+shift keycode  40 = U+021A
+altgr keycode  40 = U+0027
+shift altgr keycode  40 = U+0022
+plain keycode  41 = U+201E
+shift keycode  41 = U+201D
+altgr keycode  41 = U+0060
+shift altgr keycode  41 = U+007E
+plain keycode  43 = +U+00E2
+shift keycode  43 = +U+00C2
+altgr keycode  43 = U+005C
+shift altgr keycode  43 = U+007C
+shift keycode  51 = U+003B
+altgr keycode  51 = U+003C
+shift altgr keycode  51 = U+00AB
+shift keycode  52 = U+003A
+altgr keycode  52 = U+003E
+shift altgr keycode  52 = U+00BB
+shiftl keycode  26 = U+0102
+shiftl keycode  27 = U+00CE
+shiftl keycode  39 = U+0218
+shiftl keycode  40 = U+021A
+shiftl keycode  41 = U+201E
+shiftl keycode  43 = U+00C2
+shiftl shift keycode  26 = U+0103
+shiftl shift keycode  27 = U+00EE
+shiftl shift keycode  39 = U+0219
+shiftl shift keycode  40 = U+021B
+shiftl shift keycode  41 = U+201D
+shiftl shift keycode  43 = U+00E2
+shiftl shift keycode  51 = U+003B
+shiftl shift keycode  52 = U+003A
+shiftl altgr keycode  16 = U+00E2
+shiftl altgr keycode  17 = U+00DF
+shiftl altgr keycode  20 = U+021B
+shiftl altgr keycode  23 = U+00EE
+shiftl altgr keycode  26 = U+005B
+shiftl altgr keycode  27 = U+005D
+shiftl altgr keycode  30 = U+0103
+shiftl altgr keycode  31 = U+1E9E
+shiftl altgr keycode  39 = U+003B
+shiftl altgr keycode  40 = U+0027
+shiftl altgr keycode  41 = U+0060
+shiftl altgr keycode  43 = U+005C
+shiftl altgr keycode  51 = U+003C
+shiftl altgr keycode  52 = U+003E
+shiftl shift altgr keycode  16 = U+00C2
+shiftl shift altgr keycode  17 = U+1E9E
+shiftl shift altgr keycode  20 = U+021A
+shiftl shift altgr keycode  23 = U+00CE
+shiftl shift altgr keycode  26 = U+007B
+shiftl shift altgr keycode  27 = U+007D
+shiftl shift altgr keycode  30 = U+0102
+shiftl shift altgr keycode  31 = U+00DF
+shiftl shift altgr keycode  39 = U+003A
+shiftl shift altgr keycode  40 = U+0022
+shiftl shift altgr keycode  41 = U+007E
+shiftl shift altgr keycode  43 = U+007C
+shiftl shift altgr keycode  51 = U+00AB
+shiftl shift altgr keycode  52 = U+00BB

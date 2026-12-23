@@ -1,0 +1,13 @@
+# The text console's keyboard layout "us-euro" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/us
+# on: us
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+altgr keycode   6 = U+20AC
+plain keycode  86 = U+005C
+shift keycode  86 = U+007C
+shiftl keycode  86 = U+005C
+shiftl shift keycode  86 = U+007C
+shiftl altgr keycode   6 = U+20AC

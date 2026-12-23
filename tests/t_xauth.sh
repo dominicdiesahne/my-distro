@@ -7,6 +7,8 @@
 # built into a small program here:
 #   w PATH N MODE   a new cookie for display :N in PATH (MODE octal); prints it
 #   r PATH N        display :N's cookie in PATH, or NONE
+#   m PATH N        (1.19.0) a new cookie for :N merged into PATH, as my-login
+#                   does with ~/.Xauthority (the other entries stay); prints it
 # The files are checked with xauth (if there is one), and so are links,
 # odd and cut-off files. login-screen runs with stand-ins for my-login,
 # xinit and Xorg (its arguments, the file, the loop), my-sandbox with a
@@ -41,6 +43,12 @@ int main(int argc, char **argv)
 	if (argc == 5 && argv[1][0] == 'w') {
 		if (!xauth_new_cookie(c) ||
 		    !xauth_write(argv[2], atoi(argv[3]), c, XAUTH_NOBODY, 0, strtol(argv[4], NULL, 8)))
+			return 1;
+		hex(c);
+		return 0;
+	}
+	if (argc == 4 && argv[1][0] == 'm') {
+		if (!xauth_new_cookie(c) || !xauth_merge(argv[2], atoi(argv[3]), c))
 			return 1;
 		hex(c);
 		return 0;
@@ -126,6 +134,107 @@ if [ "$(id -u)" != 0 ]; then
 fi
 chmod 755 "$W/ro"
 
+# --- (1.19.0) ~/.Xauthority: the other entries stay ----------------------------
+H=$W/home
+X=$H/.Xauthority
+mkdir -p "$H"
+size() { wc -c <"$1" | tr -d ' '; }
+m1=$("$XA" m "$X" 0)
+same "merge without a file: made, with the cookie" "$("$XA" r "$X" 0)" "$m1"
+same "... 0600, one record" "$(mode "$X") $(size "$X")" "-rw------- 45"
+same "... no .new, no lock left" "$(ls -A "$H")" ".Xauthority"
+m2=$("$XA" m "$X" 0)
+same "... again: the new cookie only" "$("$XA" r "$X" 0) $(size "$X")" "$m2 45"
+"$XA" m "$X" 1 >/dev/null
+same "... for :1: :0's stays" "$("$XA" r "$X" 0) $(size "$X")" "$m2 90"
+rm -f "$X"
+# records by hand: family, address, number, name, data
+rec() { python3 -c '
+import struct, sys
+f, a, n, d = int(sys.argv[1]), sys.argv[2].encode(), sys.argv[3].encode(), bytes.fromhex(sys.argv[4])
+b = struct.pack(">H", f)
+for x in (a, n, b"MIT-MAGIC-COOKIE-1", d):
+    b += struct.pack(">H", len(x)) + x
+sys.stdout.buffer.write(b)' "$@"; }
+if command -v python3 >/dev/null; then
+	HOSTN=$(python3 -c 'import socket; print(socket.gethostname())')
+	A1=11111111111111111111111111111111; A2=22222222222222222222222222222222
+	{ rec 256 "$HOSTN" 10 $A1; rec 0 "$(printf '\012\001')" 0 $A2; rec 256 other-host 0 $A2; } >"$W/keep"
+	{ rec 65535 "" 0 $A1; cat "$W/keep"; rec 256 "$HOSTN" 0 $A1; rec 65535 "" "" $A1; rec 256 "$HOSTN" "" $A1; } >"$X"
+	m3=$("$XA" m "$X" 0)
+	head -c "$(size "$W/keep")" "$X" >"$W/kept"
+	cmp -s "$W/keep" "$W/kept" && ok "ssh -X's entry (:10), another computer's :0: kept as they are" ||
+		bad "ssh -X's entry (:10), another computer's :0: kept as they are"
+	same "... this display's old ones (any address, this computer's, any number): gone; ours last" \
+		"$(size "$X") $(tail -c 45 "$X" >"$W/last"; "$XA" r "$W/last" 0)" "$(($(size "$W/keep") + 45)) $m3"
+	if command -v xauth >/dev/null; then
+		same "... xauth reads all four" "$(xauth -f "$X" list 2>/dev/null | wc -l | tr -d ' ')" 4
+		has  "... the right one for ssh's display" - "$A1" <<-LIST
+			$(xauth -f "$X" list "$HOSTN/unix:10" 2>/dev/null)
+		LIST
+	fi
+	# broken: whole records before the break stay, the rest goes
+	for cut in 1 3 20; do
+		{ cat "$W/keep"; rec 256 "$HOSTN" 11 $A1 | head -c $cut; } >"$X"
+		m4=$("$XA" m "$X" 0)
+		same "a file cut off after $cut bytes of a record: the whole ones stay" \
+			"$(size "$X") $(tail -c 45 "$X" >"$W/last"; "$XA" r "$W/last" 0)" "$(($(size "$W/keep") + 45)) $m4"
+	done
+	{ rec 256 "$HOSTN" 0 "$(head -c 60000 /dev/zero | od -An -v -tx1 | tr -d ' \n' | head -c 100000)" 2>/dev/null; } >"$X" || :
+	"$XA" m "$X" 0 >/dev/null
+	same "one big entry (50000 bytes) of this display's: replaced" "$(size "$X")" 45
+else
+	echo "SKIP the merge's records: no python3"
+fi
+head -c 3000 /dev/urandom >"$X"
+m5=$("$XA" m "$X" 0)
+same "random bytes: our cookie is in it" "$? $(tail -c 45 "$X" >"$W/last"; "$XA" r "$W/last" 0)" "0 $m5"
+head -c 70000 /dev/zero >"$X"
+m5=$("$XA" m "$X" 0)
+same "a file over 64 kB: replaced" "$(size "$X") $("$XA" r "$X" 0)" "45 $m5"
+rm -f "$X"; mkfifo "$X"
+m5=$(timeout 10 "$XA" m "$X" 0)
+same "a pipe: not waited for, replaced" "$? $("$XA" r "$X" 0)" "0 $m5"
+rm -f "$X"
+{ cat "$W/auth9"; } >"$W/elsewhere"
+ln -s "$W/elsewhere" "$X"
+"$XA" m "$X" 0 >/dev/null
+same "a link: not followed, not read, replaced; its target unchanged" \
+	"$([ -L "$X" ] && echo link) $(size "$X") $("$XA" r "$W/elsewhere" 9)" " 45 $c3"
+rm -f "$X"; mkdir "$X"
+"$XA" m "$X" 0 >/dev/null
+same "a folder in its place: fails (my-login then takes /run/user/UID)" "$?" 1
+same "... no .new, no lock left" "$(ls -A "$H")" ".Xauthority"
+rmdir "$X"
+# xauth's lock files (XauLockAuth: FILE-c and its link FILE-l)
+m6=$("$XA" m "$X" 0)
+: >"$X-c"; ln "$X-c" "$X-l"
+"$XA" m "$X" 0 >/dev/null
+same "xauth holds the lock: given up after 2 seconds" "$?" 1
+same "... the file and the lock unchanged" "$("$XA" r "$X" 0) $(ls -A "$H" | tr '\n' ' ')" \
+	"$m6 .Xauthority .Xauthority-c .Xauthority-l "
+(sleep 1; rm -f "$X-c" "$X-l") &
+"$XA" m "$X" 0 >/dev/null
+same "... let go after a second: done" "$? $(ls -A "$H")" "0 .Xauthority"
+wait
+grep -q 'now - st.st_ctime > XAUTH_LOCK_OLD || now - st.st_ctime > up.tv_sec + 1' "$SRC/login/xauth-file.h" &&
+	ok "a leftover lock (10 minutes, or from before the start) is taken away" || bad "a leftover lock"
+sed 's/#define XAUTH_LOCK_OLD 600 /#define XAUTH_LOCK_OLD 1 /' "$SRC/login/xauth-file.h" >"$W/xauth-file.h"
+grep -q 'XAUTH_LOCK_OLD 1 ' "$W/xauth-file.h" || bad "XAUTH_LOCK_OLD not found"
+sed 's/"xauth-file.h"/"old\/xauth-file.h"/' "$W/xa.c" >"$W/xa-old.c"
+mkdir -p "$W/old"; mv "$W/xauth-file.h" "$W/old/"
+gcc -Wall -Wextra -Werror -I"$W" -o "$W/xa-old" "$W/xa-old.c" || bad "xa-old.c doesn't build"
+: >"$X-c"; ln "$X-c" "$X-l"; sleep 3
+"$W/xa-old" m "$X" 0 >/dev/null
+same "... (with 1 second instead of 600): done, no lock left" "$? $(ls -A "$H")" "0 .Xauthority"
+if command -v xauth >/dev/null; then
+	xauth -f "$X" add "$(uname -n)/unix:12" MIT-MAGIC-COOKIE-1 00112233445566778899aabbccddeeff 2>/dev/null
+	m7=$("$XA" m "$X" 0)
+	xauth -f "$X" list >"$W/list" 2>&1
+	has  "xauth adds one, my-login merges: xauth lists it" "$W/list" 'unix:12 .*00112233445566778899aabbccddeeff'
+	has  "... and this display's" "$W/list" ":0 .*$m7"
+fi
+
 # --- login-screen with stand-ins ----------------------------------------------
 # my-login --new-auth writes a file (a fake cookie), xinit writes down its
 # arguments, XAUTHORITY and whether the file is there, Xorg is never run.
@@ -133,6 +242,7 @@ LS=$SRC/desktop/overlay/usr/lib/my-distro/login-screen
 mkdir -p "$W/ls/bin" "$W/ls/run"
 cat >"$W/ls/bin/my-login" <<EOF
 #!/bin/sh
+[ "\$1" = --wait-vt ] && { echo "WAIT \$2" >>"$W/ls/calls"; exit 0; }
 [ "\$1" = --new-auth ] || exit 3
 [ -f "$W/ls/fail" ] && exit 1
 echo "cookie-\$(date +%s%N)" >"$W/ls/run/xauth-\${2#:}"
@@ -162,10 +272,13 @@ has  "... my-login --once, Xorg :1 vt8 with -auth that file, no TCP" "$W/ls/call
 rm -f "$W/ls/calls"
 lscr :0 vt7
 same "the first screen, ending at once: gives up after 5 (exit 1)" "$?" 1
-same "... xinit 5 times" "$(wc -l <"$W/ls/calls" | tr -d ' ')" 5
+same "... xinit 5 times" "$(grep -c ^XAUTHORITY "$W/ls/calls")" 5
+same "... (1.19.0) before each but the first: until console 7 is in front" "$(cut -c 1-6 "$W/ls/calls" | tr '\n' ' ')" \
+	"XAUTHO WAIT 7 XAUTHO WAIT 7 XAUTHO WAIT 7 XAUTHO WAIT 7 XAUTHO "
+same "... (1.19.0) then each with -background none" "$(grep -c -- '-novtswitch -background none$' "$W/ls/calls")" 4
 has  "... my-login, Xorg :0 vt7 -auth, -novtswitch" "$W/ls/calls" \
 	"ARGS=$W/ls/bin/my-login -- /usr/bin/Xorg :0 vt7 -auth $W/ls/run/xauth-0 -nolisten tcp -novtswitch\$"
-same "... a new cookie every time" "$(sed 's/.*FILE=\([^ ]*\).*/\1/' "$W/ls/calls" | sort -u | wc -l | tr -d ' ')" 5
+same "... a new cookie every time" "$(sed -n 's/.*FILE=\([^ ]*\).*/\1/p' "$W/ls/calls" | sort -u | wc -l | tr -d ' ')" 5
 rm -f "$W/ls/calls"
 touch "$W/ls/fail"
 lscr :0 vt7
@@ -222,7 +335,10 @@ same "... both of its Xorg lines have -auth" "$(grep -c '/usr/bin/Xorg "$display
 same "my-perms-prompt's Xorg lines have -auth" "$(grep -c 'execl(XORG, "Xorg", dpyname, vtarg, "-auth", AUTH' "$SRC/login/my-perms-prompt.c")" 2
 has  "my-login --new-auth writes the server's file, root's 0600" "$L" 'xauth_write(path, d\[1\] - .0., c, 0, 0, 0600)'
 has  "my-login reads the cookie from XAUTHORITY" "$L" 'cookie_ok = xauth_read(auth_file, display_no, cookie);'
-has  "... the session's file written after root is dropped (as the user)" "$L" 'xauth_write(xa, display_no, cookie, XAUTH_NOBODY, 0, 0600)'
+has  "... the session's file written after root is dropped (as the user)" "$L" 'xauth_write(ra, display_no, cookie, XAUTH_NOBODY, 0, 0600)'
+has  "... (1.19.0) ~/.Xauthority with its other entries" "$L" 'if (xauth_merge(xa, display_no, cookie)) {'
+same "... both after setuid" "$(awk '/initgroups\(name, gid\) != 0/ { u = NR } /xauth_merge\(xa/ { m = NR } END { print (u && m > u) ? "yes" : "no" }' "$L")" yes
+has  "(1.19.0) my-perms-prompt finds the cookie in /run/user/UID too" "$SRC/login/my-perms-prompt.c" '"/run/user/%u/Xauthority"'
 has  "... ~/.Xauthority" "$L" '"%s/.Xauthority", home'
 has  "... else /run/user/UID/Xauthority" "$L" '"%s/Xauthority", runtime'
 has  "... XAUTHORITY set for the session" "$L" 'setenv("XAUTHORITY", xa, 1);'
@@ -233,7 +349,7 @@ python3 - "$L" >"$W/after" <<'EOF'
 import re, sys
 s = open(sys.argv[1]).read()
 m = re.search(r'\trun_session\(pw\);\n(.*?)\n}\n', s, re.S)
-print('EXIT' if m and re.search(r'\n\texit\(0\);$', m.group(1)) else 'NO')
+print('EXIT' if m and re.search(r'\n\tend_server\(\);\n\texit\(0\);$', m.group(1)) else 'NO')
 EOF
 same "my-login ends after every session (a new X server, a new cookie)" "$(cat "$W/after")" EXIT
 has  "in-session passes the session's XAUTHORITY on" "$SRC/desktop/overlay/usr/lib/my-distro/in-session" 'export XAUTHORITY="$xauth"'

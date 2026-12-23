@@ -1,0 +1,298 @@
+# The text console's keyboard layout "us-intl" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwerty/us
+# on: us
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: circumflex C, circumflex c, circumflex S, circumflex s, diaeresis Y, circumflex Z, circumflex z, abovedot dead_abovedot, belowdot dead_belowdot, hook dead_hook, caron equal
+# Not in the kernel's full table: 23 of dead_abovedot, 8 of dead_abovering, 42 of dead_belowdot, 14 of dead_breve, 51 of dead_caron, 22 of dead_cedilla, 6 of dead_doubleacute, 43 of dead_hook, 6 of dead_horn, 18 of dead_macron, 12 of dead_ogonek
+altgr keycode   2 = U+00A1
+shift altgr keycode   2 = U+00B9
+altgr keycode   3 = U+00B2
+shift altgr keycode   3 = dead_kdoubleacute
+altgr keycode   4 = U+00B3
+shift altgr keycode   4 = dead_macron
+altgr keycode   5 = U+00A4
+shift altgr keycode   5 = U+00A3
+altgr keycode   6 = U+20AC
+shift altgr keycode   6 = dead_cedilla
+shift keycode   7 = dead_circumflex
+altgr keycode   7 = U+00BC
+shift altgr keycode   7 = U+005E
+altgr keycode   8 = U+00BD
+shift altgr keycode   8 = dead_horn
+altgr keycode   9 = U+00BE
+shift altgr keycode   9 = dead_kogonek
+altgr keycode  10 = U+2018
+shift altgr keycode  10 = dead_kbreve
+altgr keycode  11 = U+2019
+shift altgr keycode  11 = dead_abovering
+altgr keycode  12 = U+00A5
+shift altgr keycode  12 = dead_belowdot
+altgr keycode  13 = U+00D7
+shift altgr keycode  13 = U+00F7
+altgr keycode  16 = U+00E4
+shift altgr keycode  16 = U+00C4
+altgr keycode  17 = U+00E5
+shift altgr keycode  17 = U+00C5
+altgr keycode  18 = U+00E9
+shift altgr keycode  18 = U+00C9
+altgr keycode  19 = U+00AE
+shift altgr keycode  19 = U+2122
+altgr keycode  20 = U+00FE
+shift altgr keycode  20 = U+00DE
+altgr keycode  21 = U+00FC
+shift altgr keycode  21 = U+00DC
+altgr keycode  22 = U+00FA
+shift altgr keycode  22 = U+00DA
+altgr keycode  23 = U+00ED
+shift altgr keycode  23 = U+00CD
+altgr keycode  24 = U+00F3
+shift altgr keycode  24 = U+00D3
+altgr keycode  25 = U+00F6
+shift altgr keycode  25 = U+00D6
+altgr keycode  26 = U+00AB
+shift altgr keycode  26 = U+201C
+altgr keycode  27 = U+00BB
+shift altgr keycode  27 = U+201D
+altgr keycode  30 = U+00E1
+shift altgr keycode  30 = U+00C1
+altgr keycode  31 = U+00DF
+shift altgr keycode  31 = U+00A7
+altgr keycode  32 = U+00F0
+shift altgr keycode  32 = U+00D0
+altgr keycode  37 = U+0153
+shift altgr keycode  37 = U+0152
+altgr keycode  38 = U+00F8
+shift altgr keycode  38 = U+00D8
+altgr keycode  39 = U+00B6
+shift altgr keycode  39 = U+00B0
+plain keycode  40 = dead_acute
+shift keycode  40 = dead_diaeresis
+altgr keycode  40 = U+0027
+shift altgr keycode  40 = U+0022
+plain keycode  41 = dead_grave
+shift keycode  41 = dead_tilde
+altgr keycode  41 = U+0060
+shift altgr keycode  41 = U+007E
+altgr keycode  43 = U+00AC
+shift altgr keycode  43 = U+00A6
+altgr keycode  44 = U+00E6
+shift altgr keycode  44 = U+00C6
+altgr keycode  46 = U+00A9
+shift altgr keycode  46 = U+00A2
+altgr keycode  49 = U+00F1
+shift altgr keycode  49 = U+00D1
+altgr keycode  50 = U+00B5
+shift altgr keycode  50 = U+00B5
+altgr keycode  51 = U+00E7
+shift altgr keycode  51 = U+00C7
+altgr keycode  52 = dead_abovedot
+shift altgr keycode  52 = dead_kcaron
+altgr keycode  53 = U+00BF
+shift altgr keycode  53 = dead_hook
+plain keycode  86 = U+005C
+shift keycode  86 = U+007C
+altgr keycode  86 = U+005C
+shift altgr keycode  86 = U+007C
+shiftl keycode  40 = dead_acute
+shiftl keycode  41 = dead_grave
+shiftl keycode  86 = U+005C
+shiftl shift keycode   7 = dead_circumflex
+shiftl shift keycode  40 = dead_diaeresis
+shiftl shift keycode  41 = dead_tilde
+shiftl shift keycode  86 = U+007C
+shiftl altgr keycode   2 = U+00A1
+shiftl altgr keycode   3 = U+00B2
+shiftl altgr keycode   4 = U+00B3
+shiftl altgr keycode   5 = U+00A4
+shiftl altgr keycode   6 = U+20AC
+shiftl altgr keycode   7 = U+00BC
+shiftl altgr keycode   8 = U+00BD
+shiftl altgr keycode   9 = U+00BE
+shiftl altgr keycode  10 = U+2018
+shiftl altgr keycode  11 = U+2019
+shiftl altgr keycode  12 = U+00A5
+shiftl altgr keycode  13 = U+00D7
+shiftl altgr keycode  16 = U+00C4
+shiftl altgr keycode  17 = U+00C5
+shiftl altgr keycode  18 = U+00C9
+shiftl altgr keycode  19 = U+00AE
+shiftl altgr keycode  20 = U+00DE
+shiftl altgr keycode  21 = U+00DC
+shiftl altgr keycode  22 = U+00DA
+shiftl altgr keycode  23 = U+00CD
+shiftl altgr keycode  24 = U+00D3
+shiftl altgr keycode  25 = U+00D6
+shiftl altgr keycode  26 = U+00AB
+shiftl altgr keycode  27 = U+00BB
+shiftl altgr keycode  30 = U+00C1
+shiftl altgr keycode  31 = U+00DF
+shiftl altgr keycode  32 = U+00D0
+shiftl altgr keycode  33 = U+0046
+shiftl altgr keycode  34 = U+0047
+shiftl altgr keycode  35 = U+0048
+shiftl altgr keycode  36 = U+004A
+shiftl altgr keycode  37 = U+0152
+shiftl altgr keycode  38 = U+00D8
+shiftl altgr keycode  39 = U+00B6
+shiftl altgr keycode  40 = U+0027
+shiftl altgr keycode  41 = U+0060
+shiftl altgr keycode  43 = U+00AC
+shiftl altgr keycode  44 = U+00C6
+shiftl altgr keycode  45 = U+0058
+shiftl altgr keycode  46 = U+00A9
+shiftl altgr keycode  47 = U+0056
+shiftl altgr keycode  48 = U+0042
+shiftl altgr keycode  49 = U+00D1
+shiftl altgr keycode  50 = U+039C
+shiftl altgr keycode  51 = U+00C7
+shiftl altgr keycode  52 = dead_abovedot
+shiftl altgr keycode  53 = U+00BF
+shiftl altgr keycode  86 = U+005C
+shiftl shift altgr keycode   2 = U+00B9
+shiftl shift altgr keycode   3 = dead_kdoubleacute
+shiftl shift altgr keycode   4 = dead_macron
+shiftl shift altgr keycode   5 = U+00A3
+shiftl shift altgr keycode   6 = dead_cedilla
+shiftl shift altgr keycode   7 = U+005E
+shiftl shift altgr keycode   8 = dead_horn
+shiftl shift altgr keycode   9 = dead_kogonek
+shiftl shift altgr keycode  10 = dead_kbreve
+shiftl shift altgr keycode  11 = dead_abovering
+shiftl shift altgr keycode  12 = dead_belowdot
+shiftl shift altgr keycode  13 = U+00F7
+shiftl shift altgr keycode  16 = U+00E4
+shiftl shift altgr keycode  17 = U+00E5
+shiftl shift altgr keycode  18 = U+00E9
+shiftl shift altgr keycode  19 = U+2122
+shiftl shift altgr keycode  20 = U+00FE
+shiftl shift altgr keycode  21 = U+00FC
+shiftl shift altgr keycode  22 = U+00FA
+shiftl shift altgr keycode  23 = U+00ED
+shiftl shift altgr keycode  24 = U+00F3
+shiftl shift altgr keycode  25 = U+00F6
+shiftl shift altgr keycode  26 = U+201C
+shiftl shift altgr keycode  27 = U+201D
+shiftl shift altgr keycode  30 = U+00E1
+shiftl shift altgr keycode  31 = U+00A7
+shiftl shift altgr keycode  32 = U+00F0
+shiftl shift altgr keycode  33 = U+0066
+shiftl shift altgr keycode  34 = U+0067
+shiftl shift altgr keycode  35 = U+0068
+shiftl shift altgr keycode  36 = U+006A
+shiftl shift altgr keycode  37 = U+0153
+shiftl shift altgr keycode  38 = U+00F8
+shiftl shift altgr keycode  39 = U+00B0
+shiftl shift altgr keycode  40 = U+0022
+shiftl shift altgr keycode  41 = U+007E
+shiftl shift altgr keycode  43 = U+00A6
+shiftl shift altgr keycode  44 = U+00E6
+shiftl shift altgr keycode  45 = U+0078
+shiftl shift altgr keycode  46 = U+00A2
+shiftl shift altgr keycode  47 = U+0076
+shiftl shift altgr keycode  48 = U+0062
+shiftl shift altgr keycode  49 = U+00F1
+shiftl shift altgr keycode  50 = U+039C
+shiftl shift altgr keycode  51 = U+00C7
+shiftl shift altgr keycode  52 = dead_kcaron
+shiftl shift altgr keycode  53 = dead_hook
+shiftl shift altgr keycode  86 = U+007C
+compose U+0027 'C' to U+0106
+compose U+0027 'c' to U+0107
+compose '^' 'G' to U+011C
+compose '^' 'g' to U+011D
+compose '^' 'H' to U+0124
+compose '^' 'h' to U+0125
+compose '~' 'I' to U+0128
+compose '~' 'i' to U+0129
+compose '^' 'J' to U+0134
+compose '^' 'j' to U+0135
+compose U+0027 'L' to U+0139
+compose U+0027 'l' to U+013A
+compose U+0027 'N' to U+0143
+compose U+0027 'n' to U+0144
+compose U+0027 'R' to U+0154
+compose U+0027 'r' to U+0155
+compose U+0027 'S' to U+015A
+compose U+0027 's' to U+015B
+compose '~' 'U' to U+0168
+compose '~' 'u' to U+0169
+compose '^' 'W' to U+0174
+compose '^' 'w' to U+0175
+compose '^' 'Y' to U+0176
+compose '^' 'y' to U+0177
+compose U+0027 'Z' to U+0179
+compose U+0027 'z' to U+017A
+compose U+0027 'G' to U+01F4
+compose U+0027 'g' to U+01F5
+compose '`' 'N' to U+01F8
+compose '`' 'n' to U+01F9
+compose '"' 'H' to U+1E26
+compose '"' 'h' to U+1E27
+compose U+0027 'K' to U+1E30
+compose U+0027 'k' to U+1E31
+compose U+0027 'M' to U+1E3E
+compose U+0027 'm' to U+1E3F
+compose U+0027 'P' to U+1E54
+compose U+0027 'p' to U+1E55
+compose '~' 'V' to U+1E7C
+compose '~' 'v' to U+1E7D
+compose '`' 'W' to U+1E80
+compose '`' 'w' to U+1E81
+compose U+0027 'W' to U+1E82
+compose U+0027 'w' to U+1E83
+compose '"' 'W' to U+1E84
+compose '"' 'w' to U+1E85
+compose '"' 'X' to U+1E8C
+compose '"' 'x' to U+1E8D
+compose '"' 't' to U+1E97
+compose '~' 'E' to U+1EBC
+compose '~' 'e' to U+1EBD
+compose '`' 'Y' to U+1EF2
+compose '`' 'y' to U+1EF3
+compose '~' 'Y' to U+1EF8
+compose '~' 'y' to U+1EF9
+compose U+0027 'V' to U+01D7
+compose U+0027 'v' to U+01D8
+compose '`' 'V' to U+01DB
+compose '`' 'v' to U+01DC
+compose U+0027 U+0027 to U+00B4
+compose '"' '"' to U+00A8
+compose '^' '0' to U+2070
+compose '^' '4' to U+2074
+compose '^' '5' to U+2075
+compose '^' '6' to U+2076
+compose '^' '7' to U+2077
+compose '^' '8' to U+2078
+compose '^' '9' to U+2079
+compose '^' '+' to U+207A
+compose '^' '-' to U+207B
+compose '^' '=' to U+207C
+compose '^' '(' to U+207D
+compose '^' ')' to U+207E
+compose '~' '=' to U+2243
+compose '~' '<' to U+2272
+compose '~' '>' to U+2273
+compose '.' U+0020 to U+02D9
+compose '.' 'C' to U+010A
+compose '.' 'c' to U+010B
+compose '.' 'E' to U+0116
+compose '.' 'e' to U+0117
+compose '.' 'G' to U+0120
+compose '.' 'g' to U+0121
+compose '.' 'I' to U+0130
+compose '.' 'i' to U+0131
+compose '.' 'Z' to U+017B
+compose '.' 'z' to U+017C
+compose '.' 'A' to U+0226
+compose '.' 'a' to U+0227
+compose '.' 'O' to U+022E
+compose '.' 'o' to U+022F
+compose '.' 'B' to U+1E02
+compose '.' 'b' to U+1E03
+compose '.' 'D' to U+1E0A
+compose '.' 'd' to U+1E0B
+compose '.' 'F' to U+1E1E
+compose '.' 'f' to U+1E1F

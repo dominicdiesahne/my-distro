@@ -1,0 +1,9 @@
+# The text console's keyboard layout "hu-standard" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwertz/hu
+# on: hu
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: breve dead_breve, caron dead_caron
+# Not in the kernel's full table: 39 of dead_circumflex, 10 of dead_grave, 25 of dead_macron, 17 of dead_tilde

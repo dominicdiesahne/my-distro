@@ -79,6 +79,16 @@
  * can't be changed while its server runs, so on display :0 too this program
  * ends after one session and login-screen starts a new X server with a new
  * cookie: whoever logged out can't watch the next session with the old one.
+ *
+ * (1.19.0) ~/.Xauthority keeps the user's other entries (xauth_merge). With
+ * two sessions the text consoles have the layout of the one in front
+ * (console_follow). The new X server after a session comes without a black
+ * screen of seconds: this program stops the old one itself (end_server;
+ * xinit always takes a second for it), paints the login screen's wallpaper
+ * where the console's text would show until the next one draws (cover), and
+ * draws the wallpaper before it does anything else. When a session on :0
+ * ends while another console is in front, login-screen starts the next X
+ * server only when console 7 comes back ("my-login --wait-vt 7").
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -91,11 +101,14 @@
 #include <X11/extensions/Xrender.h>
 #include <Imlib2.h>
 #include <crypt.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <grp.h>
 #include <limits.h>
+#include <linux/fb.h>
+#include <poll.h>
 #include <pwd.h>
 #include <shadow.h>
 #include <signal.h>
@@ -103,7 +116,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/pidfd.h>
+#include <sys/prctl.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -116,6 +133,7 @@
 #include "xkb-layouts.h"
 #include "xauth-file.h"
 
+#define LOGIN_RUN    "/run/my-login"
 #define LOGIN_READER "/var/lib/my-distro/login-reader"
 #define LAYOUT_DIR   "/var/lib/my-distro/layouts"      /* (1.16.0) NAME: the layout */
 #define SETXKBMAP    "/usr/bin/setxkbmap"
@@ -775,53 +793,63 @@ static int save_layout(const char *name, struct kbd *k)
 	return now;
 }
 
+/* (1.19.0) The console in front (7 + N: display :N's), or -1 when that can't
+ * be read. The kernel tells poll() (POLLPRI) when it changes. */
+static int vt_fd = -1;
+
+static int active_vt(void)
+{
+	char text[16];
+	ssize_t n;
+
+	if (vt_fd < 0)
+		vt_fd = open("/sys/class/tty/tty0/active", O_RDONLY | O_CLOEXEC);
+	n = vt_fd >= 0 ? pread(vt_fd, text, sizeof text - 1, 0) : -1;
+	if (n <= 0) {
+		if (vt_fd >= 0)
+			close(vt_fd);
+		vt_fd = -1;
+		return -1;
+	}
+	text[n] = '\0';
+	return kbd_vt(text);
+}
+
+/* Is this display's console in front? (Not known: yes) */
+static int in_front(void)
+{
+	int vt = active_vt();
+
+	return vt < 0 || vt == 7 + display_no;
+}
+
 /* (1.17.0) The text consoles' layout. LAYOUT: what this display's session
- * wants now (checked: kbd_console), NULL or "": none (no session, or a
- * layout the consoles have no keymap for). Then the consoles get the one
- * of the session whose wish is the newest (/run/my-login/kbd-N), or the
- * system's; my-console-keymap runs only when that is another one than is
- * loaded. One my-login at a time (flock). */
+ * wants now (checked: kbd_console), "": the system's (the consoles have no
+ * keymap for its layout), NULL: there is no session. Then the consoles get
+ * the wish of the session in front, or of the one that was last (1.19.0:
+ * kbd_wish, kbd_wanted), or the system's; my-console-keymap runs only when
+ * that is another one than is loaded. One my-login at a time (flock). */
 static void console_follow(const char *layout)
 {
-	char path[64], line[64], best[KBD_CON_MAX] = "", now[KBD_CON_MAX + 2];
-	struct timespec bt = { 0, 0 };
-	struct stat sb;
+	char best[KBD_CON_MAX], now[KBD_CON_MAX + 2];
 	FILE *f;
 	int lock;
 
-	mkdir("/run/my-login", 0755);
-	lock = open("/run/my-login/console.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	mkdir(LOGIN_RUN, 0755);
+	lock = open(LOGIN_RUN "/console.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (lock >= 0 && flock(lock, LOCK_EX) != 0) {
 		close(lock);
 		lock = -1;
 	}
-	snprintf(path, sizeof path, "/run/my-login/kbd-%d", display_no);
-	if (layout && layout[0] && kbd_console_ok(layout, CONSOLE_MAPS) && (f = fopen(path, "w"))) {
-		fprintf(f, "%s\n", layout);
-		fclose(f);
-	} else {
-		unlink(path);
-	}
-	for (int n = 0; n <= 9; n++) {
-		snprintf(path, sizeof path, "/run/my-login/kbd-%d", n);
-		if (lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode))
-			continue;
-		read_line(path, line, sizeof line);
-		if (!kbd_console_ok(line, CONSOLE_MAPS))
-			continue;
-		if (best[0] && (sb.st_mtim.tv_sec < bt.tv_sec ||
-		                (sb.st_mtim.tv_sec == bt.tv_sec && sb.st_mtim.tv_nsec < bt.tv_nsec)))
-			continue;
-		snprintf(best, sizeof best, "%.15s", line);   /* (checked: 15 at most) */
-		bt = sb.st_mtim;
-	}
-	read_line("/run/my-login/console-layout", now, sizeof now);
+	kbd_wish(LOGIN_RUN, display_no, layout, in_front());
+	kbd_wanted(LOGIN_RUN, CONSOLE_MAPS, best);
+	read_line(LOGIN_RUN "/console-layout", now, sizeof now);
 	if (strcmp(best, now)) {
 		const char *argv[] = { "my-console-keymap", best[0] ? best : NULL, NULL };
 
 		/* (the system's: no argument, it reads 00-keyboard.conf) */
 		run_prog(CONSOLE_KEYMAP, argv, -1, 20);
-		if ((f = fopen("/run/my-login/console-layout", "w"))) {
+		if ((f = fopen(LOGIN_RUN "/console-layout", "w"))) {
 			fprintf(f, "%s\n", best);
 			fclose(f);
 		}
@@ -829,6 +857,8 @@ static void console_follow(const char *layout)
 	if (lock >= 0)
 		close(lock);
 }
+
+static char con[KBD_CON_MAX];      /* what this display's session wants for the consoles */
 
 /* (1.17.0) While NAME's session runs (once a second; START: at login): if
  * the layout or the group changed, it is written down and the consoles
@@ -838,7 +868,6 @@ static void follow_session(const char *name, int start)
 	static unsigned char names[KBD_FILE_MAX];
 	static unsigned long names_len;
 	static int group = -1;
-	static char con[KBD_CON_MAX];
 	unsigned char *data = NULL;
 	unsigned long n = 0, after = 0;
 	Atom type, rules = XInternAtom(dpy, "_XKB_RULES_NAMES", False);
@@ -872,6 +901,64 @@ static void follow_session(const char *name, int start)
 		snprintf(con, sizeof con, "%s", want);
 		console_follow(con);
 	}
+}
+
+/* (1.19.0) A second of the session: until it is over, or PIDFD's process
+ * (the session) is. When this display comes to the front meanwhile, the
+ * consoles get its session's layout. */
+static void session_second(int pidfd)
+{
+	static int front = 1;
+	struct timespec t0, t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		struct pollfd p[2] = { { pidfd, POLLIN, 0 }, { -1, POLLPRI, 0 } };
+		int was = front;
+		long left;
+
+		front = in_front();          /* (read before every poll: it tells changes since) */
+		if (front && !was)
+			console_follow(con);
+		p[1].fd = vt_fd;
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		left = 1000 - (t.tv_sec - t0.tv_sec) * 1000 - (t.tv_nsec - t0.tv_nsec) / 1000000;
+		if (left <= 0 || poll(p, 2, (int)left) == 0 || p[0].revents)
+			return;
+	}
+}
+
+/* (1.19.0) Does another process of UID run (one kill() of that user's would
+ * hit)? */
+static int runs_something(uid_t uid)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *e;
+	int found = 0;
+
+	while (d && !found && (e = readdir(d))) {
+		char path[300], line[128];
+		unsigned r, eff, saved;
+		FILE *f;
+
+		if (!isdigit((unsigned char)e->d_name[0]) || atoi(e->d_name) == (int)getpid())
+			continue;
+		snprintf(path, sizeof path, "/proc/%s/status", e->d_name);
+		if (!(f = fopen(path, "r")))
+			continue;
+		while (fgets(line, sizeof line, f)) {
+			if (!strncmp(line, "State:", 6) && strchr(line, 'Z'))
+				break;                       /* ended already */
+			if (sscanf(line, "Uid: %u %u %u", &r, &eff, &saved) == 3) {
+				found = r == uid || saved == uid;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	if (d)
+		closedir(d);
+	return found || !d;
 }
 
 /* K on the X server: setxkbmap, then the group */
@@ -1169,14 +1256,22 @@ static void run_session(struct passwd *pw)
 		 * (written as the user, so never through a link of theirs into
 		 * root's files): ~/.Xauthority, where Xlib also looks without
 		 * XAUTHORITY; /run/user/UID/Xauthority when the home folder can't
-		 * be written. Only the session can then open this display. */
+		 * be written. Only the session can then open this display.
+		 * (1.19.0) Their other entries in ~/.Xauthority are kept, and the
+		 * other file is taken away when it isn't needed (who looks for
+		 * the cookie, my-perms-prompt, looks there first). */
 		if (cookie_ok) {
-			char xa[PATH_MAX];
+			char xa[PATH_MAX], ra[PATH_MAX] = "";
 
+			if (runtime[0])
+				snprintf(ra, sizeof ra, "%s/Xauthority", runtime);
 			snprintf(xa, sizeof xa, "%s/.Xauthority", home);
-			if (!xauth_write(xa, display_no, cookie, XAUTH_NOBODY, 0, 0600)) {
-				snprintf(xa, sizeof xa, "%s/Xauthority", runtime);
-				if (!runtime[0] || !xauth_write(xa, display_no, cookie, XAUTH_NOBODY, 0, 0600))
+			if (xauth_merge(xa, display_no, cookie)) {
+				if (ra[0])
+					unlink(ra);
+			} else {
+				snprintf(xa, sizeof xa, "%s", ra);
+				if (!ra[0] || !xauth_write(ra, display_no, cookie, XAUTH_NOBODY, 0, 0600))
 					xa[0] = '\0';
 			}
 			if (xa[0])
@@ -1195,11 +1290,13 @@ static void run_session(struct passwd *pw)
 	set_state(name);
 	if (pid > 0)
 		follow_session(name, 1);  /* (1.17.0) their layout: written down, the consoles' */
+	int pidfd = pid > 0 ? pidfd_open(pid, 0) : -1;   /* (1.19.0) seen at once */
+
 	/* Wait for the logout. Every minute: count the time for parental
 	 * controls; 5 and 1 minutes before the end a notice, then the
 	 * session ends (TERM to all of its programs). */
 	for (int sec = 0; pid > 0 && waitpid(pid, NULL, WNOHANG) == 0; sec++) {
-		sleep(1);
+		session_second(pidfd);
 		follow_session(name, 0);         /* (1.17.0) a change of layout or group */
 		if (notice && notice_until && time(NULL) > notice_until) {
 			XUnmapWindow(dpy, notice);
@@ -1222,10 +1319,13 @@ static void run_session(struct passwd *pw)
 	}
 	if (pid > 0)
 		waitpid(pid, NULL, 0);
+	if (pidfd >= 0)
+		close(pidfd);
 	set_state("waiting");
 
 	/* The session's leftovers (taskbar, desktop icons, open apps): first
-	 * everything in its process group, then everything the user still runs. */
+	 * everything in its process group, then everything the user still runs.
+	 * They get a second to end by themselves (1.19.0: less when all did). */
 	if (pid > 0)
 		kill(-pid, SIGTERM);
 	if (uid != 0) {
@@ -1234,7 +1334,8 @@ static void run_session(struct passwd *pw)
 		if (killer == 0) {
 			if (setuid(uid) == 0) {
 				kill(-1, SIGTERM);   /* as that user: only hits their processes */
-				sleep(1);
+				for (int i = 0; i < 10 && runs_something(uid); i++)
+					usleep(100000);
 				kill(-1, SIGKILL);
 			}
 			_exit(0);
@@ -1252,6 +1353,175 @@ static void run_session(struct passwd *pw)
 	}
 	kbd_known = 0;
 	console_follow(NULL);    /* (1.17.0) the consoles: the system's (or another session's) */
+}
+
+/* --- From one X server to the next (1.19.0) ---------------------------------- */
+/*
+ * After every session login-screen starts a new X server (a new cookie), and
+ * the same display can't have two at once, so between them the console's
+ * own picture shows: black, for some seconds in 1.18.0. cover() paints the
+ * login screen's wallpaper there (/dev/fb0, what the text consoles draw
+ * on), over the empty, cursorless text of console 7. It stays until the new X
+ * server sets its picture; the console stays an ordinary text console (in
+ * graphics mode Ctrl+Alt+F1 would be dead if no X server came). Nothing of
+ * the session is in it: only the wallpaper the next login screen has.
+ */
+struct cover { unsigned char *pix; size_t len; off_t at; };
+
+/* The picture for /dev/fb0 into C; 0: none (no such screen, odd colours) */
+static int cover_make(struct cover *c)
+{
+	struct fb_var_screeninfo v;
+	struct fb_fix_screeninfo f;
+	struct settings s;
+	struct passwd *pw;
+	char file[512];
+	unsigned r = 0, g = 0, b = 0, bytes;
+	Imlib_Image img = NULL, big;
+	const uint32_t *px = NULL;
+	int ok, fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+
+	c->pix = NULL;
+	if (fd < 0)
+		return 0;
+	ok = ioctl(fd, FBIOGET_VSCREENINFO, &v) == 0 && ioctl(fd, FBIOGET_FSCREENINFO, &f) == 0;
+	close(fd);
+	bytes = v.bits_per_pixel / 8;
+	if (!ok || (bytes != 2 && bytes != 4) || !v.xres || !v.yres || v.xres > 16384 || v.yres > 16384 ||
+	    f.line_length < v.xres * bytes || f.line_length > 16384 * 8 ||
+	    v.red.length > 8 || v.green.length > 8 || v.blue.length > 8)
+		return 0;
+	c->len = (size_t)f.line_length * v.yres;
+	c->at = (off_t)v.yoffset * f.line_length + v.xoffset * bytes;
+	c->pix = calloc(1, c->len);
+	if (!c->pix)
+		return 0;
+	/* the theme of the user name the next login screen fills in */
+	user[0] = '\0';
+	default_user();
+	pw = user[0] ? getpwnam(user) : NULL;
+	settings_load(&s, pw ? pw->pw_dir : "/root");
+	sscanf(s.pal.bg + 1, "%2x%2x%2x", &r, &g, &b);
+	settings_wallpaper_file(&s, file, sizeof file);
+	if (file[0])
+		img = imlib_load_image(file);
+	if (img) {                               /* (cut to the screen's shape: make_wallpaper) */
+		imlib_context_set_image(img);
+		int iw = imlib_image_get_width(), ih = imlib_image_get_height();
+		double sx = (double)v.xres / iw, sy = (double)v.yres / ih, k = sx > sy ? sx : sy;
+		int cw = v.xres / k, ch = v.yres / k;
+
+		imlib_context_set_anti_alias(1);
+		big = imlib_create_cropped_scaled_image((iw - cw) / 2, (ih - ch) / 2, cw, ch,
+		                                        v.xres, v.yres);
+		imlib_free_image();
+		if (big) {
+			imlib_context_set_image(big);
+			px = (const uint32_t *)imlib_image_get_data_for_reading_only();
+		}
+	}
+	for (unsigned y = 0; y < v.yres; y++)
+		for (unsigned x = 0; x < v.xres; x++) {
+			uint32_t p = px ? px[(size_t)y * v.xres + x] : r << 16 | g << 8 | b, o;
+			unsigned char *to = c->pix + (size_t)y * f.line_length + x * bytes;
+
+			o = (p >> 16 & 255) >> (8 - v.red.length) << v.red.offset |
+			    (p >> 8 & 255) >> (8 - v.green.length) << v.green.offset |
+			    (p & 255) >> (8 - v.blue.length) << v.blue.offset;
+			if (bytes == 4) {
+				memcpy(to, &o, 4);
+			} else {
+				uint16_t o2 = (uint16_t)o;
+
+				memcpy(to, &o2, 2);
+			}
+		}
+	return 1;
+}
+
+/* Console VT's text: empty, without a cursor */
+static void cover_text(int vt)
+{
+	static const char empty[] = "\033[2J\033[H\033[?25l";
+	char path[32];
+	int fd;
+
+	snprintf(path, sizeof path, "/dev/tty%d", vt);
+	fd = open(path, O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (write(fd, empty, sizeof empty - 1) < 0) {
+		/* (a cursor over the picture, no more) */
+	}
+	close(fd);
+}
+
+static void cover_paint(const struct cover *c)
+{
+	int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+	size_t done = 0;
+	ssize_t n;
+
+	while (fd >= 0 && done < c->len &&
+	       (n = pwrite(fd, c->pix + done, c->len - done, c->at + (off_t)done)) > 0)
+		done += (size_t)n;
+	if (fd >= 0)
+		close(fd);
+}
+
+/* This display's X server is stopped (not left to xinit, which looks for
+ * its end only a second later) and, on :0, the wallpaper painted. Nothing
+ * may use dpy afterwards. */
+static void end_server(void)
+{
+	struct cover c = { NULL, 0, 0 };
+	struct ucred peer;
+	socklen_t len = sizeof peer;
+	struct pollfd p = { -1, POLLIN, 0 };
+
+	/* (the X server is who listens on the other end; xinit started it) */
+	if (getsockopt(ConnectionNumber(dpy), SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 ||
+	    peer.uid != 0 || peer.pid <= 1 || (p.fd = pidfd_open(peer.pid, 0)) < 0)
+		return;
+	signal(SIGHUP, SIG_IGN);                 /* xinit sends one when the X server ended */
+	if (!once && in_front()) {
+		cover_make(&c);
+		cover_text(7 + display_no);
+	}
+	pidfd_send_signal(p.fd, SIGTERM, NULL, 0);
+	if (poll(&p, 1, 5000) == 1 && c.pix && in_front())
+		cover_paint(&c);
+}
+
+/* "my-login --wait-vt N": waits until console N is in front (login-screen,
+ * when a session ended behind another console: a new X server would take the
+ * screen from whoever uses that one), then the wallpaper on it */
+static int wait_vt(const char *arg)
+{
+	struct cover c;
+	int vt = arg ? atoi(arg) : 0;
+
+	if (vt < 1 || vt > 63)
+		return 2;
+	prctl(PR_SET_PDEATHSIG, SIGTERM);        /* (not without login-screen) */
+	if (active_vt() == vt)
+		return 0;
+	cover_make(&c);
+	cover_text(vt);
+	for (;;) {
+		struct pollfd p = { -1, POLLPRI, 0 };
+		int now = active_vt();
+
+		if (now < 0)
+			return 1;
+		if (now == vt)
+			break;
+		p.fd = vt_fd;
+		poll(&p, 1, -1);
+	}
+	if (c.pix)
+		cover_paint(&c);
+	return 0;
 }
 
 static void submit(void)
@@ -1300,6 +1570,7 @@ static void submit(void)
 	}
 	/* One session per X server (1.18.0; "Switch user" screens always):
 	 * login-screen starts a new one, with a new cookie, for the next */
+	end_server();
 	exit(0);
 }
 
@@ -1431,6 +1702,8 @@ int main(int argc, char **argv)
 
 	if (argc > 1 && strcmp(argv[1], "--new-auth") == 0)
 		return new_auth(argc > 2 ? argv[2] : NULL);
+	if (argc > 1 && strcmp(argv[1], "--wait-vt") == 0)
+		return wait_vt(argc > 2 ? argv[2] : NULL);
 	once = argc > 1 && strcmp(argv[1], "--once") == 0;
 	i18n_init_system();                      /* the language set for the system */
 	dpy = XOpenDisplay(NULL);
@@ -1466,6 +1739,16 @@ int main(int argc, char **argv)
 	imlib_context_set_visual(vis);
 	imlib_context_set_colormap(cmap);
 	imlib_context_set_anti_alias(1);
+
+	/* (1.19.0) the wallpaper before all else, so the screen isn't black
+	 * longer than needed (the first start asks for the accounts first) */
+	int themed = once || access("/etc/my-distro/setup-done", F_OK) == 0;
+
+	if (themed) {
+		default_user();
+		load_theme();
+		XSync(dpy, False);
+	}
 
 	font  = XftFontOpenName(dpy, scr, "DejaVu Sans:size=11");
 	bold  = XftFontOpenName(dpy, scr, "DejaVu Sans:bold:size=13");
@@ -1504,8 +1787,10 @@ int main(int argc, char **argv)
 			snprintf(kbd_text, sizeof kbd_text, "%s: %s", _("Keyboard layout"), label);
 		}
 	}
-	default_user();
-	load_theme();
+	if (!themed) {
+		default_user();
+		load_theme();
+	}
 	show();
 
 	for (;;) {

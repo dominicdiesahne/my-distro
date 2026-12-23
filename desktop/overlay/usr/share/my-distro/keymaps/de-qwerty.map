@@ -1,0 +1,31 @@
+# The text console's keyboard layout "de-qwerty" (my-distro 1.19.0), made by
+# desktop/make-console-keymaps.py from xkeyboard-config: do not edit.
+# my-console-keymap loads it after kbd's keymap below (loadkeys -u).
+# base: i386/qwertz/de-latin1
+# on: de
+# (1.17.0) Shift+AltGr is keymap 3; Caps Lock is ShiftL_Lock: keymaps 16-31
+# are the others with Caps Lock on, as X types then.
+# kbd's table has these differently: circumflex C, circumflex c, circumflex S, circumflex s, circumflex Z, circumflex z, diaeresis Y, belowdot dead_belowdot, abovedot dead_abovedot, caron equal
+# Not in the kernel's full table: 44 of dead_abovedot, 8 of dead_abovering, 32 of dead_belowdot, 14 of dead_breve, 53 of dead_caron, 1 of dead_cedilla, 7 of dead_diaeresis, 1 of dead_doubleacute, 12 of dead_ogonek
+plain keycode  21 = +U+0079
+shift keycode  21 = +U+0059
+altgr keycode  21 = U+00AB
+shift altgr keycode  21 = U+003C
+plain keycode  44 = +U+007A
+shift keycode  44 = +U+005A
+altgr keycode  44 = U+2190
+shift altgr keycode  44 = U+00A5
+alt keycode  21 = Meta_y
+alt keycode  44 = Meta_z
+shiftl keycode  21 = U+0059
+shiftl keycode  44 = U+005A
+shiftl shift keycode  21 = U+0079
+shiftl shift keycode  44 = U+007A
+shiftl altgr keycode  21 = U+00AB
+shiftl altgr keycode  44 = U+2190
+shiftl shift altgr keycode  21 = U+003C
+shiftl shift altgr keycode  44 = U+00A5
+shiftl alt keycode  21 = 0x0879
+shiftl alt keycode  44 = 0x087A
+shiftl shift alt keycode  21 = 0x0859
+shiftl shift alt keycode  44 = 0x085A
