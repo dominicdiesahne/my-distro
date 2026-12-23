@@ -764,8 +764,13 @@ static int ask(const struct passwd *pw, const char *desc)
 	 * consoles locked) */
 	if (prompt_vt > 0)
 		vt_unlock();
-	if (prompt_vt > 0 && orig_vt > 0 && orig_vt != prompt_vt && vt_active() == prompt_vt)
+	/* (1.19.0: again until it is there: its X server, which ends with it,
+	 * may take a moment to let the console go) */
+	for (int i = 0; i < 100 && prompt_vt > 0 && orig_vt > 0 && orig_vt != prompt_vt &&
+	     vt_active() == prompt_vt; i++) {
 		vt_show(orig_vt);
+		wait_ms(100);
+	}
 	signal(SIGPIPE, old_pipe);
 	prompt_unlock(lock);
 	if (right)

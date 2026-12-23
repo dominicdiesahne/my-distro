@@ -443,8 +443,12 @@ static void screen_ended(int st)
 		if (tty < 0)
 			return;
 		ioctl(tty, VT_UNLOCKSWITCH, 0);
-		if (screen_vt > 0 && vt_active(tty) != screen_vt)
+		/* (its X server ends with it, but takes a moment, and lets the
+		 * console go only then: asked again until it did) */
+		for (int i = 0; i < 100 && screen_vt > 0 && vt_active(tty) != screen_vt; i++) {
 			ioctl(tty, VT_ACTIVATE, screen_vt);
+			usleep(100000);
+		}
 		close(tty);
 	}
 }
