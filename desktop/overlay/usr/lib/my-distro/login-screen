@@ -19,8 +19,9 @@
 # stopped its X server; "-background none": an X server that can (with a
 # GPU) starts with that picture instead of black. If another console is in
 # front when a session ends (Switch user, a text console), the next X
-# server waits until console 7 is shown again: it would take the screen. An X server that ends within 5 seconds, 5 times in a row:
-# login-screen ends (my-keepalive starts it again, and gives up in the end).
+# server waits until console 7 is shown again: it would take the screen.
+# An X server that ends within 5 seconds, 5 times in a row: login-screen
+# ends (my-keepalive starts it again, and gives up in the end).
 display=${1:?usage: login-screen :N vtM [--once]}
 vt=${2:?usage: login-screen :N vtM [--once]}
 once=${3:-}
