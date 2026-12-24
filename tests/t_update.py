@@ -25,7 +25,9 @@ OLD = os.path.abspath(sys.argv[2])
 BUILD = sys.argv[3] if len(sys.argv) > 3 else os.path.expanduser('~/my-distro-build-hw')
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPDATE = os.path.abspath(os.path.join(HERE, '..', 'out', 'my-distro-update.tar.xz'))
-NEWKERNEL = BUILD + '/desktop-out/images/bzImage'
+# the copy the update package is made of (images/bzImage is the same kernel, but
+# signed on its own: another signing time, so another checksum)
+NEWKERNEL = BUILD + '/desktop-out/target/boot/bzImage'
 DISK = BUILD + '/test-update-%s.img' % mode
 VARS = '/tmp/vm-update-vars-%s.fd' % mode
 PASS = 'testpass1234'
