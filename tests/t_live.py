@@ -1163,6 +1163,10 @@ check('a sandboxed recording is never linked, its stream removed',
               'NODES=$(pw-cli ls Node | grep -c "alsa_capture.arecord")'), 'LINKS=0 NODES=0')
 print('arecord in the sandbox said:', vm.run('killall arecord; sleep 1; head -5 /tmp/arec.log; true', 30)[-300:],
       flush=True)
+# (its stream is gone, so it hangs after "Aborted by signal": end it for good, or
+# its sandbox and that sandbox's accessibility filter stay and are counted below)
+vm.run('killall -9 arecord; sleep 2; true', 30)
+check('... it and its sandbox are gone', procs('/tmp/rec.wav') + 'n=0; for p in $P; do [ "$p" = $$ ] || n=$((n + 1)); done; echo LEFT=$n', 'LEFT=0')
 # 1.4.0: a PulseAudio program without the microphone: pulse/native-play,
 # play-only like pipewire-0-play, and its own property list can't undo that
 # (tests/pa_probe.py speaks the PulseAudio protocol; the image has no libpulse)
